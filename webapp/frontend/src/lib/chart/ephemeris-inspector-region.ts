@@ -16,7 +16,11 @@ import type { HoverRegion } from "../../stores/workspace-store";
 
 // SE id -> chart planet id (export_chart_json PLANET_ID_BY_SE for the
 // ephemeris PLANET_ORDER). The inspector keys on seId; planetId is the
-// region's display identity only.
+// region's display identity only. The node curve is the North Node at either
+// ephemeris id (mean 10, true 11); the transit chart holds it at slot 10, as
+// 11 is the chart's south node.
+const NORTH_NODE_SE_ID = 10;
+const NODE_CURVE_IDS: ReadonlySet<number> = new Set([10, 11]);
 const PLANET_ID_BY_SE: Readonly<Record<number, PlanetId>> = {
   0: "sun",
   1: "moon",
@@ -28,6 +32,8 @@ const PLANET_ID_BY_SE: Readonly<Record<number, PlanetId>> = {
   7: "uranus",
   8: "neptune",
   9: "pluto",
+  10: "nnode",
+  11: "nnode",
   12: "apogee",
   13: "apogee",
   15: "chiron",
@@ -44,7 +50,7 @@ export function ephemerisInspectorRegion(
   return {
     kind: "planet",
     planetId,
-    seId: hit.planet,
+    seId: NODE_CURVE_IDS.has(hit.planet) ? NORTH_NODE_SE_ID : hit.planet,
     longitude: mode === "longitude" && hit.value != null ? hit.value : 0,
     latitude: 0,
     speed: 0,

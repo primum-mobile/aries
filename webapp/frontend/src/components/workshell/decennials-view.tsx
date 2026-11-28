@@ -35,6 +35,7 @@ import {
   PaneSelect,
 } from "./list-controls";
 import { useSettledWorkspaceRefreshSeq } from "./step-refresh";
+import { SYMBOL_FONT_CSS } from "@/lib/chart/symbol-font";
 
 // ---------------------------------------------------------------------------
 // Decennials — the webapp surface for the wx IN-FRAME variant
@@ -318,7 +319,7 @@ export function DecennialsView({ documentId, parentDocumentId, sourceName, onClo
         {header.startIsPlanet ? (
           <span
             style={{
-              fontFamily: "'AriesMorinus'",
+              fontFamily: SYMBOL_FONT_CSS,
               color: semanticChartColor(header.startColorRole, header.startColorHex),
             }}
           >
@@ -369,7 +370,7 @@ export function DecennialsView({ documentId, parentDocumentId, sourceName, onClo
             <span className="text-[color:var(--aries-text-muted)]">{drilledL2.cells[0]?.text ?? ""}</span>
             <span
               style={{
-                fontFamily: "'AriesMorinus'",
+                fontFamily: SYMBOL_FONT_CSS,
                 color: semanticChartColor(
                   typeof drilledL2.meta?.colorRole === "string" ? drilledL2.meta.colorRole : undefined,
                   typeof drilledL2.meta?.colorHex === "string" ? drilledL2.meta.colorHex : undefined,
@@ -483,7 +484,7 @@ function DecRow({
         <td
           className="aries-list-cell whitespace-nowrap text-center"
           style={{
-            fontFamily: "'AriesMorinus'",
+            fontFamily: SYMBOL_FONT_CSS,
             color: semanticChartColor(colorRole, colorHex),
             paddingLeft: `${Math.max(0, level - (level >= 3 ? 3 : 1)) * 6}px`,
           }}

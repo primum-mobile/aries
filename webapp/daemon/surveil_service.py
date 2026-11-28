@@ -40,12 +40,17 @@ import app_paths
 import chart  # chart.Chart.SIGN_DEG — zodiac sign width (morin.py:1531)
 import common  # planet glyphs/names, Lot of Fortune glyph, house names
 import mtexts  # localized sign names (morin.py:1543)
+import untimed_chart  # "Birth time unknown": the one point rule
 
 # Constants — morin.py:1201-1206.
 SURVEIL_EPSILON_DEG = 0.05  # tolerance for "same zodiacal point"
 SURVEIL_DEFAULT_STUDY = "Study"
 ECLIPSE_GLYPH = mtexts.txts.get("EclipseAbbr", "Ec")
 SURVEILABLE_KINDS = frozenset(("planet", "fortune", "syzygy", "eclipse", "angle", "secondary_ring", "house"))
+# Region kind -> untimed_chart point family. An untimed chart's angles,
+# Fortune, Vertex, house cusps and Lots are unsupported, never surveil marks.
+_UNTIMED_KIND_FAMILIES = {"angle": "asc", "fortune": "fortune", "vertex": "vertex", "house": "cusp"}
+_UNTIMED_RING_FAMILIES = {"arabic_part": "lot", "lot": "lot"}
 
 _SIGN_KEYS = (
     "Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo",
@@ -349,6 +354,35 @@ class SurveilStudyStore:
 
 
 # -- pure formatters (module-level; morin.py glyph/label/source helpers) ----
+
+def region_unsupported_reason(chrt, kind, object_id=None, ring_family=None) -> Optional[str]:
+    """``untimed_chart.UNSUPPORTED_REASON`` when the clicked region is a point
+    the region's own chart *chrt* cannot support (birth time unknown), else
+    None. *chrt* is the chart the region belongs to (a transit ring's own
+    angles stay surveilable). Kinds outside ``SURVEILABLE_KINDS`` answer None:
+    the caller already refuses them."""
+    kind = str(kind or "")
+    family = _UNTIMED_KIND_FAMILIES.get(kind)
+    if kind == "planet":
+        try:
+            if int(object_id) == common.CHART_OBJECT_VERTEX:
+                family = "vertex"
+        except (TypeError, ValueError):
+            pass
+    elif kind == "secondary_ring":
+        family = _UNTIMED_RING_FAMILIES.get(str(ring_family or "").lower())
+    if family is None:
+        return None
+    return untimed_chart.point_unsupported_reason(chrt, family)
+
+
+def surveilable(chrt, kind, object_id=None, ring_family=None) -> bool:
+    """A region kind is surveilable on *chrt* (``SURVEILABLE_KINDS`` and the
+    untimed point rule)."""
+    return str(kind or "") in SURVEILABLE_KINDS and region_unsupported_reason(
+        chrt, kind, object_id, ring_family,
+    ) is None
+
 
 def format_zodiac_position(longitude) -> str:
     """"12° Leo 34'" — port of _format_zodiac_position (morin.py:1526-1546)."""

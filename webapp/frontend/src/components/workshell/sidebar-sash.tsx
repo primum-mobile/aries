@@ -14,6 +14,8 @@ import {
 } from "@/stores/frame-layout-store";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n/i18n";
+import { frameRecord } from "@/lib/graphics/frame-record";
+import { betweenFrames, frames, onFrameRehearsal, type FrameRehearsalScript } from "@/lib/graphics/rehearsal";
 
 // Set synchronously on <html> at pointer-down so the global CSS rule
 // (globals.css) kills the sidebar width transition BEFORE the first
@@ -91,6 +93,7 @@ export function SidebarSash() {
     if (!activeRef.current) return;
     activeRef.current = false;
     removeWindowDragListeners();
+    frameRecord.end();
     collapseInProgressRef.current = true;
     setSidebarOpen(false);
     window.requestAnimationFrame(() => {
@@ -133,6 +136,7 @@ export function SidebarSash() {
       if (!activeRef.current) return;
       activeRef.current = false;
       removeWindowDragListeners();
+      frameRecord.end();
       // Re-enable the transition + commit the final width ONCE (the only
       // persisted write of a non-collapsing drag). Collapse is handled
       // immediately in updateDragWidth when the threshold is crossed.
@@ -179,10 +183,12 @@ export function SidebarSash() {
       // a React state flag would land a frame late and animate the first moves.
       document.documentElement.setAttribute(RESIZING_ATTR, "");
       setSidebarDragging(true); // drives the hairline highlight only
+      if (frameRecord.enabled()) frameRecord.begin("resize", resizeFrameConfig());
 
       const onWindowMove = (event: PointerEvent) => {
         if (event.pointerId !== pointerId) return;
         event.preventDefault();
+        frameRecord.input(event.timeStamp);
         updateDragWidth(event.clientX);
       };
       const onWindowEnd = (event: PointerEvent) => {
@@ -266,10 +272,17 @@ export function SidebarSash() {
     };
   }, [sidebarOpen]);
 
+  const sashRef = React.useRef<HTMLDivElement | null>(null);
+  React.useEffect(() => onFrameRehearsal("resize", () => {
+    const sash = sashRef.current;
+    return sash ? sidebarResizeRehearsal(sash) : null;
+  }), []);
+
   if (!sidebarOpen || !sashReady) return null;
 
   return (
     <div
+      ref={sashRef}
       role="separator"
       aria-orientation="vertical"
       aria-label={t("a11y.resizeSidebar")}
@@ -288,6 +301,67 @@ export function SidebarSash() {
       )}
     />
   );
+}
+
+/** The frame record's config for a sidebar drag: which bottom-pane table is
+ * on screen under the chart, if any (development measurement only). */
+function resizeFrameConfig(): string {
+  const pane = document.querySelector<HTMLElement>("[data-bottom-pane]")?.dataset.bottomPane;
+  return `sidebar pane=${pane ?? "closed"}`;
+}
+
+const REHEARSAL_POINTER_ID = 7002;
+/** One sweep: out and back by this many px, over this many frames, three times. */
+const REHEARSAL_SWEEP_PX = 140;
+const REHEARSAL_SWEEP_FRAMES = 90;
+
+/** `make frame-rehearsal` for `resize`: drags this sash out and back, one move
+ * per display frame, with the bottom pane as it is, then with it toggled
+ * (closed if open, the Speculum if closed), then as it was. The sidebar ends
+ * at the width it started at. */
+function sidebarResizeRehearsal(sash: HTMLElement): FrameRehearsalScript {
+  return async (_plan, phase, signal) => {
+    const store = useFrameLayoutStore.getState();
+    const startWidth = store.sidebarWidth;
+    const startOpen = store.bottomPaneOpen;
+    const sweep = async () => {
+      const send = (type: string, clientX: number, buttons: number) => {
+        const target = type === "pointerdown" ? sash : window;
+        target.dispatchEvent(new PointerEvent(type, {
+          bubbles: true, cancelable: true, composed: true, pointerId: REHEARSAL_POINTER_ID,
+          pointerType: "mouse", isPrimary: true, button: 0, buttons, clientX, clientY: 200,
+        }));
+      };
+      send("pointerdown", startWidth, 1);
+      try {
+        for (let round = 0; round < 3; round += 1) {
+          for (let i = 1; i <= REHEARSAL_SWEEP_FRAMES; i += 1) {
+            await betweenFrames(signal);
+            const x = startWidth + REHEARSAL_SWEEP_PX * Math.sin((Math.PI * i) / REHEARSAL_SWEEP_FRAMES);
+            send("pointermove", Math.round(x), 1);
+          }
+        }
+        await betweenFrames(signal);
+      } finally {
+        send("pointerup", startWidth, 0);
+      }
+      await frames(20, signal);
+    };
+    try {
+      phase(`sidebar, pane ${startOpen ? "document" : "closed"}`);
+      await sweep();
+      if (startOpen) store.closeBottomPane();
+      else store.openBottomPane("positions");
+      await frames(60, signal);
+      phase(`sidebar, pane ${startOpen ? "closed" : "document"}`);
+      await sweep();
+    } finally {
+      const layout = useFrameLayoutStore.getState();
+      if (startOpen && !layout.bottomPaneOpen) layout.openBottomPane(layout.bottomPaneSection ?? "positions");
+      else if (!startOpen && layout.bottomPaneOpen) layout.closeBottomPane();
+      if (useFrameLayoutStore.getState().sidebarWidth !== startWidth) useFrameLayoutStore.getState().setSidebarWidth(startWidth);
+    }
+  };
 }
 
 function transitionTotalMs(element: HTMLElement): number {

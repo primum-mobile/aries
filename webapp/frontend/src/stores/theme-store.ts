@@ -8,6 +8,7 @@ import { create } from "zustand";
 import { isAbortError, isTransientDaemonFetchError } from "@/lib/abort-error";
 import { fetchThemeState as fetchDaemonThemeState, type ThemeState } from "@/lib/daemon/client";
 import { THEME_STATE_STORAGE_KEY } from "@/lib/theme/constants";
+import { LocalDisplayIntent } from "@/lib/theme/local-display-intent";
 import { normalizeThemeState } from "@/lib/theme/style-state.mjs";
 
 type ThemeStatus = "idle" | "loading" | "ready" | "error";
@@ -43,22 +44,32 @@ function writeCachedThemeState(theme: ThemeState): void {
 
 const cachedTheme = readStoredThemeState();
 
+/** The display choices saved from this window and not yet settled: a theme
+ * read cannot put an older table font or precision back over them. */
+export const localDisplayIntent = new LocalDisplayIntent();
+
 export const useThemeStore = create<ThemeStore>()((set, get) => ({
   theme: cachedTheme,
   status: cachedTheme ? "ready" : "idle",
   error: null,
 
   applyThemeState: (theme) => {
-    const normalized = normalizeThemeState(theme);
-    if (!normalized) return;
+    const incoming = normalizeThemeState(theme);
+    if (!incoming) return;
     const current = get().theme;
+    const normalized = localDisplayIntent.resolve(incoming, current);
     if (
       current?.schemaVersion === normalized.schemaVersion &&
       current.styleRevision === normalized.styleRevision &&
       current.styleHash === normalized.styleHash &&
       current.presentationCursor === normalized.presentationCursor &&
       current.inspectorTextSize === normalized.inspectorTextSize &&
-      current.inspectorSpeculumPrecision === normalized.inspectorSpeculumPrecision
+      current.inspectorSpeculumPrecision === normalized.inspectorSpeculumPrecision &&
+      current.tableFont === normalized.tableFont &&
+      current.rectificationStepSeconds === normalized.rectificationStepSeconds &&
+      // A cache written before these fields existed shares the style hash.
+      current.uiTypefaceDefault === normalized.uiTypefaceDefault &&
+      JSON.stringify(current.glyphSets) === JSON.stringify(normalized.glyphSets)
     ) {
       return;
     }
@@ -70,10 +81,14 @@ export const useThemeStore = create<ThemeStore>()((set, get) => ({
     if (!get().theme) {
       set({ status: "loading", error: null });
     }
+    const readEpoch = localDisplayIntent.epoch;
     try {
       const next = await fetchDaemonThemeState(signal);
       if (signal?.aborted) return null;
-      get().applyThemeState(next);
+      // A read a display save overtook keeps the fields on screen.
+      const read = normalizeThemeState(next);
+      if (!read) return get().theme;
+      get().applyThemeState(localDisplayIntent.resolve(read, get().theme, readEpoch));
       return get().theme;
     } catch (err) {
       if (isAbortError(err, signal)) return null;

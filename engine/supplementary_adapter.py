@@ -21,6 +21,7 @@ import revolutions
 from engine import solilunar
 from engine import synodic_cycle
 import symbolic_time
+import untimed_chart
 
 
 DisplayDateTime = Tuple[int, int, int, int, int, int]
@@ -177,11 +178,13 @@ def base_chart_at_bound_place(base_chart, retained):
 		return clone
 	time_obj = copy.copy(base_chart.time)
 	time_obj.calcPHs(place)
-	return chart_factory.build_chart(
+	relocated = chart_factory.build_chart(
 		base_chart.name, base_chart.male, time_obj, place, base_chart.htype,
 		base_chart.notes, base_chart.options, base_chart.full,
 		base_chart.proftype, base_chart.nolat,
 	)
+	# The same instant relocated: an untimed radix stays untimed (no recast).
+	return untimed_chart.mark_derived(relocated, base_chart)
 
 
 def _display_datetime_to_datetime(display_dt):
@@ -482,6 +485,9 @@ class SupplementaryBuildResult:
 	chart: Any
 	display_datetime: Optional[DisplayDateTime]
 	binding: SupplementaryBinding
+	# untimed_chart.unavailable_payload when the technique is unavailable for
+	# the radix (an untimed radix's profections); chart is then None.
+	unavailable: Optional[Dict[str, Any]] = None
 
 
 class BaseSupplementaryAdapter(object):
@@ -714,6 +720,7 @@ class SecondarySupplementaryAdapter(BaseSupplementaryAdapter):
 			method=method,
 			angle_method=angle_method,
 		)
+		untimed_chart.mark_derived(progression_chart, driver_state.base_chart)
 		retained['angle_method'] = angle_method
 		retained['day_type'] = day_type
 		retained['progression_method'] = method
@@ -804,6 +811,7 @@ class SolarArcSupplementaryAdapter(BaseSupplementaryAdapter):
 			angle_method=angle_method,
 			solar_arc_angles=solar_arc_angles,
 		)
+		untimed_chart.mark_derived(solar_arc_chart, driver_state.base_chart)
 		retained['angle_method'] = angle_method
 		retained['solar_arc_angle_mode'] = solar_arc_angles
 		retained['age'] = age
@@ -1407,6 +1415,11 @@ class ProfectionsSupplementaryAdapter(BaseSupplementaryAdapter):
 			proftype=retained.get('proftype', chart.Chart.YEAR),
 			snap_override=snap_override,
 		)
+		if isinstance(pchart, dict):
+			# Untimed radix: no profection chart; callers keep what is shown.
+			binding.retained_state = retained
+			return SupplementaryBuildResult(None, display_dt, binding, unavailable=pchart)
+		untimed_chart.mark_derived(pchart, driver_state.base_chart)
 		retained.update({
 			'proftype': int(getattr(pchart, 'proftype', retained.get('proftype', chart.Chart.YEAR)) if pchart is not None else retained.get('proftype', chart.Chart.YEAR)),
 			'time_float': float(t),
@@ -1489,6 +1502,79 @@ class TransitSupplementaryAdapter(BaseSupplementaryAdapter):
 
 	def build(self, frame, driver_state, binding, current_chart=None, session=None):
 		base_chart = driver_state.base_chart
+		time, place, display_dt, retained = self._transit_inputs(
+			driver_state, binding, current_chart=current_chart,
+		)
+		binding.retained_state = retained
+		return SupplementaryBuildResult(
+			chart_factory.build_chart(base_chart.name, base_chart.male, time, place, chart.Chart.TRANSIT, '', frame.options, False),
+			display_dt,
+			binding,
+		)
+
+	# Time attributes chart.Time.__init__ sets from its arguments.  ``ph``
+	# (planetary hours) is left out: it is a lazy cache filled from the same
+	# time and place (Time.calcPHs), so it cannot differ between equal inputs.
+	_TIME_INPUT_ATTRS = (
+		'tzid', 'tzauto', 'year', 'month', 'day', 'origyear', 'origmonth',
+		'origday', 'hour', 'minute', 'second', 'bc', 'cal', 'zt', 'plus', 'zh',
+		'zm', 'daylightsaving', 'dyear', 'dmonth', 'dday', 'dhour', 'dmin',
+		'dsec', 'jd', 'time', 'sidTime',
+	)
+
+	def reuse_current_chart(self, frame, driver_state, binding, current_chart=None, session=None):
+		"""The result ``build`` would give, reusing ``current_chart`` when it is
+		provably the chart ``build`` would construct; None otherwise.
+
+		``build`` reads from the radix (``driver_state.base_chart``) only its
+		name and gender; time, zone and place come from the child's own retained
+		state, which ``normalize_retained_state`` fills from the current chart.
+		So when the radix is replaced (a rectification step) the transit sky is
+		unchanged.  This check compares every chart.Chart constructor input that
+		``build`` would pass with the inputs the current chart was built from;
+		any difference (renamed radix, other gender, a full chart, other options
+		object, BC date, another place or clock) answers None and the caller
+		rebuilds as before.
+		"""
+		base_chart = driver_state.base_chart
+		if base_chart is None or current_chart is None:
+			return None
+		current_time = getattr(current_chart, 'time', None)
+		current_place = getattr(current_chart, 'place', None)
+		if current_time is None or current_place is None:
+			return None
+		if not (
+			getattr(current_chart, 'name', None) == getattr(base_chart, 'name', None)
+			and getattr(current_chart, 'male', None) == getattr(base_chart, 'male', None)
+			and getattr(current_chart, 'htype', None) == chart.Chart.TRANSIT
+			and getattr(current_chart, 'notes', None) == ''
+			and getattr(current_chart, 'options', None) is frame.options
+			and getattr(current_chart, 'full', None) is False
+			and getattr(current_chart, 'proftype', None) == 0
+			and getattr(current_chart, 'nolat', None) is False
+			and not getattr(current_chart, 'time_unknown', False)
+			and not getattr(current_chart, 'untimed_origin', False)
+		):
+			return None
+		# _transit_inputs works on a copy; the binding is only updated on reuse.
+		try:
+			time, place, display_dt, retained = self._transit_inputs(
+				driver_state, binding, current_chart=current_chart,
+			)
+		except Exception:
+			return None
+		missing = object()
+		for attr in self._TIME_INPUT_ATTRS:
+			if getattr(time, attr, missing) != getattr(current_time, attr, missing):
+				return None
+		if place_to_payload(place) != place_to_payload(current_place):
+			return None
+		binding.retained_state = retained
+		return SupplementaryBuildResult(current_chart, display_dt, binding)
+
+	def _transit_inputs(self, driver_state, binding, current_chart=None):
+		"""Time, place, display tuple and retained state ``build`` casts from."""
+		base_chart = driver_state.base_chart
 		target_source_dt = driver_state.source_datetime
 		retained = self.normalize_retained_state(current_chart=current_chart, retained=binding.retained_state)
 		place = payload_to_place(retained.get('place_payload'), fallback=(getattr(current_chart, 'place', None) if current_chart is not None else getattr(base_chart, 'place', None)))
@@ -1531,12 +1617,7 @@ class TransitSupplementaryAdapter(BaseSupplementaryAdapter):
 			target_source_dt.second,
 		)
 		retained['display_datetime'] = tuple(int(v) for v in display_dt)
-		binding.retained_state = retained
-		return SupplementaryBuildResult(
-			chart_factory.build_chart(base_chart.name, base_chart.male, time, place, chart.Chart.TRANSIT, '', frame.options, False),
-			display_dt,
-			binding,
-		)
+		return time, place, display_dt, retained
 
 
 class ConverseTransitSupplementaryAdapter(BaseSupplementaryAdapter):

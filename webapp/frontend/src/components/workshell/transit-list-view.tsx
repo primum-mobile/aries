@@ -63,7 +63,9 @@ import {
   getCachedListPayload,
   rememberListPayload,
 } from "@/lib/table/payload-cache";
-import { useT, type TFunc } from "@/lib/i18n/i18n";
+import { useLocale, useT, type TFunc } from "@/lib/i18n/i18n";
+import type { LocaleCode } from "@/lib/i18n/langs";
+import { formatMonthYear } from "@/lib/i18n/locale-format";
 import { semanticChartColor } from "@/lib/theme/semantic-color";
 import { cn } from "@/lib/utils";
 import { useWorkspaceStore } from "@/stores/workspace-store";
@@ -93,6 +95,7 @@ import {
 import { isStepBurstActive, useStepBurst } from "@/lib/chart/step-burst";
 import { useContentFitPanel } from "./content-fit-panel";
 import { DrawerCloseBar } from "./list-pane-split";
+import { SYMBOL_FONT_CSS } from "@/lib/chart/symbol-font";
 
 type TransitDirectionMode = "direct" | "converse" | "both";
 type TransitColumnKey = "prom" | "aspect" | "sig" | "date" | "time" | "dc";
@@ -1032,9 +1035,10 @@ export function TransitListView({
     };
   }, [authoritativeIsland, rowHeight, rows, syncVisibleMonthFromRow]);
 
+  const locale = useLocale();
   const monthLabel = React.useMemo(
-    () => formatMonthIndexLabel(visibleMonthIndex),
-    [visibleMonthIndex],
+    () => formatMonthIndexLabel(visibleMonthIndex, locale),
+    [visibleMonthIndex, locale],
   );
   const pointItems = React.useMemo(() => transitPointItems(catalog, t), [catalog, t]);
   const defaultPointRoles = React.useMemo(() => transitListDefaultRoles(catalog), [catalog]);
@@ -1475,7 +1479,7 @@ function TransitDateButton({
         documentId,
         "transits",
         row.openDatetime,
-        null,
+        row.technique === "converse_transits" ? null : row.eventJd,
         null,
         null,
         showRadix,
@@ -1525,7 +1529,7 @@ function TransitRowContextMenu({
         documentId,
         action,
         row.openDatetime,
-        null,
+        row.technique === "converse_transits" ? null : row.eventJd,
         null,
         null,
         showRadix,
@@ -1775,7 +1779,7 @@ function Glyph({
 }) {
   return (
     <span
-      style={{ fontFamily: font === "morinus" ? "'AriesMorinus'" : undefined, color: color || undefined }}
+      style={{ fontFamily: font === "morinus" ? SYMBOL_FONT_CSS : undefined, color: color || undefined }}
       className={className}
       title={title}
       aria-hidden={!title}
@@ -2160,10 +2164,8 @@ function monthSpanAnchorIso(span: TransitSpan): string {
   return `${String(date.getFullYear()).padStart(4, "0")}-${pad(date.getMonth() + 1)}-01T12:00:00`;
 }
 
-function formatMonthIndexLabel(monthIndex: number): string {
-  return new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" }).format(
-    dateFromMonthIndex(monthIndex),
-  );
+function formatMonthIndexLabel(monthIndex: number, locale: LocaleCode): string {
+  return formatMonthYear(dateFromMonthIndex(monthIndex), locale);
 }
 
 function monthIndexForDate(value?: string | null): number {

@@ -16,8 +16,22 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 PROJECT_DIR="$(cd "$APP_DIR/../.." && pwd)"
 LOG_DIR="$APP_DIR/.tmp"
+# Dev builds of every checkout (the primary and each worktree) share one cargo
+# build dir in the primary checkout: the ~470 dependency crates compile once
+# instead of filling a multi-GB target per worktree. Each checkout keeps its
+# own target dir for its binary and staged resources. Cargo locks the build
+# dir, so two checkouts compiling at the same moment take turns. Release
+# builds do not come through here and keep their own dirs.
+if [ -z "${CARGO_BUILD_BUILD_DIR:-}" ]; then
+  COMMON_GIT_DIR="$(git -C "$PROJECT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  if [ -n "$COMMON_GIT_DIR" ]; then
+    export CARGO_BUILD_BUILD_DIR="$(dirname "$COMMON_GIT_DIR")/webapp/frontend/src-tauri/target/shared-build"
+  fi
+fi
 PID_FILE="$LOG_DIR/tauri-dev.pid"
 SOURCE_STAMP_FILE="$LOG_DIR/tauri-dev.source-stamp"
+GUARD_PID_FILE="$LOG_DIR/css-guard.pid"
+GUARD_LOG="$LOG_DIR/css-guard.log"
 OUT_LOG="$LOG_DIR/tauri-dev.log"
 ERR_LOG="$LOG_DIR/tauri-dev.err.log"
 IGNORE_FILE="$APP_DIR/.taurignore"
@@ -210,8 +224,31 @@ reclaim_port() {
   done
 }
 
+# Dev-only: re-triggers Turbopack when it misses a save of a global stylesheet
+# (scripts/css-guard.mjs). Exits by itself when the stack's pid file goes away.
+stop_css_guard() {
+  local gpid
+  gpid="$(cat "$GUARD_PID_FILE" 2>/dev/null || true)"
+  if [ -n "${gpid:-}" ]; then
+    kill "$gpid" >/dev/null 2>&1 || true
+  fi
+  rm -f "$GUARD_PID_FILE"
+}
+
+ensure_css_guard() {
+  local gpid
+  gpid="$(cat "$GUARD_PID_FILE" 2>/dev/null || true)"
+  if [ -n "${gpid:-}" ] && kill -0 "$gpid" >/dev/null 2>&1; then
+    return 0
+  fi
+  nohup node "$SCRIPT_DIR/css-guard.mjs" >>"$GUARD_LOG" 2>&1 </dev/null &
+  echo $! >"$GUARD_PID_FILE"
+  disown 2>/dev/null || true
+}
+
 stop_live_processes() {
   local pid
+  stop_css_guard
   if [ -f "$PID_FILE" ]; then
     pid="$(cat "$PID_FILE" 2>/dev/null || true)"
     if [ -n "${pid:-}" ] && kill -0 "$pid" >/dev/null 2>&1; then
@@ -243,6 +280,7 @@ if frontend_ready && daemon_ready && tauri_app_ready && daemon_owned_by_tauri; t
   echo "tauri dev already serving"
   echo "frontend: http://127.0.0.1:${PORT}"
   echo "daemon:   http://127.0.0.1:${DAEMON_PORT}"
+  ensure_css_guard
   exit 0
 fi
 
@@ -297,6 +335,7 @@ for _ in $(seq 1 300); do
       sleep 1
     done
     echo "$CURRENT_SOURCE_STAMP" >"$SOURCE_STAMP_FILE"
+    ensure_css_guard
     echo "tauri dev ready"
     echo "pid: $TAURI_PID"
     echo "frontend: http://127.0.0.1:${PORT}"

@@ -1,0 +1,22 @@
+{
+  "build": {
+    "beforeBuildCommand": "bash ../../scripts/build_linux_tauri_inputs.sh"
+  },
+  "bundle": {
+    "targets": [
+      "appimage",
+      "deb"
+    ],
+    "createUpdaterArtifacts": false,
+    "linux": {
+      "deb": {
+        "depends": [
+          "libdbus-1-3"
+        ],
+        "recommends": [
+          "gnome-keyring | kwalletmanager"
+        ]
+      }
+    }
+  }
+}

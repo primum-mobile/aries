@@ -32,19 +32,9 @@ const rendererLabels = {
   wheel: "Chart wheel",
 };
 
-const squarePublic = new Set([
-  "radiusScale",
-  "symbolFontDivisor",
-  "smallSymbolFontDivisor",
-  "smallTextScale",
-  "smallerTextScale",
-  "frameOuterWidthSmall",
-  "frameOuterWidthMedium",
-  "frameOuterWidthLarge",
-  "frameInnerWidthSmall",
-  "frameInnerWidthMedium",
-  "frameInnerWidthLarge",
-]);
+// The square figure's decided values
+// stay internal renderer tokens: no theme edits them.
+const squarePublic = new Set([]);
 
 const stripPublic = new Set([
   "fontSize",
@@ -65,10 +55,8 @@ const astrolabeInternal = new Set([
   "bodyCullScale",
   "collisionMarginScale",
   "collisionIterations",
-  "collisionMinDelta",
-  "collisionTieDelta",
-  "collisionPushScale",
-  "collisionMoveScale",
+  "collisionStickyScale",
+  "collisionLabelFade",
 ]);
 
 const mundanePublic = new Set([
@@ -179,7 +167,6 @@ function numericBounds(renderer, key, fallback) {
     return { min: allowZero ? 0 : 0.1, max: 2, step: 0.01 };
   }
   if (key === "radiusScale" && renderer === "sphere") return { min: 0.25, max: 0.55, step: 0.01 };
-  if (key === "radiusScale" && renderer === "square") return { min: 0.72, max: 0.96, step: 0.01 };
   if (key === "capricornFill") return { min: 0.1, max: 1, step: 0.01 };
   if (/Opacity|Fill/.test(key)) return { min: 0, max: 1, step: 0.01 };
   if (/Size/.test(key) && !/Scale/.test(key)) {
@@ -222,6 +209,9 @@ function numericBounds(renderer, key, fallback) {
 function publicMetadata({ renderer, key, fallback, palette, font, file, bounds }) {
   const rendererLabel = rendererLabels[renderer] ?? humanize(renderer);
   const role = humanize(key).toLowerCase();
+  // Symbol faces alias the app-wide glyph-set stack (--aries-font-symbols),
+  // which the Glyphs option owns; a theme cannot repoint them.
+  const symbolFont = font && /symbols$/i.test(key);
   const metadata = {
     semanticId: semanticId(renderer, key, palette, font),
     label: `${rendererLabel} ${role}`,
@@ -236,9 +226,11 @@ function publicMetadata({ renderer, key, fallback, palette, font, file, bounds }
     editTarget: `daemon style profile ${semanticId(renderer, key, palette, font)}; fallback webapp/frontend/src/lib/chart/${file}`,
     affectedSurfaces: [rendererLabel],
     inheritanceMode: "profile-overrides-css-fallback",
-    handoffStatus: "editable",
+    handoffStatus: symbolFont ? "blocked-by-coupling" : "editable",
     safetyNotes: [
-      font
+      symbolFont
+        ? `Blocked for themes: an alias of the shared app-wide glyph-set stack (--aries-font-symbols), set by the Glyphs option.`
+        : font
         ? `Use daemon-validated font assets and verify ${rendererLabel} glyph coverage.`
         : palette
           ? `Review ${rendererLabel} foreground/background contrast after changing this role.`
@@ -461,8 +453,6 @@ for (const [renderer, names] of rendererTokens) {
   }
 }
 for (const [id, tokens] of [
-  ["renderer.square.frame-outer-width.order", ["--aries-square-frame-outer-width-small", "--aries-square-frame-outer-width-medium", "--aries-square-frame-outer-width-large"]],
-  ["renderer.square.frame-inner-width.order", ["--aries-square-frame-inner-width-small", "--aries-square-frame-inner-width-medium", "--aries-square-frame-inner-width-large"]],
   ["renderer.mundane.heavy-width.order", ["--aries-mundane-heavy-small", "--aries-mundane-heavy-medium", "--aries-mundane-heavy-large"]],
   ["renderer.wheel.degree-tick-stroke.order", ["--aries-wheel-degree-tick-stroke-small", "--aries-wheel-degree-tick-stroke-large"]],
   ["renderer.wheel.chart-ring-stroke.order", ["--aries-wheel-chart-ring-stroke-min", "--aries-wheel-chart-ring-stroke-fallback", "--aries-wheel-chart-ring-stroke-max"]],

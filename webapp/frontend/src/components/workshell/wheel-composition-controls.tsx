@@ -5,9 +5,9 @@ import { useId, type ReactNode } from 'react';
 import { DndContext, PointerSensor, pointerWithin, useSensor, useSensors } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ArrowDown, ArrowUp, GripVertical, Plus, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, GripVertical, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { useT } from '@/lib/i18n/i18n';
-import { WHEEL_RING_ARCHETYPES, compatibleRingOrder, moveWheelRing, type WheelComposition, type WheelRingArchetypeId, type WheelRingInstance } from '@/lib/chart/wheel-composition';
+import { DISPLAY_RINGS, WHEEL_RING_ARCHETYPES, compatibleRingOrder, moveWheelRing, type DisplayRing, type WheelComposition, type WheelRingArchetypeId, type WheelRingInstance } from '@/lib/chart/wheel-composition';
 import type { WheelTypographyProfile } from '@/lib/chart/wheel-render-style';
 
 // Keyboard reordering uses the existing labelled outward/inward buttons.
@@ -37,14 +37,19 @@ function SortableRingRow({id, fixed, children}: {id: string; fixed: boolean; chi
 }
 
 /** One controlled ring list for Settings and the editor. The daemon validates
- * structure; the editor supplies selection and width authoring in the same row. */
-export function WheelCompositionControls({ composition, profile, onChange, selectedRingId, onSelectRing, renderRingControls }: {
+ * structure; the editor supplies selection and width authoring in the same row.
+ * ``composition`` is the theme's own rings; where the user's chart choice for
+ * houses/terms/decans overrides one (``ringChoices``), the row says so and
+ * offers the reset that lets the theme's value show again. */
+export function WheelCompositionControls({ composition, profile, onChange, selectedRingId, onSelectRing, renderRingControls, ringChoices, onResetRingChoice }: {
   composition: WheelComposition;
   profile: WheelTypographyProfile;
   onChange: (composition: WheelComposition) => void;
   selectedRingId?: string;
   onSelectRing?: (ring: WheelRingInstance) => void;
   renderRingControls?: (ring: WheelRingInstance) => ReactNode;
+  ringChoices?: Partial<Record<DisplayRing, boolean>>;
+  onResetRingChoice?: (ring: DisplayRing) => void;
 }) {
   const t = useT();
   const dragId = useId();
@@ -93,6 +98,20 @@ export function WheelCompositionControls({ composition, profile, onChange, selec
             className="min-w-0 flex-1 rounded-[var(--aries-radius-control-compact)] px-1 text-left hover:bg-[var(--aries-navbar-hover-bg)] aria-pressed:bg-[var(--aries-navbar-hover-bg)] aria-pressed:text-[color:var(--aries-inspector-title-color)]"
             onClick={() => onSelectRing(ring)}>{t(spec.labelKey)}</button>
             : <label className="flex-1" htmlFor={`${dragId}-${ring.instanceId}`}>{t(spec.labelKey)}</label>}
+          {(() => {
+            const kind = DISPLAY_RINGS.find(item => item === ring.archetypeId);
+            const choice = kind ? ringChoices?.[kind] : undefined;
+            if (!kind || choice === undefined) return null;
+            return <>
+              <span className="text-[color:var(--aries-inspector-muted-color)]">
+                {t(choice ? 'wheelComposition.chartChoiceShown' : 'wheelComposition.chartChoiceHidden')}
+              </span>
+              {onResetRingChoice && <button type="button" title={t('wheelComposition.useThemeSetting')}
+                aria-label={t('wheelComposition.useThemeSetting')} onClick={() => onResetRingChoice(kind)}>
+                <RotateCcw size={14} />
+              </button>}
+            </>;
+          })()}
         </div>
         {renderRingControls?.(ring)}
         <button type="button" title={t('wheelComposition.outward')} aria-label={t('wheelComposition.outward')} disabled={!moved(index, -1)} onClick={() => move(index, -1)}><ArrowUp size={14} /></button>

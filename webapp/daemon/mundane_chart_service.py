@@ -8,8 +8,10 @@
 Chart-bearing workspace views use ascensional_scene and the shared wheel
 renderer. This service supplies existing prepared AT and mundane-PD values;
 source zodiacal longitudes remain separate semantic values. No renderer owns
-astrology calculations. The separate view-only Mundane Chart launcher retains
-its structured API and mundane-chart-view.tsx replay.
+astrology calculations. The structured /api/mundane-chart API and the
+mundane-chart-view.tsx replay remain for view-only legacy snapshots; the old
+Mundane Chart tab is retired (Charts > Alternative Charts > Terrestrial chart
+switches the chart's own coordinate view).
 
 Output shape (all angles in degrees of mundane longitude, 0 at the ASC)::
 
@@ -51,6 +53,7 @@ import primdirs
 import placspec
 import regiospec
 import symbolic_time
+import untimed_chart
 import util
 from webapp.daemon.chart_service import chart_snapshot_service
 from webapp.daemon import ascensional_service as ascensional_payload
@@ -473,6 +476,17 @@ def _progression_overlay_top_left(session: dict) -> Optional[list[str]]:
     return [date_display, time_display]
 
 
+def untimed_unavailable(*sources) -> Optional[dict]:
+    """The horizon-view unavailable payload when any source chart (or the
+    session/context holding it) is untimed, else None.
+
+    Mundane, MDO and ascensional-transit wheels read the RAMC and horizon of
+    the chart's moment, so none computes from an untimed noon/sunrise cast
+    (untimed_chart 'mundane_view'). The view shows its unavailable state.
+    """
+    return untimed_chart.unavailable_payload("mundane_view", *sources)
+
+
 class MundaneChartService:
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -512,10 +526,6 @@ class MundaneChartService:
             return self._build_visual_mode(session, opts, visual_mode=visual_mode)
         if session.get("launcher_kind") == "ascensional_transits":
             return self._build_ascensional_transits(session, opts)
-        if session.get("launcher_kind") == "mundane_chart" and session.get("parent_document_id"):
-            parent = workspace_service._controller.session(str(session.get("parent_document_id")))
-            if parent:
-                session = parent
         cs = session.get("chart_session")
         chrt = getattr(cs, "chart", None) if cs is not None else None
         if chrt is not None:
@@ -532,6 +542,12 @@ class MundaneChartService:
         live = getattr(cs, "chart", None) or session.get("chart")
         if live is None:
             return None
+        # Gate on the charts drawn, never the session: a transit tab over an
+        # untimed radix keeps its own horizon; the comparison builders gate
+        # their radix ring.
+        blocked = untimed_unavailable(live)
+        if blocked is not None:
+            return blocked
         # A separate chart tab keeps its CHART/COMPOUND presentation while its
         # cursor moves. A changed live chart is not an implicit biwheel request.
         compound = getattr(cs, "view_mode", None) == chart_session.ChartSession.COMPOUND
@@ -605,6 +621,9 @@ class MundaneChartService:
         overlay_top_left_override: Optional[list[str]] = None,
         pd_direction_context: bool = False,
     ) -> dict:
+        blocked = untimed_unavailable(radix, live)
+        if blocked is not None:
+            return blocked
         radix_bodies = self._at_bodies(
             self._chart_mdo_points(radix, opts, include_cusps=False),
             radix,
@@ -644,6 +663,9 @@ class MundaneChartService:
         pd_direction_context: bool = False,
     ) -> dict:
         """Legacy MundaneWnd comparison, without AT/MDO contact semantics."""
+        blocked = untimed_unavailable(radix, live)
+        if blocked is not None:
+            return blocked
         radix_bodies = self._at_bodies(
             self._chart_mdo_points(radix, opts, include_cusps=False),
             radix,
@@ -683,6 +705,9 @@ class MundaneChartService:
         if cs is None:
             return None
         radix, transit = ascensional_payload._session_chart_pair(session)
+        blocked = untimed_unavailable(radix, transit)
+        if blocked is not None:
+            return blocked
         if comparison_purpose(session) == "natal-synastry":
             return self._build_mdo_comparison(radix, transit, opts)
         if radix is None:
@@ -783,13 +808,17 @@ class MundaneChartService:
         outer_event_frame=None,
         outer_position_mode=None,
     ) -> dict:
+        blocked = untimed_unavailable(chrt, secondary)
+        if blocked is not None:
+            return blocked
         # show_houses predicate, verbatim from MundaneChart.__init__
         # (mundanechart.py:138-139): houses toggle on AND a real house system.
         if show_houses_override is not None:
             show_houses = bool(show_houses_override)
         else:
+            from webapp.daemon.wheel_composition import resolve_display_rings
             show_houses = bool(
-                getattr(opts, "houses", False) and getattr(opts, "hsys", "P") != 'N'
+                resolve_display_rings(opts)["houses"] and getattr(opts, "hsys", "P") not in houses.Houses.NO_CUSP_SYSTEMS
             )
 
         # --- Bodies (mundanechart.py:696-777) -------------------------------

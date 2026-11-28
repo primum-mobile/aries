@@ -126,6 +126,8 @@ await call('graphic ephemeris meta', 'GET', '/api/ephemeris/meta',
 await call('graphic ephemeris month blocks', 'GET', '/api/ephemeris/blocks',
            query='year=2026&month=1&count=2',
            check=lambda p: len(p.get('blocks') or []) == 2 and p['blocks'][1].get('lunations'))
+await call('graphic ephemeris eclipse index', 'GET', '/api/ephemeris/eclipses', query='year=2020&count=10',
+           check=lambda p: len(p.get('lunations') or []) > 30 and all(r.get('eclipse') for r in p['lunations']))
 await call('graphic ephemeris year stations', 'GET', '/api/ephemeris/stations', query='year=2026',
            check=lambda p: len(p.get('longitude') or []) > 10)
 await call('place search', 'GET', '/api/editor/resolve-place', query='q=Paris',

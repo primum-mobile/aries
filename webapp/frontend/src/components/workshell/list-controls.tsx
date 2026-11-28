@@ -18,9 +18,10 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { formatIsoDateDisplay, parseDateDisplayInput, type DateConvention } from "@/lib/date-display";
+import { dateConventionPlaceholder, formatIsoDateDisplay, parseDateDisplayInput, type DateConvention } from "@/lib/date-display";
 import { LIST_BUTTON_PROPS, LIST_PANE_CLASSES } from "@/lib/list-tokens";
 import { cn } from "@/lib/utils";
+import { SYMBOL_FONT_CSS } from "@/lib/chart/symbol-font";
 
 type PaneControlDensity = "compact" | "grouped" | "standard" | "wide";
 
@@ -343,7 +344,9 @@ export type ListMomentUnit = "day" | "month" | "year";
 
 /** The date field's segment under the caret, in display order. */
 function momentUnitAtCaret(text: string, caret: number, convention: DateConvention): ListMomentUnit {
-  const order: ListMomentUnit[] = convention === "dmy" ? ["day", "month", "year"] : ["year", "month", "day"];
+  const order: ListMomentUnit[] = convention === "dmy"
+    ? ["day", "month", "year"]
+    : convention === "mdy" ? ["month", "day", "year"] : ["year", "month", "day"];
   const spans = [...text.matchAll(/\d+/g)].map((match) => [match.index ?? 0, (match.index ?? 0) + match[0].length]);
   const index = spans.findIndex(([, end]) => caret <= end);
   return order[Math.min(index < 0 ? spans.length - 1 : index, order.length - 1)] ?? "day";
@@ -448,7 +451,7 @@ export function ListMomentStepper({
           value={draft}
           aria-label={dateLabel}
           aria-invalid={invalid || undefined}
-          placeholder={convention === "dmy" ? "DD.MM.YYYY" : "YYYY-MM-DD"}
+          placeholder={dateConventionPlaceholder(convention)}
           className={cn(
             "aries-desktop-focus min-w-0 rounded-sm bg-transparent text-center tabular-nums outline-none",
             invalid && "text-destructive",
@@ -575,7 +578,7 @@ export function ListToggleDrawer<T extends ListToggleDrawerItem>({
               className="h-[var(--aries-control-height-compact)] max-w-44 justify-start gap-[var(--aries-control-gap-compact)] px-[var(--aries-control-padding-x-compact)] text-[length:var(--aries-font-size-small)]"
             >
               {item.glyph ? (
-                <span className="aries-search-glyph shrink-0" style={{ fontFamily: "'AriesMorinus'" }}>
+                <span className="aries-search-glyph shrink-0" style={{ fontFamily: SYMBOL_FONT_CSS }}>
                   {item.glyph}
                 </span>
               ) : null}

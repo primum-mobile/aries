@@ -299,13 +299,9 @@ const WHEEL_COLOR_TOKENS = {
   surveilAccent: ["renderer.wheel.color.surveilAccent", "--aries-wheel-surveil-accent-color"],
 } as const;
 
+// Text faces only. Symbol glyphs draw in the app-wide Glyphs stack
+// (--aries-font-symbols, Application tab); no wheel part binds a symbol face.
 const APP_FONT_TOKENS = {
-  symbols: ["renderer.wheel.font.symbols", "--aries-wheel-font-symbols"],
-  bodySymbols: ["renderer.wheel.font.bodySymbols", "--aries-wheel-font-body-symbols"],
-  signSymbols: ["renderer.wheel.font.signSymbols", "--aries-wheel-font-sign-symbols"],
-  termSymbols: ["renderer.wheel.font.termSymbols", "--aries-wheel-font-term-symbols"],
-  decanSymbols: ["renderer.wheel.font.decanSymbols", "--aries-wheel-font-decan-symbols"],
-  aspectSymbols: ["renderer.wheel.font.aspectSymbols", "--aries-wheel-font-aspect-symbols"],
   ui: ["renderer.wheel.font.text", "--aries-wheel-font-text"],
 } as const;
 
@@ -554,6 +550,7 @@ function applicableAuthoringDefaults(
   }
   return Object.freeze({
     ...(capabilities.has("fontRef") && defaults.fontRef != null
+      && definition.fontRole !== "symbols"
       ? { fontRef: defaults.fontRef }
       : {}),
     ...(capabilities.has("fontWeight") && defaults.fontWeight != null
@@ -1340,16 +1337,6 @@ function styleTargetTokenBindings(
   const position = positionMetric(classId, profile, style);
   if (position) {
     const isSign = classId.endsWith(".sign");
-    const fontToken = isSign
-      ? classId.startsWith("bodies.")
-        ? APP_FONT_TOKENS.bodySymbols
-        : APP_FONT_TOKENS.signSymbols
-      : APP_FONT_TOKENS.ui;
-    const fontFamily = isSign
-      ? classId.startsWith("bodies.")
-        ? style.typography.families.bodySymbols
-        : style.typography.families.signSymbols
-      : style.typography.families.ui;
     // A position readout — "28° ♏ 33" — is one printed value, so degree, sign
     // and minute share one colour role. Colouring the sign by the zodiac role
     // split one reading across two families purely because that component
@@ -1357,7 +1344,8 @@ function styleTargetTokenBindings(
     //
     // Font still splits, and must: the sign needs a symbol face with the glyph
     // in its cmap, which a text face does not have. Colour groups by meaning;
-    // font is constrained by coverage.
+    // font is constrained by coverage. The sign's face is the app-wide Glyphs
+    // stack, so only the degree and minute bind a (text) font here.
     //
     // Zodiac element colouring stays an explicit opt-in. When it is on the
     // sign is deliberately tinted by element, and that intent outranks the
@@ -1372,7 +1360,7 @@ function styleTargetTokenBindings(
       : style.palette.positions;
     return Object.freeze([
       colorBinding(colorToken, colorValue),
-      fontBinding(fontToken, fontFamily),
+      ...(isSign ? [] : [fontBinding(APP_FONT_TOKENS.ui, style.typography.families.ui)]),
       metricBinding(position[0], "font-size", position[1]),
     ]);
   }
@@ -1454,12 +1442,7 @@ function styleTargetTokenBindings(
         WHEEL_COLOR_TOKENS.surveilAccent,
         style.elementColors.surveilAccent,
       ),
-      fontBinding(
-        symbol ? APP_FONT_TOKENS.symbols : APP_FONT_TOKENS.ui,
-        symbol
-          ? style.typography.families.symbols
-          : style.typography.families.ui,
-      ),
+      ...(symbol ? [] : [fontBinding(APP_FONT_TOKENS.ui, style.typography.families.ui)]),
       metricBinding(
         "surveilGlyphSizeMin",
         "font-size",
@@ -1523,12 +1506,7 @@ function styleTargetTokenBindings(
       // for `secondaryRing.*` is textDim as well. Three roles that are not
       // painted is what put three identical, inert "Colour" rows on one label.
       colorBinding(CHART_COLOR_TOKENS.textDim, style.palette.textDim),
-      fontBinding(
-        symbol ? APP_FONT_TOKENS.symbols : APP_FONT_TOKENS.ui,
-        symbol
-          ? style.typography.families.symbols
-          : style.typography.families.ui,
-      ),
+      ...(symbol ? [] : [fontBinding(APP_FONT_TOKENS.ui, style.typography.families.ui)]),
       metricBinding(metricKey, "font-size", metricValue),
     ]);
   }
@@ -1574,12 +1552,7 @@ function styleTargetTokenBindings(
         );
     return Object.freeze([
       color,
-      fontBinding(
-        symbol ? APP_FONT_TOKENS.symbols : APP_FONT_TOKENS.ui,
-        symbol
-          ? style.typography.families.symbols
-          : style.typography.families.ui,
-      ),
+      ...(symbol ? [] : [fontBinding(APP_FONT_TOKENS.ui, style.typography.families.ui)]),
       metricBinding(metricKey, "font-size", metricValue),
     ]);
   }
@@ -1807,7 +1780,6 @@ function appendBodyElement(
   }
   const bindings: StyleSceneTokenBinding[] = [
     ...colorTokens.map((token) => colorBinding(token)),
-    fontBinding(APP_FONT_TOKENS.bodySymbols, style.typography.families.bodySymbols),
     ...(isSpecialPoint ? [] : [metricBinding(scaleKey, "font-size", scaleValue)]),
   ];
   // Fortune, the Vertex and the prenatal syzygy are body glyphs and are
@@ -2040,7 +2012,6 @@ function appendSignElement(
         primitive: "text",
         tokenBindings: Object.freeze([
           colorBinding(signColorToken, signColor ?? style.palette.signs),
-          fontBinding(APP_FONT_TOKENS.signSymbols, style.typography.families.signSymbols),
           metricBinding(scaleKey, "font-size", scaleValue),
         ]),
         editability: EDITABLE,
@@ -2160,12 +2131,6 @@ function appendSubdivisionElement(
         region.color ?? (region.family === "term"
           ? style.elementColors.termGlyph
           : style.elementColors.decanGlyph),
-      ),
-      fontBinding(
-        region.family === "term" ? APP_FONT_TOKENS.termSymbols : APP_FONT_TOKENS.decanSymbols,
-        region.family === "term"
-          ? style.typography.families.termSymbols
-          : style.typography.families.decanSymbols,
       ),
       metricBinding(scaleKey, "font-size", scaleValue),
     ]),
@@ -2360,7 +2325,6 @@ function appendAspectElement(
           colorBinding(aspectColorToken(region.aspectType)),
           ...(shape === "glyph"
             ? [
-                fontBinding(APP_FONT_TOKENS.aspectSymbols, style.typography.families.aspectSymbols),
                 metricBinding(
                   "aspectGlyphScale",
                   "font-size",
@@ -2556,12 +2520,9 @@ function appendSecondaryElement(
           // Matches `styleTargetTokenBindings` above and the renderer: one
           // role, the one an outer-ring label is painted with.
           colorBinding(CHART_COLOR_TOKENS.textDim, style.palette.textDim),
-          fontBinding(
-            symbolClass ? APP_FONT_TOKENS.symbols : APP_FONT_TOKENS.ui,
-            symbolClass
-              ? style.typography.families.symbols
-              : style.typography.families.ui,
-          ),
+          ...(symbolClass
+            ? []
+            : [fontBinding(APP_FONT_TOKENS.ui, style.typography.families.ui)]),
           metricBinding(scaleKey, "font-size", scaleValue),
         ]),
         editability: EDITABLE,
@@ -2641,13 +2602,11 @@ export function vintageAuthoringDefaults(
     const fontStyle = edit?.fontStyle ?? "normal";
     return Object.freeze({
       colorAuthored: edit?.color != null,
-      fontRefAuthored: edit?.fontRef != null,
-      fontRef: edit?.fontRef ?? portableFontRef(
-        declared.symbols ? "symbols" : "text",
-        declared.symbols ? style.typography.families.bodySymbols : style.typography.families.ui,
-        weight,
-        fontStyle,
-      ),
+      // A symbol part's face is the app-wide Glyphs stack, not a part font.
+      ...(declared.symbols ? {} : {
+        fontRefAuthored: edit?.fontRef != null,
+        fontRef: edit?.fontRef ?? portableFontRef("text", style.typography.families.ui, weight, fontStyle),
+      }),
       fontWeight: weight,
       fontStyle,
       fontSizePx: edit?.fontSizePx ?? declared.size,
@@ -4051,7 +4010,6 @@ export function buildWheelStyleScene(
       labelKey: "styleLab.scene.bodyGlyphs", layer: "dynamic", primitive: "text",
       tokenBindings: [
         colorBinding(CHART_COLOR_TOKENS.positions, style.palette.positions),
-        fontBinding(APP_FONT_TOKENS.bodySymbols, style.typography.families.bodySymbols),
         metricBinding("bodyScale", "font-size", style.typography.ratios.body),
       ],
       editability: EDITABLE, hitGeometry: null, handles: [], priority: 2,

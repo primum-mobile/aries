@@ -40,6 +40,27 @@ export function resolvedSemanticChartColor(
   return value ? portableRgbColor(value) : undefined;
 }
 
+/** The same resolver with each (role, fallback) answer kept: for a renderer
+ * that repaints every frame within one style revision, so the theme is read
+ * from CSS once rather than per glyph per frame. Make a new one when the
+ * style revision changes. */
+export function createCachedSemanticChartColorResolver(): SemanticChartColorResolver {
+  const resolve = createResolvedSemanticChartColorResolver();
+  const answers = new Map<string, string | undefined>();
+  return (role, fallback) => {
+    const key = `${role ?? ""}\u0000${fallback ?? ""}`;
+    if (answers.has(key)) return answers.get(key);
+    const value = resolve(role, fallback);
+    answers.set(key, value);
+    return value;
+  };
+}
+
+export type SemanticChartColorResolver = (
+  role: string | null | undefined,
+  fallback: string | null | undefined,
+) => string | undefined;
+
 /** Snapshot root chart roles once for a Canvas/PDF paint and resolve any
  * number of retained payload literals without repeated computed-style reads. */
 export function createResolvedSemanticChartColorResolver(): (

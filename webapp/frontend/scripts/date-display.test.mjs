@@ -8,7 +8,8 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 const { parseIsoDateTriple, formatIsoDateDisplay, formatIsoDateTimeDisplay,
-  astronomicalToCivilYear, civilToAstronomicalYear, formatAstronomicalDateTriple } =
+  astronomicalToCivilYear, civilToAstronomicalYear, formatAstronomicalDateTriple,
+  parseDateDisplayInput, coerceDateConvention, dateConventionPlaceholder } =
   new Function("exports", `${compiled}\nreturn exports;`)({});
 
 test("BC Saros first dates retain the signed year for range navigation", () => {
@@ -44,4 +45,15 @@ test("civil display crosses from 1 BC to AD 1 without a year zero", () => {
   assert.deepEqual([-2, -1, 1, 2].map(civilToAstronomicalYear), [-1, 0, 1, 2]);
   assert.equal(formatAstronomicalDateTriple([0, 12, 31]), "-0001-12-31");
   assert.equal(formatAstronomicalDateTriple([1, 1, 1]), "0001-01-01");
+});
+
+test("US date format shows and reads month, day, year", () => {
+  assert.equal(formatIsoDateDisplay("1983-05-09", "mdy"), "05/09/1983");
+  assert.equal(formatAstronomicalDateTriple([-108, 7, 14], "mdy"), "-07/14/0109");
+  assert.equal(parseDateDisplayInput("05/09/1983", "mdy"), "1983-05-09");
+  assert.equal(parseDateDisplayInput("05/09/1983", "dmy"), "1983-09-05");
+  assert.equal(parseDateDisplayInput("1983-05-09", "mdy"), "1983-05-09");
+  assert.equal(parseDateDisplayInput("05/1983", "mdy", { partial: true }), "1983-05-01");
+  assert.equal(coerceDateConvention("mdy"), "mdy");
+  assert.equal(dateConventionPlaceholder("mdy"), "MM/DD/YYYY");
 });

@@ -74,6 +74,7 @@ import {
   findDaemonRadixAncestor,
   useDaemonWorkspaceView,
 } from "@/stores/daemon-workspace-adapter";
+import { bottomPaneShows, natalChartDocument } from "./chart-launch-parent";
 import { useThemeStore } from "@/stores/theme-store";
 import { useFrameLayoutStore } from "@/stores/frame-layout-store";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
@@ -89,18 +90,19 @@ import { useDaemonWorkspaceStore } from "@/stores/daemon-workspace-store";
 import { useLocale, useT, useTFallback } from "@/lib/i18n/i18n";
 import { semanticChartColor } from "@/lib/theme/semantic-color";
 import { CellView, VoidOfCourseSuffix } from "./generic-table-view";
-import { InspectorSpeculumAngle, InspectorSpeculumSpeed } from "./speculum-table-cells";
-import { saveTableDisplay, TablePrecisionChoices, useTablePrecision } from "./table-precision-menu";
+import { InspectorSpeculumAngle, InspectorSpeculumSpeed, SpeculumSpeedWords } from "./speculum-table-cells";
+import { saveTableDisplay, TableFontChoice, TablePrecisionChoices, useTableFont, useTablePrecision } from "./table-precision-menu";
 import { tableCellText } from "./table-text-export";
 import { copyTextToClipboard } from "./text-export";
 import { observeInspectorSpeculumFit } from "@/lib/inspector-speculum-layout";
 import { useStepBurst } from "@/lib/chart/step-burst";
 import {
   LIVE_SURFACE_PRIORITY,
-  liveSurfaceResult,
+  useLiveSurfaceResult,
   useFreshLivePayload,
   useLiveSurfaceRequest,
 } from "@/lib/live-surfaces";
+import { SYMBOL_FONT_CSS } from "@/lib/chart/symbol-font";
 
 const INSPECTOR_PAYLOAD_KINDS = new Set([
   "planet",
@@ -137,10 +139,17 @@ const INSPECTOR_MUTED_COLOR = "text-[color:var(--aries-inspector-muted-color)]";
 const INSPECTOR_INTERACTIVE_COLOR = "text-[color:var(--aries-inspector-interactive-color)]";
 const INSPECTOR_TERTIARY_COLOR = "text-[color:var(--aries-inspector-tertiary-color)]";
 const INSPECTOR_DIVIDER_BORDER = "border-[color:var(--aries-inspector-divider-color)]";
+// Collapse state for the inspector speculum, kept with the card preferences.
+const INSPECTOR_SPECULUM_CARD_ID = "speculum";
 const INSPECTOR_SECTION_BOX =
   "border-t border-[color:var(--aries-inspector-divider-color)] px-[var(--aries-inspector-padding-x)] pb-[var(--aries-inspector-padding-bottom)] pt-[var(--aries-inspector-padding-top)]";
 const INSPECTOR_WRAP_STYLE: React.CSSProperties = {
   overflowWrap: "anywhere",
+  wordBreak: "normal",
+};
+/** Names (manzil Arabic, transliteration, gloss) wrap only between words. */
+const INSPECTOR_WHOLE_WORDS_STYLE: React.CSSProperties = {
+  overflowWrap: "normal",
   wordBreak: "normal",
 };
 
@@ -407,6 +416,16 @@ export function InspectorPanel({ chart }: { chart: ChartRenderSnapshot | null })
   const speculumDocument = snapshotDocumentId
     ? documents.find((document) => document.id === snapshotDocumentId) ?? null
     : activeDoc;
+  // While the bottom pane shows the tab's own Speculum, the one that moves,
+  // the sidebar shows the natal chart's beside it; on the natal chart itself
+  // it has none.
+  // The pane's document always opens on the Speculum.
+  const bottomPaneOpen = useFrameLayoutStore((s) => s.bottomPaneOpen);
+  const mobile = useMobileLayout();
+  const speculumView = bottomPaneOpen && !mobile && bottomPaneShows(speculumDocument, "positions");
+  const sidebarSpeculumDocument = speculumView
+    ? natalChartDocument(documents, speculumDocument)
+    : speculumDocument;
 
   const payload = useInspectorPayload(
     region,
@@ -421,7 +440,6 @@ export function InspectorPanel({ chart }: { chart: ChartRenderSnapshot | null })
 
   // Phone: the sheet is closed to see the whole wheel, not to discard the
   // selection, so the pinned target stays for the next open. Desktop clears it.
-  const mobile = useMobileLayout();
   const closeInspector = React.useCallback(() => {
     if (!mobile) useWorkspaceStore.getState().setInspectorActiveRegion(null);
     setInspectorOpen(false);
@@ -463,13 +481,15 @@ export function InspectorPanel({ chart }: { chart: ChartRenderSnapshot | null })
           lastOptionsChange={lastOptionsChange}
         />
       ) : null}
-      {chart && speculumDocument ? (
+      {chart && sidebarSpeculumDocument ? (
         <InspectorSpeculum
+          key={sidebarSpeculumDocument.id}
           chart={chart}
           precision={speculumPrecision}
           visible={!region}
-          documentId={speculumDocument.id}
-          parentDocumentId={speculumDocument.parentDocumentId}
+          documentId={sidebarSpeculumDocument.id}
+          parentDocumentId={sidebarSpeculumDocument.parentDocumentId}
+          caption={speculumView ? sidebarSpeculumDocument.sourceName : null}
           lastSessionChange={lastSessionChange}
           lastOptionsChange={lastOptionsChange}
         />
@@ -484,10 +504,11 @@ export function InspectorPanel({ chart }: { chart: ChartRenderSnapshot | null })
     </aside>} />
       <ContextMenuContent align="start" className="min-w-44">
         <InspectorTextSizeChoices />
-        {chart && speculumDocument ? (
+        {chart && sidebarSpeculumDocument ? (
           <>
             <ContextMenuSeparator />
             <TablePrecisionChoices />
+            <TableFontChoice />
           </>
         ) : null}
       </ContextMenuContent>
@@ -598,7 +619,7 @@ function useInspectorPayload(
       : null,
     LIVE_SURFACE_PRIORITY.inspectorRegion,
   );
-  const liveResult = liveSurfaceResult(chart, liveKey);
+  const liveResult = useLiveSurfaceResult(chart, liveKey);
   const liveShownRef = React.useRef<{ result: unknown; identity: string } | null>(null);
   useFreshLivePayload<InspectorPayload>(liveResult, (livePayload, result) => {
     if (!payloadIdentity) return;
@@ -1322,7 +1343,7 @@ const InspectorIdentityHeader = React.memo(function InspectorIdentityHeader({
         <span
           className="inline-flex shrink-0 items-center gap-[var(--aries-control-gap-compact)] leading-none"
           style={{
-            fontFamily: "'AriesMorinus'",
+            fontFamily: SYMBOL_FONT_CSS,
             fontSize: signGlyph
               ? "calc(var(--aries-inspector-title-size) * var(--aries-inspector-text-scale, 1) * 6 / 5)"
               : "calc(var(--aries-inspector-glyph-size) * var(--aries-inspector-text-scale, 1))",
@@ -1385,9 +1406,12 @@ function ManzilSummary({ manzil }: { manzil: InspectorManzil }) {
   const t = useT();
   const gloss = t(manzil.gloss_key);
   return (
-    <div className={cn("mt-[var(--aries-inspector-section-gap)] border-t pt-[var(--aries-inspector-section-gap)]", INSPECTOR_DIVIDER_BORDER)}>
-      <div className="flex min-w-0 items-start gap-[var(--aries-inspector-column-gap)]">
-        <div className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-[var(--aries-inspector-padding-top)] gap-y-[var(--aries-inspector-row-gap)]">
+    <div
+      className={cn("mt-[var(--aries-inspector-section-gap)] border-t pt-[var(--aries-inspector-section-gap)]", INSPECTOR_DIVIDER_BORDER)}
+      style={INSPECTOR_WHOLE_WORDS_STYLE}
+    >
+      <div className="flex min-w-0 flex-wrap items-start gap-[var(--aries-inspector-column-gap)]">
+        <div className="grid max-w-full flex-none grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-[var(--aries-inspector-padding-top)] gap-y-[var(--aries-inspector-row-gap)]">
           <span className={cn("tabular-nums", INSPECTOR_MUTED_COLOR, TEXT_BASE)}>
             {manzil.label} {manzil.index} · {manzil.degree_within}
           </span>
@@ -1400,12 +1424,12 @@ function ManzilSummary({ manzil }: { manzil: InspectorManzil }) {
             {manzil.name_ar}
           </span>
           <span />
-          <span className={cn("min-w-0", INSPECTOR_READING_COLOR, TEXT_SECTION)} style={INSPECTOR_WRAP_STYLE}>
+          <span className={cn("min-w-0", INSPECTOR_READING_COLOR, TEXT_SECTION)}>
             {manzil.name_translit}
           </span>
         </div>
         <span
-          className={cn("min-w-0 flex-1 text-left", INSPECTOR_MUTED_COLOR, TEXT_SECTION)}
+          className={cn("flex-1 basis-0 text-left", INSPECTOR_MUTED_COLOR, TEXT_SECTION)}
           title={gloss}
         >
           {gloss}
@@ -1428,7 +1452,7 @@ function DignityRow({ item }: { item: InspectorDignityItem }) {
               title={lord.name}
               className={cn("leading-none", lord.current && "font-semibold")}
               style={{
-                fontFamily: "'AriesMorinus'",
+                fontFamily: SYMBOL_FONT_CSS,
                 color: semanticChartColor(lord.colour_role, rgb(lord.colour)) ?? undefined,
               }}
               aria-hidden
@@ -1446,7 +1470,7 @@ function DignityRow({ item }: { item: InspectorDignityItem }) {
         <span className={cn(INSPECTOR_ROW_LABEL, INSPECTOR_LABEL_COLOR)} title={item.label ?? undefined}>{item.label ?? ""}</span>
         <span
           style={{
-            fontFamily: "'AriesMorinus'",
+            fontFamily: SYMBOL_FONT_CSS,
             color: semanticChartColor(item.left_colour_role, rgb(item.left_colour)),
           }}
           aria-hidden
@@ -1456,7 +1480,7 @@ function DignityRow({ item }: { item: InspectorDignityItem }) {
         <span className={cn("px-[var(--aries-control-gap-compact)]", INSPECTOR_MUTED_COLOR)}>{item.arrow}</span>
         <span
           style={{
-            fontFamily: "'AriesMorinus'",
+            fontFamily: SYMBOL_FONT_CSS,
             color: semanticChartColor(item.right_colour_role, rgb(item.right_colour)),
           }}
           aria-hidden
@@ -1614,7 +1638,7 @@ function AspectRow({ item, inline = false }: { item: InspectorAspectItem; inline
         <span className="whitespace-nowrap" aria-hidden>
           <AspectEndpoint endpoint={item.left} />
           {"\u00a0"}
-          <span style={{ fontFamily: "'AriesMorinus'", color: colour ?? undefined }}>{item.aspect_glyph}</span>
+          <span style={{ fontFamily: SYMBOL_FONT_CSS, color: colour ?? undefined }}>{item.aspect_glyph}</span>
           {"\u00a0"}
           <AspectEndpoint endpoint={item.right} />
         </span>
@@ -1631,7 +1655,7 @@ function AspectRow({ item, inline = false }: { item: InspectorAspectItem; inline
       {item.aspect_glyph || suffixLead ? (
         <span className="whitespace-nowrap">
           {item.aspect_glyph ? (
-            <span style={{ fontFamily: "'AriesMorinus'", color: colour ?? undefined }} aria-hidden>
+            <span style={{ fontFamily: SYMBOL_FONT_CSS, color: colour ?? undefined }} aria-hidden>
               {item.aspect_glyph}
             </span>
           ) : null}
@@ -1851,15 +1875,16 @@ const AlertsZone = React.memo(function AlertsZone({ alerts }: { alerts: Inspecto
   return (
     <div className={INSPECTOR_SECTION_BOX} style={INSPECTOR_WRAP_STYLE}>
       <SectionLabel>{heading || t("inspector.packAlerts")}</SectionLabel>
-      <div className="flex flex-col gap-[var(--aries-inspector-padding-bottom)]">
-        {/* wx caps the visible cards at 12 (workspace_shell.py:2635). */}
-        {visibleReadings.map((alert, i) => (
-          <AlertCard
-            key={`${alert.pack ?? "inline"}:${alert.ruleId ?? i}`}
-            alert={alert}
-          />
-        ))}
-      </div>
+      {visibleReadings.length > 0 ? (
+        <div className="mt-[var(--aries-control-gap-compact)] flex flex-col gap-[var(--aries-inspector-card-gap)]">
+          {visibleReadings.map((alert, i) => (
+            <AlertCard
+              key={`${alert.pack ?? "inline"}:${alert.ruleId ?? i}`}
+              alert={alert}
+            />
+          ))}
+        </div>
+      ) : null}
       {auditAlerts.length > 0 ? (
         <details className={cn("mt-[var(--aries-inspector-card-gap)]", INSPECTOR_TERTIARY_COLOR, TEXT_SECTION)}>
           <summary className="w-fit cursor-pointer select-none">
@@ -1916,6 +1941,9 @@ const ALERT_STATUS_COLOUR: Record<string, string> = {
   avoid: "var(--aries-status-avoid)",
 };
 
+const ALERT_CARD_COLUMNS =
+  "grid grid-cols-[var(--aries-inspector-status-dot-size)_calc(var(--aries-inspector-alert-glyph-size)*var(--aries-inspector-text-scale,1))_minmax(0,1fr)] gap-x-[var(--aries-inspector-heading-gap)]";
+
 /** A single source-reading card. Authored title/body/citation stay primary;
  * engine provenance is collected once in the zone-level audit disclosure. */
 function AlertCard({ alert }: { alert: InspectorAlert }) {
@@ -1926,17 +1954,23 @@ function AlertCard({ alert }: { alert: InspectorAlert }) {
   const dot = (alert.status && ALERT_STATUS_COLOUR[alert.status]) || "var(--aries-status-neutral)";
   const title = alert.titleKey ? tf(alert.titleKey, alert.title) : alert.title;
   const body = alert.bodyKey ? tf(alert.bodyKey, alert.body) : alert.body;
+  const hasReading = Boolean(body || alert.cite);
   return (
     <Collapsible open={open} onOpenChange={(nextOpen) => setOpen(cardId, nextOpen)} style={INSPECTOR_WRAP_STYLE} className="min-w-0 bg-[var(--aries-inspector-card-background)] px-[var(--aries-inspector-card-padding-x)]">
-      <CollapsibleTrigger className={cn("flex w-full items-start gap-[var(--aries-inspector-heading-gap)] py-[var(--aries-inspector-card-padding-y)] whitespace-normal text-left leading-snug focus-visible:outline-ring/50 focus-visible:outline-2", TEXT_READING)}>
-        <span className="flex h-[1lh] shrink-0 items-center" aria-hidden>
+      <CollapsibleTrigger className={cn(
+        ALERT_CARD_COLUMNS,
+        "w-full items-start pt-[var(--aries-inspector-card-padding-y)] whitespace-normal text-left leading-snug focus-visible:outline-ring/50 focus-visible:outline-2",
+        open && hasReading ? "pb-[var(--aries-control-gap-compact)]" : "pb-[var(--aries-inspector-card-padding-y)]",
+        TEXT_READING,
+      )}>
+        <span className="flex h-[1lh] items-center" aria-hidden>
           <span
             className="size-[var(--aries-inspector-status-dot-size)] rounded-full"
             data-aries-true-color=""
             style={{ backgroundColor: dot }}
           />
         </span>
-        <span className="flex h-[1lh] min-w-[length:calc(var(--aries-inspector-alert-glyph-size)*var(--aries-inspector-text-scale,1))] shrink-0 items-center justify-center" aria-hidden>
+        <span className="flex h-[1lh] items-center justify-center" aria-hidden>
           {alert.glyph ? (
             <CorpusGlyph
               text={alert.glyph}
@@ -1945,19 +1979,25 @@ function AlertCard({ alert }: { alert: InspectorAlert }) {
             />
           ) : null}
         </span>
-        <span className={cn("min-w-0 flex-1 font-semibold leading-snug", INSPECTOR_TITLE_COLOR, TEXT_READING)}>
-          {title}
-        </span>
-        <span className="flex h-[1lh] shrink-0 items-center">
-          <CardChevron open={open} />
+        <span className="flex min-w-0 items-start gap-[var(--aries-inspector-heading-gap)]">
+          <span className={cn("min-w-0 flex-1 font-semibold", INSPECTOR_TITLE_COLOR)}>{title}</span>
+          <span className="flex h-[1lh] shrink-0 items-center">
+            <CardChevron open={open} />
+          </span>
         </span>
       </CollapsibleTrigger>
-      <CollapsibleContent keepMounted className="pb-[var(--aries-inspector-card-padding-y)]">
-        {body ? (
-          <p className={cn("leading-relaxed whitespace-pre-line", INSPECTOR_VALUE_COLOR, TEXT_READING)}>{body}</p>
-        ) : null}
-        {alert.cite ? (
-          <div className={cn("mt-[var(--aries-inspector-heading-gap)] leading-snug italic", INSPECTOR_MUTED_COLOR, TEXT_SMALL)}>{alert.cite}</div>
+      <CollapsibleContent keepMounted>
+        {hasReading ? (
+          <div className={cn(ALERT_CARD_COLUMNS, "pb-[var(--aries-inspector-card-padding-y)]")}>
+            <div className="col-start-3 flex min-w-0 flex-col gap-[var(--aries-control-gap-compact)]">
+              {body ? (
+                <p className={cn("leading-normal whitespace-pre-line", INSPECTOR_VALUE_COLOR, TEXT_READING)}>{body}</p>
+              ) : null}
+              {alert.cite ? (
+                <div className={cn("leading-snug italic", INSPECTOR_MUTED_COLOR, TEXT_SMALL)}>{alert.cite}</div>
+              ) : null}
+            </div>
+          </div>
         ) : null}
       </CollapsibleContent>
     </Collapsible>
@@ -2153,7 +2193,7 @@ function AscensionalGlyph({ item }: { item: InspectorAscensionalGlyph }) {
   return (
     <span
       className="whitespace-nowrap"
-      style={item.font === "morinus" ? { fontFamily: "'AriesMorinus'" } : undefined}
+      style={item.font === "morinus" ? { fontFamily: SYMBOL_FONT_CSS } : undefined}
       title={item.label}
       aria-hidden
     >
@@ -2374,6 +2414,7 @@ function InspectorSpeculum({
   visible,
   documentId,
   parentDocumentId,
+  caption,
   lastSessionChange,
   lastOptionsChange,
 }: {
@@ -2382,10 +2423,13 @@ function InspectorSpeculum({
   visible: boolean;
   documentId: string;
   parentDocumentId?: string | null;
+  /** The chart's name, when it is not the tab's own chart. */
+  caption?: string | null;
   lastSessionChange: WorkspaceSessionChange | null;
   lastOptionsChange: WorkspaceOptionsChange | null;
 }) {
   const t = useT();
+  const tableFont = useTableFont();
   const containerRef = React.useRef<HTMLDivElement>(null);
   const tableRef = React.useRef<HTMLTableElement>(null);
   const [payloadState, setPayloadState] = React.useState<{
@@ -2416,7 +2460,7 @@ function InspectorSpeculum({
     LIVE_SURFACE_PRIORITY.speculum,
   );
   useFreshLivePayload<GenericTablePayload>(
-    liveSurfaceResult(chart, liveKey),
+    useLiveSurfaceResult(chart, liveKey),
     // The slim Inspector view stays out of the shared table cache, which holds
     // full Speculum payloads; the settled refresh re-caches the full one.
     (livePayload) => {
@@ -2481,12 +2525,16 @@ function InspectorSpeculum({
   // column's width reach the observer through the table's own resize, so a live
   // step never resets the fit steps and re-measures the whole table.
   const rowSignature = rows.map((row) => row.id).join("\u0000");
+  // Collapsed, the table is not mounted; reopening paints the retained rows
+  // and re-arms the fit on the mounted table.
+  const open = useInspectorCardStore((state) => !state.collapsed[INSPECTOR_SPECULUM_CARD_ID]);
+  const setOpen = useInspectorCardStore((state) => state.setOpen);
   React.useLayoutEffect(() => {
     const container = containerRef.current;
     const table = tableRef.current;
-    if (!visible || !container || !table) return;
+    if (!visible || !open || !container || !table) return;
     return observeInspectorSpeculumFit(container, table);
-  }, [visible, rowSignature, lastOptionsChange, precision]);
+  }, [visible, open, rowSignature, lastOptionsChange, precision]);
   if (!visible || !rows.length) return null;
   const columns = (payload?.speculumInspector?.sections ?? payload?.sections)?.find(
     (section) => section.id === "ascmc" || section.id === "planets",
@@ -2495,12 +2543,40 @@ function InspectorSpeculum({
     const column = columns.find((candidate) => candidate.id === id);
     return column?.exportLabel ?? column?.label ?? "";
   };
+  // A chart without houses (birth time unknown) sends no House column: omit it.
+  const showHouse = columns.some((column) => column.id === "house");
+  const columnIds = showHouse
+    ? (["body", "lon", "lat", "decl", "speed", "house"] as const)
+    : (["body", "lon", "lat", "decl", "speed"] as const);
 
   return (
-    <div ref={containerRef} className={cn(INSPECTOR_SECTION_BOX, "aries-inspector-speculum")}>
+    <Collapsible
+      open={open}
+      onOpenChange={(nextOpen) => setOpen(INSPECTOR_SPECULUM_CARD_ID, nextOpen)}
+      render={<div ref={containerRef} />}
+      className={cn(INSPECTOR_SECTION_BOX, "aries-inspector-speculum")}
+    >
+      <CollapsibleTrigger
+        className={cn(
+          "flex w-full items-center gap-[var(--aries-inspector-heading-gap)] text-left focus-visible:outline-ring/50 focus-visible:outline-2",
+          open && "pb-[var(--aries-inspector-row-gap)]",
+          INSPECTOR_LABEL_COLOR,
+          TEXT_SECTION,
+        )}
+      >
+        <span className="min-w-0 flex-1">{t("sidebar.action.table:positions")}</span>
+        <CardChevron open={open} />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+      {caption ? (
+        <div className={cn("min-w-0 pb-[var(--aries-inspector-row-gap)] [overflow-wrap:anywhere]", INSPECTOR_LABEL_COLOR, TEXT_SECTION)}>
+          {caption}
+        </div>
+      ) : null}
       <div className="min-w-0 max-w-full">
       <table
         ref={tableRef}
+        data-table-font={tableFont}
         aria-label={t("sidebar.action.table:positions")}
         className={cn(
           "w-full max-w-full table-auto border-collapse leading-snug",
@@ -2509,7 +2585,7 @@ function InspectorSpeculum({
       >
         <thead className={cn(INSPECTOR_MUTED_COLOR, TEXT_SMALL)}>
           <tr>
-            {(["body", "lon", "lat", "decl", "speed", "house"] as const).map((columnId) => {
+            {columnIds.map((columnId) => {
               const label = columnLabel(columnId);
               return (
                 <th
@@ -2528,13 +2604,16 @@ function InspectorSpeculum({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
-            <InspectorSpeculumTableRow key={row.id} row={row} precision={precision} preserveAngleSeconds={preserveAngleSeconds} />
-          ))}
+          <SpeculumSpeedWords words={payload?.speculum?.speedWords}>
+            {rows.map((row) => (
+              <InspectorSpeculumTableRow key={row.id} row={row} precision={precision} preserveAngleSeconds={preserveAngleSeconds} showHouse={showHouse} />
+            ))}
+          </SpeculumSpeedWords>
         </tbody>
       </table>
       </div>
-    </div>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 
@@ -2544,10 +2623,12 @@ const InspectorSpeculumTableRow = React.memo(function InspectorSpeculumTableRow(
   row,
   precision,
   preserveAngleSeconds,
+  showHouse,
 }: {
   row: InspectorSpeculumRow;
   precision: InspectorSpeculumPrecision;
   preserveAngleSeconds: boolean;
+  showHouse: boolean;
 }) {
   return (
     <tr>
@@ -2599,28 +2680,30 @@ const InspectorSpeculumTableRow = React.memo(function InspectorSpeculumTableRow(
       >
         <span aria-hidden><InspectorSpeculumSpeed cell={row.speedCell} precision={precision} /></span>
       </td>
-      <td
-        aria-label={row.houseText || undefined}
-        className={cn("whitespace-nowrap text-right tabular-nums", INSPECTOR_VALUE_COLOR)}
-      >
-        <span aria-hidden><CellView cell={row.houseCell} preserveAngleSeconds={preserveAngleSeconds} /></span>
-      </td>
+      {showHouse ? (
+        <td
+          aria-label={row.houseText || undefined}
+          className={cn("whitespace-nowrap text-right tabular-nums", INSPECTOR_VALUE_COLOR)}
+        >
+          <span aria-hidden><CellView cell={row.houseCell} preserveAngleSeconds={preserveAngleSeconds} /></span>
+        </td>
+      ) : null}
     </tr>
   );
 });
 
 function ChartSummary({ chart }: { chart: ChartRenderSnapshot | null }) {
   const t = useT();
-  const mobile = useMobileLayout();
   if (!chart) {
     return <div className={cn("px-[var(--aries-inspector-padding-x)] pb-[var(--aries-inspector-padding-bottom)]", INSPECTOR_MUTED_COLOR)}>{t("inspector.noChart")}</div>;
   }
   const meta = chart.primaryChart.meta;
+  // Moment, place and age each take one row: three rows instead of five.
+  const joinPresent = (...values: Array<string | null | undefined>) =>
+    values.filter((value): value is string => Boolean(value)).join(" \u00b7 ");
   const summaryLines = [
-    meta.dateDisplay,
-    meta.timeDisplay,
-    meta.place,
-    meta.placeCoords,
+    joinPresent(meta.dateDisplay, meta.timeDisplay),
+    joinPresent(meta.place, meta.placeCoords),
     meta.age,
   ].filter((value): value is string => Boolean(value));
 
@@ -2640,7 +2723,6 @@ function ChartSummary({ chart }: { chart: ChartRenderSnapshot | null }) {
           ))}
         </div>
       ) : null}
-      <div className={cn("mt-[var(--aries-inspector-section-gap)]", INSPECTOR_LABEL_COLOR, TEXT_SMALL)}>{t(mobile ? "inspector.tap" : "inspector.hover")}</div>
     </div>
   );
 }

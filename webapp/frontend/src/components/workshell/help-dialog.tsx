@@ -41,7 +41,7 @@ const ORDERED_SHORTCUT_SECTIONS = [
   {
     titleKey: "help.shortcuts.chartNavigation",
     actions: [
-      "help.shortcut.toggleComparisonOrDashboard", "help.shortcut.resetInitialChart",
+      "help.shortcut.toggleComparisonOrDashboard", "help.shortcut.dashboardAnyChart", "help.shortcut.resetInitialChart",
       "help.shortcut.contextualStep", "help.shortcut.weekOrListStep",
     ],
   },
@@ -49,7 +49,7 @@ const ORDERED_SHORTCUT_SECTIONS = [
     titleKey: "help.shortcuts.transitSteps",
     actions: [
       "help.shortcut.finerStep", "help.shortcut.finestStep", "help.shortcut.secondStep",
-      "help.shortcut.lunarQuarter",
+      "help.shortcut.monthStep", "help.shortcut.yearStep", "help.shortcut.lunarQuarter",
     ],
     noteKey: "help.timeBody",
   },
@@ -61,7 +61,7 @@ const ORDERED_SHORTCUT_SECTIONS = [
 
 const CHART_TOOL_ACTIONS = new Set([
   "ascensional-view", "ascensional-transits", "astrocartography", "synastry",
-  "open-style-lab", "quick.options.house:next",
+  "open-style-lab", "quick.options.house:next", "menu.chart.square",
 ]);
 
 const COMMAND_LABEL_KEYS: Record<string, string> = {

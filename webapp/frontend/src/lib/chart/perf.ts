@@ -73,7 +73,68 @@ const speedlogBudgets = performanceBudgets.metrics as Record<
   { p95Ms?: number; description: string }
 >;
 
+const ASTROLABE_RETE_METRICS = [
+  ["daemonMs", "astrolabe.rete.daemon"],
+  ["handlerMs", "astrolabe.rete.daemon-handler"],
+  ["lockMs", "astrolabe.rete.daemon-lock"],
+  ["setupMs", "astrolabe.rete.daemon-setup"],
+  ["buildMs", "astrolabe.rete.daemon-build"],
+  ["gcMs", "astrolabe.rete.daemon-gc"],
+  ["geometryMs", "astrolabe.rete.daemon-geometry"],
+  ["factsMs", "astrolabe.rete.daemon-facts"],
+  ["cpuMs", "astrolabe.rete.daemon-cpu"],
+  ["wholePlate", "astrolabe.rete.whole-plate"],
+  ["inFlight", "astrolabe.rete.in-flight"],
+  ["applyMs", "astrolabe.rete.apply-facts"],
+  ["reactMs", "astrolabe.rete.react"],
+  ["skyWaitMs", "astrolabe.rete.sky-wait"],
+  ["paintMs", "astrolabe.rete.paint"],
+  ["stepMs", "astrolabe.rete.step"],
+  ["intervalMs", "astrolabe.rete.interval"],
+] as const;
+
+// MEASUREMENT ONLY: the same split for an arrow-key rete step
+// (astrolabe-view.tsx stepArc), plus the key cadence and coalescing.
+const ASTROLABE_KEY_METRICS = [
+  ["daemonMs", "astrolabe.key.daemon"],
+  ["reactMs", "astrolabe.key.react"],
+  ["skyWaitMs", "astrolabe.key.sky-wait"],
+  ["paintMs", "astrolabe.key.paint"],
+  ["stepMs", "astrolabe.key.step"],
+  ["intervalMs", "astrolabe.key.interval"],
+  ["intentMs", "astrolabe.key.intent-to-paint"],
+  ["keyGapMs", "astrolabe.key.input-gap"],
+  ["keySteps", "astrolabe.key.steps-per-request"],
+] as const;
+
 const speedlogDescriptions: Record<string, string> = {
+  "astrolabe.rete.daemon": "Rete drag: daemon request to answer",
+  "astrolabe.rete.daemon-handler": "Rete drag: the daemon's own handler time",
+  "astrolabe.rete.daemon-lock": "Rete drag: the handler waiting for the astrolabe lock",
+  "astrolabe.rete.daemon-setup": "Rete drag: the handler's options and radix",
+  "astrolabe.rete.daemon-build": "Rete drag: the handler's plate build",
+  "astrolabe.rete.daemon-gc": "Rete drag: garbage-collector pauses during the handler",
+  "astrolabe.rete.daemon-geometry": "Rete drag: the handler's geometry call, wall time",
+  "astrolabe.rete.daemon-facts": "Rete drag: the handler cutting the facts out",
+  "astrolabe.rete.daemon-cpu": "Rete drag: the handler thread's own CPU time",
+  "astrolabe.rete.whole-plate": "Rete drag: share of answers that were whole plates (1) not facts (0)",
+  "astrolabe.rete.in-flight": "Rete drag: requests already in flight when one was sent",
+  "astrolabe.rete.apply-facts": "Rete drag: turning the last full plate by a step's facts",
+  "astrolabe.rete.react": "Rete drag: answer to the plate's paint effect",
+  "astrolabe.rete.sky-wait": "Rete drag: waiting for the new Sun's sky picture",
+  "astrolabe.rete.paint": "Rete drag: plate paint (script)",
+  "astrolabe.rete.step": "Rete drag: request to painted step",
+  "astrolabe.rete.interval": "Rete drag: time between painted steps",
+  "astrolabe.key.daemon": "Rete arrow key: daemon request to answer",
+  "astrolabe.key.react": "Rete arrow key: answer to the plate's paint effect",
+  "astrolabe.key.sky-wait": "Rete arrow key: waiting for the new Sun's sky picture",
+  "astrolabe.key.paint": "Rete arrow key: plate paint (script)",
+  "astrolabe.key.step": "Rete arrow key: request to painted step",
+  "astrolabe.key.interval": "Rete arrow key: time between painted steps",
+  "astrolabe.key.intent-to-paint": "Rete arrow key: first coalesced key to painted step",
+  "astrolabe.key.input-gap": "Rete arrow key: time between key steps",
+  "astrolabe.key.steps-per-request": "Rete arrow key: key steps folded into one request (count)",
+  "astrolabe.view-state.store": "Astrolabe view-state save: call to daemon answer (incl. queue)",
   "time-step.input-gap": "Accepted chart-step input gap",
   "time-step.paint-gap": "Coherent step Canvas-completion gap",
   "time-step.paint-gap-over-input": "Canvas-completion gap delay beyond input cadence",
@@ -200,8 +261,40 @@ const stepCadence = createStepCadenceCollector({
   onSample: addSpeedlogSample,
 });
 
+/** A collector that adds its own section to each speedlog summary window
+ * (the graphics frame record, `lib/graphics/frame-record.ts`). */
+export type SpeedlogSection = {
+  /** Mid-gesture: the window's native I/O waits, like a held-key burst. */
+  busy(): boolean;
+  /** The closing window's section, or null when it recorded nothing. */
+  drain(): unknown;
+};
+const speedlogSections = new Map<string, SpeedlogSection>();
+
+export function registerSpeedlogSection(name: string, section: SpeedlogSection): void {
+  speedlogSections.set(name, section);
+}
+
+function speedlogSectionBusy(): boolean {
+  for (const section of speedlogSections.values()) {
+    if (section.busy()) return true;
+  }
+  return false;
+}
+
+/** A section recorded data at `at`: open (or keep) the summary window. */
+export function touchSpeedlog(at: number): void {
+  touchSpeedlogWindow(at);
+}
+
+/** A section's gesture ended: flush a summary it held back. */
+export function resumeSpeedlogFlush(): void {
+  resumeDeferredSpeedlogFlush();
+}
+
 function speedlogCanDrain(now: number): boolean {
   if (speedlogBurstActive || speedlogBoundaryProbes > 0) return false;
+  if (speedlogSectionBusy()) return false;
   if (
     speedlogBurstClosedAt != null &&
     now - speedlogBurstClosedAt < SPEEDLOG_POST_BURST_TAIL_MS
@@ -217,6 +310,7 @@ function resumeDeferredSpeedlogFlush(): void {
   if (!speedlogFlushPending || speedlogFlushTimer != null) return;
   const now = perfNow();
   if (speedlogBurstActive || speedlogBoundaryProbes > 0) return;
+  if (speedlogSectionBusy()) return;
   const drainAnchor = speedlogBurstClosedAt ?? speedlogWindowStartedAt;
   const incompleteWait = speedlogOpenInputIds.size > 0 && drainAnchor != null
     ? Math.max(0, SPEEDLOG_INCOMPLETE_DRAIN_MS - (now - drainAnchor))
@@ -262,6 +356,11 @@ function flushSpeedlog(): void {
     };
   });
   const cadence = stepCadence.snapshot();
+  const sections: Record<string, unknown> = {};
+  for (const [sectionName, section] of speedlogSections) {
+    const drained = section.drain();
+    if (drained != null) sections[sectionName] = drained;
+  }
   speedlogSamples.clear();
   speedlogWindowId += 1;
   const event: ChartPerfEvent = {
@@ -278,6 +377,7 @@ function flushSpeedlog(): void {
       outcomes: cadence.outcomes,
       capabilities: cadence.capabilities,
       metrics,
+      ...sections,
     },
   };
   speedlogWindowStartedAt = null;
@@ -527,6 +627,49 @@ function collectSpeedlogSample(event: ChartPerfEvent): void {
     stepCadence.recordIntent({
       appliedInputs: numericDetail(event.detail, "repeat") ?? 1,
     });
+    return;
+  }
+  if (event.name === "astrolabe-sky-picture") {
+    // One GPU sky picture, split by stage (astrolabe-sky.ts makeGpuPicture).
+    const tier = typeof event.detail.tier === "string" ? event.detail.tier : "unknown";
+    for (const key of ["queuedMs", "paletteMs", "gpuMs", "presentMs", "totalMs"] as const) {
+      const value = numericDetail(event.detail, key);
+      if (value != null) addSpeedlogSample(`astrolabe.sky.${tier}.${key.replace(/Ms$/, "")}`, value, event.at);
+    }
+    const size = numericDetail(event.detail, "size");
+    if (size != null) addSpeedlogSample(`astrolabe.sky.${tier}.size-px`, size, event.at);
+    // Deep-zoom tiles made by one request (tier "<tier>-tiles").
+    const tiles = numericDetail(event.detail, "tiles");
+    if (tiles != null) addSpeedlogSample(`astrolabe.sky.${tier}.tiles`, tiles, event.at);
+    return;
+  }
+  if (event.name === "astrolabe-rete-step") {
+    // One rete-drag step, split by cost (astrolabe-view.tsx recordReteStep).
+    const metrics = event.detail.input === "key" ? ASTROLABE_KEY_METRICS : ASTROLABE_RETE_METRICS;
+    for (const [key, metric] of metrics) {
+      const value = numericDetail(event.detail, key);
+      if (value != null) addSpeedlogSample(metric, value, event.at);
+    }
+    return;
+  }
+  if (event.name === "astrolabe-view-state-store") {
+    // MEASUREMENT ONLY: one view-state save's wait (astrolabe-view.tsx persistViewState).
+    const ms = numericDetail(event.detail, "ms");
+    if (ms != null) addSpeedlogSample("astrolabe.view-state.store", ms, event.at);
+    return;
+  }
+  if (event.name === "astrolabe-paint-sections") {
+    // MEASUREMENT ONLY: one paint's section timings (lib/graphics/paint-sections.ts),
+    // named by the frame record's gesture config.
+    const config = typeof event.detail.config === "string" ? event.detail.config.replace(/ /g, "_") : "other";
+    const sections = event.detail.sections;
+    if (sections && typeof sections === "object") {
+      for (const [section, value] of Object.entries(sections as Record<string, unknown>)) {
+        if (typeof value === "number") addSpeedlogSample(`astrolabe.section.${config}.${section}`, value, event.at);
+      }
+    }
+    const totalMs = numericDetail(event.detail, "totalMs");
+    if (totalMs != null) addSpeedlogSample(`astrolabe.section.${config}.total`, totalMs, event.at);
     return;
   }
   if (event.name === "chart-canvas-paint") {

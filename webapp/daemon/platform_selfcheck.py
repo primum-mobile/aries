@@ -101,10 +101,10 @@ def check_swiss_ephemeris(base_dir: Path) -> list[str]:
 
 
 def shared_state_required() -> bool:
-    # macOS (sweodef.h, __APPLE__) and Windows (TLSOFF in SWEP/src/setup.py and
-    # scripts/build_transit_kernel.py) build one process-wide Swiss Ephemeris
-    # state. Linux developer builds keep GCC's per-thread state; none ships.
-    return not sys.platform.startswith("linux")
+    # Every platform builds one process-wide Swiss Ephemeris state: macOS via
+    # sweodef.h (__APPLE__), Windows and Linux via TLSOFF in SWEP/src/setup.py
+    # and scripts/build_transit_kernel.py.
+    return True
 
 
 def check_shared_swiss_state(astrology, ephemeris_dir: Path) -> list[str]:

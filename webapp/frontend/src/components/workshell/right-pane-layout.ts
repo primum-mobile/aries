@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type { RightPaneModuleKind } from "@/stores/frame-layout-store";
-import type { AstrocartControlsPaneState } from "@/stores/workspace-store";
+import type { AstrocartControlsPaneState, EphemerisControlsPaneState } from "@/stores/workspace-store";
 
 type ActiveRightPaneInput = {
   inspectorOpen: boolean;
@@ -18,13 +18,15 @@ type ActiveRightPaneInput = {
   profectionsPane: unknown | null;
   eclipsesPane: unknown | null;
   pdPositionsPane?: unknown | null;
-  lunarMansionsPane: unknown | null;
   synodicCyclesPane: unknown | null;
   chartEventsPane?: unknown | null;
   aspectListPane: unknown | null;
   calendarPane: unknown | null;
   astrocartControlsPane?: AstrocartControlsPaneState | null;
   activeAstrocartDocumentId?: string | null;
+  ephemerisControlsPane?: EphemerisControlsPaneState | null;
+  /** The active document when it is a Graphic Ephemeris. */
+  activeEphemerisDocumentId?: string | null;
   featureCatalogPane: unknown | null;
 };
 
@@ -36,6 +38,12 @@ export function activeRightPaneModule(input: ActiveRightPaneInput): RightPaneMod
   ) {
     return "astrocart-controls";
   }
+  if (
+    input.ephemerisControlsPane &&
+    input.ephemerisControlsPane.documentId === input.activeEphemerisDocumentId
+  ) {
+    return "ephemeris-controls";
+  }
   if (input.transitSearchPane) return "transit-search";
   if (input.transitListPane) return "directions";
   if (input.directionsPane) return "directions";
@@ -46,7 +54,6 @@ export function activeRightPaneModule(input: ActiveRightPaneInput): RightPaneMod
   if (input.profectionsPane) return "profections";
   if (input.eclipsesPane) return "eclipses";
   if (input.pdPositionsPane) return "pd-positions";
-  if (input.lunarMansionsPane) return "lunar-mansions";
   if (input.synodicCyclesPane) return "synodic-cycles";
   if (input.chartEventsPane) return "chart-events";
   if (input.aspectListPane) return "aspect-list";

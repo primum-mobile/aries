@@ -117,7 +117,7 @@
   box-shadow: var(--aries-material-window-shadow);
   font-family: var(--aries-font-ui);
   font-size: var(--aries-font-size-reading);
-  line-height: 1.45;
+  line-height: calc(1.45 * var(--aries-font-face-leading));
   pointer-events: auto;
 }
 

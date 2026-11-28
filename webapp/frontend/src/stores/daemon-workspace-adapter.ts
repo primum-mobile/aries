@@ -16,8 +16,6 @@ import {
   workspaceOpenAstrocart,
   workspaceOpenAstrologSphere,
   workspaceOpenAstrolabe,
-  workspaceOpenSquareChart,
-  workspaceOpenMundaneChart,
   workspaceOpenDirections,
   workspaceOpenEphemeris,
   workspaceOpenHereNow,
@@ -171,38 +169,6 @@ function buildDocumentFromSummary(summary: DaemonDocumentSummary): WorkspaceDocu
       enabledActions: summary.enabledActions,
     };
   }
-  // Square Chart — a view-only daemon child (medieval square diagram), no session.
-  if (summary.launcherKind === "square_chart") {
-    return {
-      id: summary.documentId,
-      parentDocumentId: summary.parentDocumentId,
-      kind: "square-chart",
-      sourceName,
-      displayDatetime: summary.displayDatetime ?? undefined,
-      tabSuffix: summary.tabSuffix ?? undefined,
-      title: daemonTitle || "Square Chart",
-      dirty: summary.dirty,
-      fpath: summary.fpath,
-      saveName: summary.saveName,
-      enabledActions: summary.enabledActions,
-    };
-  }
-  // Mundane Chart — a view-only daemon child (planets by mundane position), no session.
-  if (summary.launcherKind === "mundane_chart") {
-    return {
-      id: summary.documentId,
-      parentDocumentId: summary.parentDocumentId,
-      kind: "mundane-chart",
-      sourceName,
-      displayDatetime: summary.displayDatetime ?? undefined,
-      tabSuffix: summary.tabSuffix ?? undefined,
-      title: daemonTitle || "Mundane Chart",
-      dirty: summary.dirty,
-      fpath: summary.fpath,
-      saveName: summary.saveName,
-      enabledActions: summary.enabledActions,
-    };
-  }
   // Graphic Ephemeris — a view-only daemon child (Canvas2D year plot), no session.
   if (summary.launcherKind === "ephemeris") {
     return {
@@ -345,6 +311,7 @@ function summaryToDocument(summary: DaemonDocumentSummary): WorkspaceDocument {
     chartVisualMode: summary.chartVisualMode ?? "zodiac",
     chartPresentation: summary.chartPresentation,
     launcherKind: summary.launcherKind ?? undefined,
+    bottomPaneUnavailable: summary.bottomPaneUnavailable ?? [],
   };
   projectedDocumentCache.set(summary, projected);
   return projected;
@@ -568,6 +535,11 @@ export function useDaemonWorkspaceActions() {
   };
 }
 
+/** The projected workspace documents of the live daemon tree, read now (no subscription). */
+export function currentWorkspaceDocuments(): WorkspaceDocument[] {
+  return projectDocuments(useDaemonWorkspaceStore.getState().documents);
+}
+
 /** Find the nearest radix ancestor id for a projected doc id (daemon or overlay). */
 export function findDaemonRadixAncestor(
   documents: WorkspaceDocument[],
@@ -609,10 +581,6 @@ export type ChartLaunchers = {
   openAstrolabeChild: (parentRadixId: string) => void;
   /** Open the Astrolog-style chart sphere as a view-only child under `parentRadixId`. */
   openAstrologSphereChild: (parentRadixId: string) => void;
-  /** Open the Square Chart as a view-only child under `parentRadixId`. */
-  openSquareChartChild: (parentRadixId: string) => void;
-  /** Open the Mundane Chart as a view-only child under `parentRadixId`. */
-  openMundaneChartChild: (parentRadixId: string) => void;
   /** Open the Graphic Ephemeris as a view-only child under `parentRadixId`. */
   openEphemerisChild: (parentRadixId: string) => void;
   /** Open the transit search engine as a view-only child under `parentRadixId`. */
@@ -678,21 +646,6 @@ export function useChartLaunchers(): ChartLaunchers {
       .catch((err) => console.error("[ws-open-astrolog-sphere]", err));
   }, []);
 
-  const openSquareChartChild = useCallback((parentRadixId: string) => {
-    void workspaceOpenSquareChart(parentRadixId)
-      .then((res) => {
-        if (res.documentId) void workspaceActivate(res.documentId);
-      })
-      .catch((err) => console.error("[ws-open-square-chart]", err));
-  }, []);
-
-  const openMundaneChartChild = useCallback((parentRadixId: string) => {
-    void workspaceOpenMundaneChart(parentRadixId)
-      .then((res) => {
-        if (res.documentId) void workspaceActivate(res.documentId);
-      })
-      .catch((err) => console.error("[ws-open-mundane-chart]", err));
-  }, []);
 
   const openEphemerisChild = useCallback((parentRadixId: string) => {
     void workspaceOpenEphemeris(parentRadixId)
@@ -737,8 +690,6 @@ export function useChartLaunchers(): ChartLaunchers {
     openDirectionsChild,
     openAstrolabeChild,
     openAstrologSphereChild,
-    openSquareChartChild,
-    openMundaneChartChild,
     openEphemerisChild,
     openTransitSearchChild,
     openTableChild,

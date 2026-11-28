@@ -37,7 +37,11 @@ Schema v1 fields
   alt         float   altitude in metres
   notes       str     user notes
   second_fraction float optional sub-second precision for derived chart records
+  time_unknown bool  optional, written only when true: birth time unknown; `time`
+                     keeps the "12:00:00" placeholder and the chart is cast at
+                     the moment options.untimedcast selects (untimed_chart.py)
   events      list    optional versioned child-chart recipes owned by this radix
+  tags        list    optional registry tags [{id, name}] (webapp/daemon/tag_registry.py)
 """
 
 import json
@@ -53,6 +57,7 @@ import dateformat
 # ---------------------------------------------------------------------------
 
 _SCHEMA_VERSION = 1
+_UNTIMED_PLACEHOLDER_TIME = '12:00:00'
 
 # htype int → string
 _HTYPE_TO_STR = {
@@ -129,7 +134,14 @@ def chart_to_dict(chrt, chart_id=None, interpretation=None, *, include_events=Tr
     else:
         date_str = f'{year:04d}-{month:02d}-{day:02d}'
 
-    time_str = f'{int(t.hour):02d}:{int(t.minute):02d}:{int(t.second):02d}'
+    # A stepped/rectified untimed chart carries only untimed_origin: it is
+    # still the same untimed record, so every saver writes the flag.
+    import untimed_chart
+    time_unknown = untimed_chart.is_untimed(chrt)
+    if time_unknown:
+        time_str = _UNTIMED_PLACEHOLDER_TIME
+    else:
+        time_str = f'{int(t.hour):02d}:{int(t.minute):02d}:{int(t.second):02d}'
 
     # Coordinates — reconstruct signed decimal from DMS + direction
     lon = p.deglon + p.minlon / 60.0 + getattr(p, 'seclon', 0.0) / 3600.0
@@ -178,7 +190,9 @@ def chart_to_dict(chrt, chart_id=None, interpretation=None, *, include_events=Tr
     # Symbolic charts can carry fractional computational seconds. Keep the
     # conventional whole-second text field and round-trip the precise remainder.
     fraction = float(t.second) - int(t.second)
-    if fraction:
+    if time_unknown:
+        out['time_unknown'] = True
+    elif fraction:
         out['second_fraction'] = fraction
     events = getattr(chrt, 'saved_events', None)
     if include_events and events:
@@ -240,13 +254,15 @@ def dict_to_chart(d, options):
     month = int(parts[1])
     day   = int(parts[2])
 
-    # Time
+    # Time. An untimed record's clock is a placeholder; Chart casts it at the
+    # options.untimedcast moment (untimed_chart.cast_time).
+    time_unknown = d.get('time_unknown') is True
     tparts = d['time'].split(':')
     hour   = int(tparts[0])
     minute = int(tparts[1])
     second = int(tparts[2]) if len(tparts) > 2 else 0
     fraction = float(d.get('second_fraction') or 0)
-    if fraction:
+    if fraction and not time_unknown:
         second += fraction
 
     # Calendar, zone-time type
@@ -283,12 +299,13 @@ def dict_to_chart(d, options):
         deglat, minlat, seclat, north, alt)
     time = _chart_mod.Time(
         year, month, day, hour, minute, second,
-        bc, cal, zt, plus, zh, zm, dst, place,
+        bc, cal, zt, plus, zh, zm, dst, place, not time_unknown,
         tzid=tzid, tzauto=tzauto)
     male = d['male'] if 'male' in d else True  # preserve None (no gender)
     chrt = _chart_mod.Chart(
         d.get('name', ''), male,
-        time, place, htype, d.get('notes', ''), options)
+        time, place, htype, d.get('notes', ''), options,
+        time_unknown=time_unknown)
     # Preserve stable record identity so saves can overwrite by id.
     chrt.chart_id = d.get('id', '')
     chrt.saved_events = copy.deepcopy(d.get('events') or [])
@@ -451,10 +468,11 @@ def update_jsonl(record, filepath):
                     lines.append(stripped)
                     continue
                 if d.get('id') == target_id:
-                    # Personal-data editors do not own event attachments.
-                    # An explicit empty list is the event service's remove-all.
-                    if 'events' not in record and 'events' in d:
-                        record = {**record, 'events': d['events']}
+                    # Personal-data editors do not own event attachments or
+                    # library tags. An explicit empty list is the owner's remove-all.
+                    for key in ('events', 'tags'):
+                        if key not in record and key in d:
+                            record = {**record, key: d[key]}
                     lines.append(json.dumps(record, ensure_ascii=False, separators=(',', ':')))
                     found = True
                 else:

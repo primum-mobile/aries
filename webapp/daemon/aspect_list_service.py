@@ -32,6 +32,7 @@ import houses
 import mtexts
 import node_mirror
 import planets
+import untimed_chart
 
 from aries.astrology.transit_fast import api as transit_fast_api
 from engine import aspect_motion, moment, orb_policy, synodic_cycle
@@ -3443,6 +3444,8 @@ def _context_key(
             role,
             id(chrt) if chrt is not None else None,
             chart_jd,
+            # An untimed chart's endpoint universe has no angles, Lots or cusps.
+            untimed_chart.is_untimed(chrt) if chrt is not None else False,
             freeze(role_state),
             options_signature(chrt),
         )

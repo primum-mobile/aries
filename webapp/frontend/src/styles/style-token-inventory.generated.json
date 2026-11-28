@@ -6,14 +6,14 @@
     "legacyOverlay": "src/styles/style-tokens.ts"
   },
   "counts": {
-    "tokens": 1646,
-    "cssTokens": 1621,
-    "cssDeclarations": 1727,
-    "runtimeOnlyTokens": 15,
+    "tokens": 1701,
+    "cssTokens": 1666,
+    "cssDeclarations": 1780,
+    "runtimeOnlyTokens": 28,
     "externalTokens": 10,
-    "public": 1162,
-    "derived": 210,
-    "runtime": 274
+    "public": 1156,
+    "derived": 227,
+    "runtime": 318
   },
   "legacyMigration": {
     "authority": "legacy-preview-v1",
@@ -207,7 +207,7 @@
   "families": [
     {
       "id": "app.typography",
-      "tokenCount": 19
+      "tokenCount": 23
     },
     {
       "id": "app.palette",
@@ -239,7 +239,7 @@
     },
     {
       "id": "app.pane",
-      "tokenCount": 14
+      "tokenCount": 15
     },
     {
       "id": "app.notes",
@@ -263,7 +263,7 @@
     },
     {
       "id": "app.dialog",
-      "tokenCount": 24
+      "tokenCount": 23
     },
     {
       "id": "app.form",
@@ -283,7 +283,11 @@
     },
     {
       "id": "app.table",
-      "tokenCount": 17
+      "tokenCount": 26
+    },
+    {
+      "id": "app.pane-document",
+      "tokenCount": 7
     },
     {
       "id": "app.search",
@@ -299,7 +303,7 @@
     },
     {
       "id": "renderer.ephemeris",
-      "tokenCount": 108
+      "tokenCount": 114
     },
     {
       "id": "app.sidebar",
@@ -334,6 +338,10 @@
       "tokenCount": 5
     },
     {
+      "id": "platform.tailwind-text",
+      "tokenCount": 12
+    },
+    {
       "id": "platform.radius",
       "tokenCount": 6
     },
@@ -347,7 +355,7 @@
     },
     {
       "id": "runtime.measured-layout",
-      "tokenCount": 6
+      "tokenCount": 18
     },
     {
       "id": "external.base-ui",
@@ -363,7 +371,7 @@
     },
     {
       "id": "renderer.astrolabe",
-      "tokenCount": 125
+      "tokenCount": 127
     },
     {
       "id": "renderer.mundane",
@@ -375,7 +383,7 @@
     },
     {
       "id": "renderer.square",
-      "tokenCount": 20
+      "tokenCount": 23
     },
     {
       "id": "renderer.strip",
@@ -515,7 +523,8 @@
         "src/components/workshell/astrocart-controls.tsx",
         "src/components/workshell/astrolabe-poster-dialog.tsx",
         "src/components/workshell/calendar-prototype-view.tsx",
-        "src/components/workshell/chart-style-panel.tsx"
+        "src/components/workshell/chart-style-panel.tsx",
+        "src/components/workshell/ephemeris-view-controls.tsx"
       ],
       "legacyId": "accent",
       "migrationAuthority": "legacy-preview-v1",
@@ -8618,6 +8627,32 @@
       ]
     },
     {
+      "id": "--aries-astrolabe-collision-label-fade",
+      "name": "--aries-astrolabe-collision-label-fade",
+      "family": "renderer.astrolabe",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "astrolabe-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "px",
+      "default": "0.5px",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.5px"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/astrolabe-render-style.ts"
+      ]
+    },
+    {
       "id": "--aries-astrolabe-collision-margin-scale",
       "name": "--aries-astrolabe-collision-margin-scale",
       "family": "renderer.astrolabe",
@@ -8644,34 +8679,8 @@
       ]
     },
     {
-      "id": "--aries-astrolabe-collision-min-delta",
-      "name": "--aries-astrolabe-collision-min-delta",
-      "family": "renderer.astrolabe",
-      "class": "runtime",
-      "role": "renderer-style",
-      "owner": "astrolabe-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "px",
-      "default": "0.5px",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "0.5px"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/astrolabe-render-style.ts"
-      ]
-    },
-    {
-      "id": "--aries-astrolabe-collision-move-scale",
-      "name": "--aries-astrolabe-collision-move-scale",
+      "id": "--aries-astrolabe-collision-sticky-scale",
+      "name": "--aries-astrolabe-collision-sticky-scale",
       "family": "renderer.astrolabe",
       "class": "runtime",
       "role": "renderer-style",
@@ -8680,7 +8689,7 @@
       "scope": "renderer",
       "type": "number",
       "unit": "",
-      "default": "0.5",
+      "default": "0.3",
       "dependencies": [],
       "selectors": [
         ":root"
@@ -8688,59 +8697,7 @@
       "declarations": [
         {
           "selector": ":root",
-          "value": "0.5"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/astrolabe-render-style.ts"
-      ]
-    },
-    {
-      "id": "--aries-astrolabe-collision-push-scale",
-      "name": "--aries-astrolabe-collision-push-scale",
-      "family": "renderer.astrolabe",
-      "class": "runtime",
-      "role": "renderer-style",
-      "owner": "astrolabe-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "",
-      "default": "0.5",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "0.5"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/astrolabe-render-style.ts"
-      ]
-    },
-    {
-      "id": "--aries-astrolabe-collision-tie-delta",
-      "name": "--aries-astrolabe-collision-tie-delta",
-      "family": "renderer.astrolabe",
-      "class": "runtime",
-      "role": "renderer-style",
-      "owner": "astrolabe-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "px",
-      "default": "1px",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "1px"
+          "value": "0.3"
         }
       ],
       "consumerFiles": [
@@ -11390,6 +11347,68 @@
       }
     },
     {
+      "id": "--aries-astrolabe-zoom-grab-cap",
+      "name": "--aries-astrolabe-zoom-grab-cap",
+      "family": "renderer.astrolabe",
+      "class": "public",
+      "role": "renderer-style",
+      "owner": "astrolabe-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "px",
+      "default": "2.5px",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "2.5px"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/astrolabe-render-style.ts"
+      ],
+      "bounds": {
+        "min": 0,
+        "max": 16,
+        "step": 0.01
+      }
+    },
+    {
+      "id": "--aries-astrolabe-zoom-grab-exponent",
+      "name": "--aries-astrolabe-zoom-grab-exponent",
+      "family": "renderer.astrolabe",
+      "class": "public",
+      "role": "renderer-style",
+      "owner": "astrolabe-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "px",
+      "default": "0.5px",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.5px"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/astrolabe-render-style.ts"
+      ],
+      "bounds": {
+        "min": 0,
+        "max": 16,
+        "step": 0.01
+      }
+    },
+    {
       "id": "--aries-astrolabe-zoom-house-number-cap",
       "name": "--aries-astrolabe-zoom-house-number-cap",
       "family": "renderer.astrolabe",
@@ -11731,6 +11750,68 @@
       }
     },
     {
+      "id": "--aries-astrolabe-zoom-stroke-cap",
+      "name": "--aries-astrolabe-zoom-stroke-cap",
+      "family": "renderer.astrolabe",
+      "class": "public",
+      "role": "renderer-style",
+      "owner": "astrolabe-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "px",
+      "default": "1.5px",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "1.5px"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/astrolabe-render-style.ts"
+      ],
+      "bounds": {
+        "min": 0.25,
+        "max": 8,
+        "step": 0.25
+      }
+    },
+    {
+      "id": "--aries-astrolabe-zoom-stroke-exponent",
+      "name": "--aries-astrolabe-zoom-stroke-exponent",
+      "family": "renderer.astrolabe",
+      "class": "public",
+      "role": "renderer-style",
+      "owner": "astrolabe-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "px",
+      "default": "0.15px",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.15px"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/astrolabe-render-style.ts"
+      ],
+      "bounds": {
+        "min": 0.25,
+        "max": 8,
+        "step": 0.25
+      }
+    },
+    {
       "id": "--aries-background",
       "name": "--aries-background",
       "family": "app.palette",
@@ -11837,10 +11918,13 @@
       ],
       "consumerFiles": [
         "src/app/globals.css",
+        "src/components/workshell/app-sidebar.tsx",
         "src/components/workshell/aspect-list-panel.tsx",
+        "src/components/workshell/asteroid-table-search.tsx",
         "src/components/workshell/astrolabe-poster-dialog.tsx",
         "src/components/workshell/calendar-prototype-view.tsx",
         "src/components/workshell/decennials-view.tsx",
+        "src/components/workshell/dev-panel.tsx",
         "src/components/workshell/eclipses-view.tsx",
         "src/components/workshell/generic-table-view.tsx",
         "src/components/workshell/home-client.tsx",
@@ -12018,26 +12102,31 @@
         "src/components/ui/button.tsx",
         "src/components/ui/input-group.tsx",
         "src/components/ui/tooltip.tsx",
-        "src/components/workshell/about-dialog.tsx",
         "src/components/workshell/ambient-spotlight.tsx",
+        "src/components/workshell/app-sidebar.tsx",
         "src/components/workshell/app-theme-controls.tsx",
         "src/components/workshell/applied-filter-tokens.tsx",
         "src/components/workshell/astrolabe-poster-dialog.tsx",
         "src/components/workshell/astrolabe-view.tsx",
         "src/components/workshell/calendar-prototype-view.tsx",
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-form.tsx",
+        "src/components/workshell/chart-editor-primitives.tsx",
+        "src/components/workshell/chart-event-row.tsx",
         "src/components/workshell/chart-event-search-controls.tsx",
         "src/components/workshell/chart-event-tags.tsx",
         "src/components/workshell/chart-events-panel.tsx",
         "src/components/workshell/chart-hover-flag.tsx",
         "src/components/workshell/eclipses-view.tsx",
+        "src/components/workshell/ephemeris-view-controls.tsx",
         "src/components/workshell/feature-catalog-view.tsx",
         "src/components/workshell/help-dialog.tsx",
         "src/components/workshell/home-client.tsx",
         "src/components/workshell/inspector-panel.tsx",
+        "src/components/workshell/library-tags.tsx",
         "src/components/workshell/license-management-panel.tsx",
         "src/components/workshell/list-controls.tsx",
         "src/components/workshell/mundane-chart-view.tsx",
+        "src/components/workshell/object-glyph-label.tsx",
         "src/components/workshell/place-search-field.tsx",
         "src/components/workshell/point-aspect-filters.tsx",
         "src/components/workshell/primdir-settings.tsx",
@@ -12096,16 +12185,22 @@
         "src/components/workshell/applied-filter-tokens.tsx",
         "src/components/workshell/aspect-list-panel.tsx",
         "src/components/workshell/aspect-matrix-view.tsx",
+        "src/components/workshell/asteroid-table-search.tsx",
         "src/components/workshell/astrolabe-poster-dialog.tsx",
         "src/components/workshell/calendar-prototype-view.tsx",
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-form.tsx",
+        "src/components/workshell/chart-editor-primitives.tsx",
+        "src/components/workshell/chart-event-row.tsx",
         "src/components/workshell/chart-event-search-controls.tsx",
+        "src/components/workshell/chart-event-tags.tsx",
         "src/components/workshell/chart-events-panel.tsx",
         "src/components/workshell/chart-hover-flag.tsx",
         "src/components/workshell/chart-search-multi-choice.tsx",
+        "src/components/workshell/collection-tree.tsx",
         "src/components/workshell/directions-view.tsx",
         "src/components/workshell/generic-table-view.tsx",
         "src/components/workshell/inspector-panel.tsx",
+        "src/components/workshell/library-tags.tsx",
         "src/components/workshell/license-management-panel.tsx",
         "src/components/workshell/list-controls.tsx",
         "src/components/workshell/list-head-label.tsx",
@@ -12120,12 +12215,14 @@
         "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/settings-search.tsx",
         "src/components/workshell/sidebar-list-table.tsx",
+        "src/components/workshell/speculum-label-tuner.tsx",
         "src/components/workshell/support-diagnostics-dialog.tsx",
         "src/components/workshell/surveil-studies-dialog.tsx",
         "src/components/workshell/system-chart-picker.tsx",
         "src/components/workshell/text-export-actions.tsx",
         "src/components/workshell/time-lord-table-view.tsx",
         "src/components/workshell/transit-search-view.tsx",
+        "src/components/workshell/typeface-tuner.tsx",
         "src/components/workshell/zodiacal-releasing-view.tsx"
       ],
       "runtimeProviderFiles": [
@@ -12208,7 +12305,9 @@
         "src/components/ui/button.tsx",
         "src/components/ui/input-group.tsx",
         "src/components/ui/input.tsx",
+        "src/components/workshell/asteroid-table-search.tsx",
         "src/components/workshell/chart-event-tags.tsx",
+        "src/components/workshell/dev-panel.tsx",
         "src/components/workshell/directions-view.tsx",
         "src/components/workshell/inspector-panel.tsx",
         "src/components/workshell/list-controls.tsx",
@@ -12217,6 +12316,7 @@
         "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/settings-search.tsx",
         "src/components/workshell/system-chart-picker.tsx",
+        "src/components/workshell/transit-search-view.tsx",
         "src/components/workshell/workspace-content.tsx",
         "src/lib/list-tokens.ts",
         "src/lib/shell/settings-window.ts"
@@ -12279,7 +12379,8 @@
         "src/app/globals.css",
         "src/components/workshell/list-controls.tsx",
         "src/components/workshell/settings-dialog.tsx",
-        "src/components/workshell/time-lord-table-view.tsx"
+        "src/components/workshell/time-lord-table-view.tsx",
+        "src/components/workshell/transit-search-view.tsx"
       ]
     },
     {
@@ -12310,16 +12411,20 @@
         "src/components/ui/button.tsx",
         "src/components/workshell/app-theme-controls.tsx",
         "src/components/workshell/astrocart-controls.tsx",
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-form.tsx",
+        "src/components/workshell/chart-editor-primitives.tsx",
         "src/components/workshell/chart-search-multi-choice.tsx",
+        "src/components/workshell/collection-tree.tsx",
         "src/components/workshell/eclipses-view.tsx",
         "src/components/workshell/list-controls.tsx",
         "src/components/workshell/retained-pane-shell.tsx",
         "src/components/workshell/sectioned-table-view.tsx",
         "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/settings-search.tsx",
+        "src/components/workshell/speculum-label-tuner.tsx",
         "src/components/workshell/system-chart-picker.tsx",
         "src/components/workshell/transit-search-view.tsx",
+        "src/components/workshell/typeface-tuner.tsx",
         "src/components/workshell/workspace-content.tsx"
       ]
     },
@@ -12377,6 +12482,7 @@
       ],
       "consumerFiles": [
         "src/components/ui/button.tsx",
+        "src/components/workshell/asteroid-table-search.tsx",
         "src/components/workshell/list-controls.tsx"
       ]
     },
@@ -12407,13 +12513,17 @@
         "src/components/ui/button.tsx",
         "src/components/ui/input-group.tsx",
         "src/components/workshell/aspect-list-panel.tsx",
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/asteroid-table-search.tsx",
+        "src/components/workshell/bottom-document/kit.tsx",
+        "src/components/workshell/chart-editor-primitives.tsx",
+        "src/components/workshell/chart-event-row.tsx",
         "src/components/workshell/directions-view.tsx",
-        "src/components/workshell/generic-table-view.tsx",
         "src/components/workshell/inspector-panel.tsx",
+        "src/components/workshell/library-tags.tsx",
         "src/components/workshell/list-controls.tsx",
         "src/components/workshell/list-pane-split.tsx",
         "src/components/workshell/notes-panel.tsx",
+        "src/components/workshell/pane-action-rail.tsx",
         "src/components/workshell/retained-pane-shell.tsx",
         "src/components/workshell/synodic-cycle-list-view.tsx",
         "src/components/workshell/system-chart-picker.tsx",
@@ -12458,6 +12568,7 @@
         "src/components/workshell/browser-menu-bar.tsx",
         "src/components/workshell/calendar-prototype-view.tsx",
         "src/components/workshell/list-controls.tsx",
+        "src/components/workshell/object-glyph-label.tsx",
         "src/components/workshell/retained-pane-shell.tsx",
         "src/components/workshell/settings-dialog.tsx"
       ]
@@ -12489,6 +12600,7 @@
       "consumerFiles": [
         "src/components/ui/button.tsx",
         "src/components/workshell/chart-search-multi-choice.tsx",
+        "src/components/workshell/dev-panel.tsx",
         "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/settings-search.tsx"
       ]
@@ -12711,7 +12823,6 @@
         "src/components/workshell/mundane-chart-view.tsx",
         "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/system-chart-picker.tsx",
-        "src/components/workshell/wheel-frame-tuner.tsx",
         "src/components/workshell/workspace-content.tsx"
       ],
       "bounds": {
@@ -12749,17 +12860,20 @@
         "src/components/ui/button.tsx",
         "src/components/ui/command.tsx",
         "src/components/ui/input-group.tsx",
+        "src/components/workshell/app-sidebar.tsx",
         "src/components/workshell/app-theme-controls.tsx",
         "src/components/workshell/appearance-panel.tsx",
         "src/components/workshell/aspect-matrix-view.tsx",
         "src/components/workshell/astrocart-controls.tsx",
         "src/components/workshell/astrolabe-poster-dialog.tsx",
         "src/components/workshell/calendar-prototype-view.tsx",
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-primitives.tsx",
         "src/components/workshell/chart-event-tags.tsx",
         "src/components/workshell/chart-search-multi-choice.tsx",
+        "src/components/workshell/collection-tree.tsx",
         "src/components/workshell/eclipses-view.tsx",
         "src/components/workshell/home-client.tsx",
+        "src/components/workshell/library-tags.tsx",
         "src/components/workshell/license-management-panel.tsx",
         "src/components/workshell/list-controls.tsx",
         "src/components/workshell/place-search-field.tsx",
@@ -12841,6 +12955,7 @@
         }
       ],
       "consumerFiles": [
+        "src/components/workshell/library-tags.tsx",
         "src/components/workshell/system-chart-picker.tsx"
       ],
       "bounds": {
@@ -13166,7 +13281,7 @@
       ],
       "consumerFiles": [
         "src/components/workshell/browser-chart-picker.tsx",
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-form.tsx",
         "src/components/workshell/chart-editor-window-host.tsx",
         "src/components/workshell/settings-dialog.tsx",
         "src/lib/shell/settings-window.ts",
@@ -13285,37 +13400,6 @@
       }
     },
     {
-      "id": "--aries-dialog-list-max-height",
-      "name": "--aries-dialog-list-max-height",
-      "family": "app.dialog",
-      "class": "public",
-      "role": "dialog-layout",
-      "owner": "ui-dialog",
-      "provider": "css-declaration",
-      "scope": "component",
-      "type": "number",
-      "unit": "px",
-      "default": "224px",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "224px"
-        }
-      ],
-      "consumerFiles": [
-        "src/components/workshell/about-dialog.tsx"
-      ],
-      "bounds": {
-        "min": 96,
-        "max": 560,
-        "step": 8
-      }
-    },
-    {
       "id": "--aries-dialog-map-action-min-width",
       "name": "--aries-dialog-map-action-min-width",
       "family": "app.dialog",
@@ -13370,7 +13454,7 @@
       ],
       "consumerFiles": [
         "src/components/ui/dialog.tsx",
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-form.tsx",
         "src/components/workshell/chart-style-panel.tsx",
         "src/components/workshell/license-management-panel.tsx",
         "src/components/workshell/settings-dialog.tsx",
@@ -13408,8 +13492,9 @@
       ],
       "consumerFiles": [
         "src/components/workshell/about-dialog.tsx",
-        "src/components/workshell/chart-editor-dialog.tsx",
-        "src/components/workshell/license-management-panel.tsx"
+        "src/components/workshell/chart-editor-form.tsx",
+        "src/components/workshell/license-management-panel.tsx",
+        "src/components/workshell/system-chart-picker.tsx"
       ],
       "bounds": {
         "min": 4,
@@ -13441,7 +13526,7 @@
       ],
       "consumerFiles": [
         "src/components/workshell/browser-chart-picker.tsx",
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-form.tsx",
         "src/components/workshell/chart-editor-window-host.tsx",
         "src/components/workshell/license-dialog.tsx",
         "src/components/workshell/settings-dialog.tsx",
@@ -14709,6 +14794,7 @@
         }
       ],
       "consumerFiles": [
+        "src/components/workshell/ephemeris-pd-mark.tsx",
         "src/components/workshell/graph-ephemeris-view.tsx"
       ]
     },
@@ -14735,6 +14821,7 @@
         }
       ],
       "consumerFiles": [
+        "src/components/workshell/ephemeris-pd-mark.tsx",
         "src/components/workshell/graph-ephemeris-view.tsx"
       ],
       "legacyId": "ephemHoverFontSize",
@@ -14772,6 +14859,7 @@
         }
       ],
       "consumerFiles": [
+        "src/components/workshell/ephemeris-pd-mark.tsx",
         "src/components/workshell/graph-ephemeris-view.tsx"
       ]
     },
@@ -14798,6 +14886,7 @@
         }
       ],
       "consumerFiles": [
+        "src/components/workshell/ephemeris-pd-mark.tsx",
         "src/components/workshell/graph-ephemeris-view.tsx"
       ],
       "legacyId": "ephemHoverOffsetX",
@@ -14835,6 +14924,7 @@
         }
       ],
       "consumerFiles": [
+        "src/components/workshell/ephemeris-pd-mark.tsx",
         "src/components/workshell/graph-ephemeris-view.tsx"
       ],
       "legacyId": "ephemHoverOffsetY",
@@ -14872,6 +14962,7 @@
         }
       ],
       "consumerFiles": [
+        "src/components/workshell/ephemeris-pd-mark.tsx",
         "src/components/workshell/graph-ephemeris-view.tsx"
       ],
       "legacyId": "ephemHoverPadX",
@@ -14909,6 +15000,7 @@
         }
       ],
       "consumerFiles": [
+        "src/components/workshell/ephemeris-pd-mark.tsx",
         "src/components/workshell/graph-ephemeris-view.tsx"
       ],
       "legacyId": "ephemHoverPadY",
@@ -14946,6 +15038,7 @@
         }
       ],
       "consumerFiles": [
+        "src/components/workshell/ephemeris-pd-mark.tsx",
         "src/components/workshell/graph-ephemeris-view.tsx"
       ]
     },
@@ -14972,6 +15065,7 @@
         }
       ],
       "consumerFiles": [
+        "src/components/workshell/ephemeris-pd-mark.tsx",
         "src/components/workshell/graph-ephemeris-view.tsx"
       ]
     },
@@ -15177,6 +15271,32 @@
         {
           "selector": ":root",
           "value": "0.5"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/ephemeris-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-ephem-lunation-vanish-scale",
+      "name": "--aries-ephem-lunation-vanish-scale",
+      "family": "renderer.ephemeris",
+      "class": "runtime",
+      "role": "renderer-metric",
+      "owner": "graphic-ephemeris",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.4",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.4"
         }
       ],
       "consumerFiles": [
@@ -16625,6 +16745,32 @@
       ]
     },
     {
+      "id": "--aries-ephem-station-full-zoom",
+      "name": "--aries-ephem-station-full-zoom",
+      "family": "renderer.ephemeris",
+      "class": "runtime",
+      "role": "renderer-metric",
+      "owner": "graphic-ephemeris",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "1.25",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "1.25"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/ephemeris-render-style.ts"
+      ]
+    },
+    {
       "id": "--aries-ephem-station-letter-offset-scale",
       "name": "--aries-ephem-station-letter-offset-scale",
       "family": "renderer.ephemeris",
@@ -16644,6 +16790,32 @@
         {
           "selector": ":root",
           "value": "0.65"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/ephemeris-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-ephem-station-min-zoom",
+      "name": "--aries-ephem-station-min-zoom",
+      "family": "renderer.ephemeris",
+      "class": "runtime",
+      "role": "renderer-metric",
+      "owner": "graphic-ephemeris",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.75",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.75"
         }
       ],
       "consumerFiles": [
@@ -16696,6 +16868,84 @@
         {
           "selector": ":root",
           "value": "16px"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/ephemeris-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-ephem-station-turn-clear-scale",
+      "name": "--aries-ephem-station-turn-clear-scale",
+      "family": "renderer.ephemeris",
+      "class": "runtime",
+      "role": "renderer-metric",
+      "owner": "graphic-ephemeris",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "1.25",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "1.25"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/ephemeris-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-ephem-station-turn-flat-scale",
+      "name": "--aries-ephem-station-turn-flat-scale",
+      "family": "renderer.ephemeris",
+      "class": "runtime",
+      "role": "renderer-metric",
+      "owner": "graphic-ephemeris",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.5",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.5"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/ephemeris-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-ephem-station-turn-window-scale",
+      "name": "--aries-ephem-station-turn-window-scale",
+      "family": "renderer.ephemeris",
+      "class": "runtime",
+      "role": "renderer-metric",
+      "owner": "graphic-ephemeris",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "3",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "3"
         }
       ],
       "consumerFiles": [
@@ -16885,6 +17135,29 @@
       ]
     },
     {
+      "id": "--aries-ephemeris-header-font-size",
+      "name": "--aries-ephemeris-header-font-size",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "ephemeris-header-font-size",
+      "owner": "graphic-ephemeris",
+      "provider": "react-inline",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "14px",
+      "dependencies": [],
+      "selectors": [],
+      "declarations": [],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/graph-ephemeris-view.tsx"
+      ],
+      "runtimeProviderFiles": [
+        "src/components/workshell/graph-ephemeris-view.tsx"
+      ]
+    },
+    {
       "id": "--aries-focus-ring",
       "name": "--aries-focus-ring",
       "family": "app.palette",
@@ -16911,10 +17184,96 @@
       "consumerFiles": [
         "src/app/globals.css",
         "src/components/workshell/app-sidebar-edit.tsx",
+        "src/components/workshell/app-sidebar.tsx",
         "src/components/workshell/calendar-prototype-view.tsx",
+        "src/components/workshell/collection-tree.tsx",
         "src/components/workshell/home-client.tsx",
         "src/components/workshell/save-to-collection-dialog.tsx",
         "src/components/workshell/surveil-studies-dialog.tsx"
+      ]
+    },
+    {
+      "id": "--aries-font-face-leading",
+      "name": "--aries-font-face-leading",
+      "family": "app.typography",
+      "class": "runtime",
+      "role": "typography",
+      "owner": "app-theme",
+      "provider": "css-declaration",
+      "scope": "app",
+      "type": "number",
+      "unit": "",
+      "default": "1",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "1"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/lib/chart/canvas-typography.ts",
+        "src/lib/typeface-text.ts"
+      ]
+    },
+    {
+      "id": "--aries-font-face-tracking",
+      "name": "--aries-font-face-tracking",
+      "family": "app.typography",
+      "class": "runtime",
+      "role": "typography",
+      "owner": "app-theme",
+      "provider": "css-declaration",
+      "scope": "app",
+      "type": "number",
+      "unit": "em",
+      "default": "0em",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0em"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/lib/chart/canvas-typography.ts",
+        "src/lib/typeface-text.ts"
+      ]
+    },
+    {
+      "id": "--aries-font-face-word-spacing",
+      "name": "--aries-font-face-word-spacing",
+      "family": "app.typography",
+      "class": "runtime",
+      "role": "typography",
+      "owner": "app-theme",
+      "provider": "css-declaration",
+      "scope": "app",
+      "type": "number",
+      "unit": "em",
+      "default": "0em",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0em"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/lib/chart/canvas-typography.ts",
+        "src/lib/typeface-text.ts"
       ]
     },
     {
@@ -16968,6 +17327,7 @@
         }
       ],
       "consumerFiles": [
+        "src/app/globals.css",
         "src/components/workshell/chart-style-panel.tsx",
         "src/components/workshell/feature-catalog-view.tsx",
         "src/components/workshell/legal-document-view.tsx",
@@ -17030,8 +17390,7 @@
         }
       ],
       "consumerFiles": [
-        "src/components/workshell/inspector-panel.tsx",
-        "src/components/workshell/lunar-mansions-view.tsx"
+        "src/components/workshell/inspector-panel.tsx"
       ],
       "bounds": {
         "min": 13,
@@ -17069,9 +17428,13 @@
         "src/components/workshell/appearance-panel.tsx",
         "src/components/workshell/astrolabe-view.tsx",
         "src/components/workshell/astrolog-sphere-view.tsx",
+        "src/components/workshell/bottom-document/document.tsx",
         "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-primitives.tsx",
+        "src/components/workshell/chart-event-tags.tsx",
         "src/components/workshell/chart-hover-flag.tsx",
         "src/components/workshell/chart-search-multi-choice.tsx",
+        "src/components/workshell/collection-tree.tsx",
         "src/components/workshell/decennials-view.tsx",
         "src/components/workshell/directions-view.tsx",
         "src/components/workshell/eclipses-view.tsx",
@@ -17082,18 +17445,19 @@
         "src/components/workshell/license-management-panel.tsx",
         "src/components/workshell/mundane-chart-view.tsx",
         "src/components/workshell/notes-panel.tsx",
+        "src/components/workshell/pd-positions-view.tsx",
         "src/components/workshell/place-search-field.tsx",
         "src/components/workshell/primdir-settings.tsx",
         "src/components/workshell/profections-view.tsx",
         "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/settings-search.tsx",
-        "src/components/workshell/square-chart-view.tsx",
         "src/components/workshell/support-diagnostics-dialog.tsx",
         "src/components/workshell/system-chart-picker.tsx",
         "src/components/workshell/time-lord-pane-view.tsx",
         "src/components/workshell/zodiacal-releasing-view.tsx",
         "src/lib/chart/strip-render-style.ts",
-        "src/lib/list-tokens.ts"
+        "src/lib/list-tokens.ts",
+        "src/lib/untimed-unavailable.tsx"
       ],
       "legacyId": "fontSizeBase",
       "migrationAuthority": "legacy-preview-v1",
@@ -17142,6 +17506,7 @@
         "src/components/ui/tabs.tsx",
         "src/components/ui/textarea.tsx",
         "src/components/workshell/aspect-selection-bar.tsx",
+        "src/components/workshell/asteroid-table-search.tsx",
         "src/components/workshell/directions-view.tsx"
       ],
       "bounds": {
@@ -17248,7 +17613,7 @@
       "consumerFiles": [
         "src/app/globals.css",
         "src/components/ui/tabs.tsx",
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-form.tsx",
         "src/components/workshell/chart-hover-flag.tsx",
         "src/components/workshell/chart-style-panel.tsx",
         "src/components/workshell/mundane-chart-view.tsx",
@@ -17294,7 +17659,6 @@
         "src/components/workshell/chart-style-panel.tsx",
         "src/components/workshell/license-management-panel.tsx",
         "src/components/workshell/style-lab-color-picker.tsx",
-        "src/components/workshell/wheel-preset-controls.tsx",
         "src/components/workshell/workspace-content.tsx"
       ],
       "bounds": {
@@ -17327,7 +17691,9 @@
       ],
       "consumerFiles": [
         "src/components/workshell/app-sidebar-edit.tsx",
-        "src/components/workshell/app-sidebar.tsx"
+        "src/components/workshell/app-sidebar.tsx",
+        "src/components/workshell/event-row-drag.tsx",
+        "src/components/workshell/sidebar-tab-drag-preview.tsx"
       ],
       "runtimeProviderFiles": [
         "src/components/workshell/app-sidebar.tsx"
@@ -17405,6 +17771,7 @@
         "src/components/workshell/inspector-panel.tsx",
         "src/components/workshell/license-management-panel.tsx",
         "src/components/workshell/mundane-chart-view.tsx",
+        "src/components/workshell/object-glyph-label.tsx",
         "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/support-diagnostics-dialog.tsx",
         "src/components/workshell/system-chart-picker.tsx",
@@ -17451,7 +17818,8 @@
         "src/components/workshell/applied-filter-tokens.tsx",
         "src/components/workshell/aspect-list-panel.tsx",
         "src/components/workshell/astrocart-controls.tsx",
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-form.tsx",
+        "src/components/workshell/chart-editor-primitives.tsx",
         "src/components/workshell/chart-hover-flag.tsx",
         "src/components/workshell/directions-view.tsx",
         "src/components/workshell/inspector-panel.tsx",
@@ -17466,6 +17834,7 @@
         "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/synodic-cycle-list-view.tsx",
         "src/components/workshell/system-chart-picker.tsx",
+        "src/components/workshell/transit-search-view.tsx",
         "src/components/workshell/workspace-content.tsx"
       ],
       "legacyId": "fontSizeSection",
@@ -17508,31 +17877,39 @@
         "src/components/ui/context-menu.tsx",
         "src/components/ui/dropdown-menu.tsx",
         "src/components/ui/tooltip.tsx",
+        "src/components/workshell/app-sidebar.tsx",
         "src/components/workshell/app-theme-controls.tsx",
         "src/components/workshell/appearance-panel.tsx",
         "src/components/workshell/applied-filter-tokens.tsx",
         "src/components/workshell/aspect-list-panel.tsx",
         "src/components/workshell/aspect-matrix-view.tsx",
         "src/components/workshell/asteroid-selection-controls.tsx",
+        "src/components/workshell/asteroid-table-search.tsx",
         "src/components/workshell/astrocart-controls.tsx",
         "src/components/workshell/astrolabe-poster-dialog.tsx",
         "src/components/workshell/astrolabe-view.tsx",
         "src/components/workshell/astrolog-sphere-view.tsx",
         "src/components/workshell/calendar-prototype-view.tsx",
         "src/components/workshell/chart-context-menu.tsx",
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-form.tsx",
+        "src/components/workshell/chart-editor-primitives.tsx",
         "src/components/workshell/chart-event-search-controls.tsx",
         "src/components/workshell/chart-event-tags.tsx",
         "src/components/workshell/chart-hover-flag.tsx",
         "src/components/workshell/chart-style-panel.tsx",
         "src/components/workshell/decennials-view.tsx",
+        "src/components/workshell/dev-panel.tsx",
         "src/components/workshell/directions-view.tsx",
         "src/components/workshell/eclipses-view.tsx",
+        "src/components/workshell/ephemeris-eclipse-tuner.tsx",
+        "src/components/workshell/ephemeris-events-tuner.tsx",
+        "src/components/workshell/ephemeris-view-controls.tsx",
         "src/components/workshell/firdaria-view.tsx",
         "src/components/workshell/generic-table-view.tsx",
         "src/components/workshell/home-client.tsx",
         "src/components/workshell/inspector-panel.tsx",
         "src/components/workshell/legal-document-view.tsx",
+        "src/components/workshell/library-tags.tsx",
         "src/components/workshell/list-column-layout.tsx",
         "src/components/workshell/list-controls.tsx",
         "src/components/workshell/mundane-chart-view.tsx",
@@ -17546,6 +17923,7 @@
         "src/components/workshell/sectioned-table-view.tsx",
         "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/settings-search.tsx",
+        "src/components/workshell/square-figure-tuner.tsx",
         "src/components/workshell/style-lab-color-picker.tsx",
         "src/components/workshell/surveil-studies-dialog.tsx",
         "src/components/workshell/system-chart-picker.tsx",
@@ -17553,8 +17931,8 @@
         "src/components/workshell/titlebar-options-menu.tsx",
         "src/components/workshell/transit-list-view.tsx",
         "src/components/workshell/transit-search-view.tsx",
+        "src/components/workshell/typeface-tuner.tsx",
         "src/components/workshell/whats-new-view.tsx",
-        "src/components/workshell/wheel-frame-tuner.tsx",
         "src/components/workshell/wheel-preset-controls.tsx",
         "src/components/workshell/workspace-content.tsx",
         "src/components/workshell/zodiacal-releasing-view.tsx",
@@ -17660,22 +18038,43 @@
       "consumerFiles": [
         "src/app/globals.css",
         "src/components/workshell/aspect-matrix-view.tsx",
-        "src/components/workshell/astrolabe-view.tsx",
-        "src/components/workshell/astrolog-sphere-view.tsx",
-        "src/components/workshell/chart-canvas.tsx",
         "src/components/workshell/chart-hover-flag.tsx",
         "src/components/workshell/chart-style-panel.tsx",
-        "src/components/workshell/graph-ephemeris-view.tsx",
         "src/components/workshell/inspector-panel.tsx",
         "src/components/workshell/inspector-value-spans.tsx",
-        "src/components/workshell/multiwheel-chart-canvas.tsx",
         "src/components/workshell/mundane-chart-view.tsx",
-        "src/components/workshell/square-chart-view.tsx",
         "src/components/workshell/strip-view.tsx",
-        "src/components/workshell/theme-provider.tsx",
-        "src/lib/chart/chart-export-renderer.ts",
         "src/lib/chart/strip-render-style.ts",
+        "src/lib/chart/symbol-font.ts",
         "src/lib/chart/wheel-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-font-table-mono",
+      "name": "--aries-font-table-mono",
+      "family": "app.typography",
+      "class": "public",
+      "role": "typography",
+      "owner": "app-theme",
+      "provider": "daemon-theme-state",
+      "scope": "app",
+      "type": "font-family",
+      "unit": "",
+      "default": "'Hershey Simplex Mono', var(--aries-font-mono)",
+      "dependencies": [
+        "--aries-font-mono"
+      ],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "'Hershey Simplex Mono', var(--aries-font-mono)"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css"
       ]
     },
     {
@@ -17689,7 +18088,7 @@
       "scope": "app",
       "type": "font-family",
       "unit": "",
-      "default": "'FreeSans', ui-sans-serif, system-ui, sans-serif",
+      "default": "'Hershey Simplex', 'FreeSans', ui-sans-serif, system-ui, sans-serif",
       "dependencies": [],
       "selectors": [
         ":root"
@@ -17697,7 +18096,7 @@
       "declarations": [
         {
           "selector": ":root",
-          "value": "'FreeSans', ui-sans-serif, system-ui, sans-serif"
+          "value": "'Hershey Simplex', 'FreeSans', ui-sans-serif, system-ui, sans-serif"
         }
       ],
       "consumerFiles": [
@@ -17705,6 +18104,7 @@
         "src/components/workshell/notes-panel.tsx",
         "src/components/workshell/strip-view.tsx",
         "src/components/workshell/theme-provider.tsx",
+        "src/components/workshell/typeface-tuner.tsx",
         "src/lib/chart/astrocart-ui-font.ts",
         "src/lib/chart/chart-fonts.ts",
         "src/lib/chart/strip-render-style.ts",
@@ -17734,7 +18134,7 @@
         }
       ],
       "consumerFiles": [
-        "src/components/workshell/chart-editor-dialog.tsx"
+        "src/components/workshell/chart-editor-form.tsx"
       ],
       "bounds": {
         "min": 160,
@@ -17770,7 +18170,8 @@
         "src/components/workshell/about-dialog.tsx",
         "src/components/workshell/asteroid-selection-controls.tsx",
         "src/components/workshell/bug-report-dialog.tsx",
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-form.tsx",
+        "src/components/workshell/chart-editor-primitives.tsx",
         "src/components/workshell/chart-style-panel.tsx",
         "src/components/workshell/help-dialog.tsx",
         "src/components/workshell/license-management-panel.tsx",
@@ -17808,7 +18209,8 @@
         }
       ],
       "consumerFiles": [
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-form.tsx",
+        "src/components/workshell/chart-editor-primitives.tsx",
         "src/components/workshell/license-management-panel.tsx"
       ],
       "bounds": {
@@ -17840,7 +18242,7 @@
         }
       ],
       "consumerFiles": [
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-primitives.tsx",
         "src/components/workshell/system-chart-picker.tsx"
       ],
       "bounds": {
@@ -17876,7 +18278,8 @@
         "src/components/workshell/about-dialog.tsx",
         "src/components/workshell/ambient-spotlight.tsx",
         "src/components/workshell/astrolabe-poster-dialog.tsx",
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-form.tsx",
+        "src/components/workshell/chart-editor-primitives.tsx",
         "src/components/workshell/license-management-panel.tsx",
         "src/components/workshell/place-search-field.tsx",
         "src/components/workshell/save-to-collection-dialog.tsx",
@@ -17915,7 +18318,7 @@
         }
       ],
       "consumerFiles": [
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-form.tsx",
         "src/components/workshell/chart-style-panel.tsx",
         "src/components/workshell/feature-catalog-view.tsx",
         "src/components/workshell/settings-dialog.tsx"
@@ -18026,6 +18429,8 @@
         "src/components/workshell/chart-canvas.tsx",
         "src/components/workshell/chart-style-panel.tsx",
         "src/components/workshell/inspector-panel.tsx",
+        "src/components/workshell/speculum-label-tuner.tsx",
+        "src/components/workshell/typeface-tuner.tsx",
         "src/lib/theme/app-material-runtime.ts"
       ]
     },
@@ -18361,7 +18766,9 @@
         "src/components/workshell/app-theme-controls.tsx",
         "src/components/workshell/chart-style-panel.tsx",
         "src/components/workshell/inspector-panel.tsx",
+        "src/components/workshell/speculum-label-tuner.tsx",
         "src/components/workshell/style-lab-color-picker.tsx",
+        "src/components/workshell/typeface-tuner.tsx",
         "src/components/workshell/wheel-composition-controls.tsx",
         "src/components/workshell/wheel-preset-controls.tsx"
       ]
@@ -18899,7 +19306,7 @@
         "src/components/workshell/app-theme-controls.tsx",
         "src/components/workshell/chart-style-panel.tsx",
         "src/components/workshell/inspector-panel.tsx",
-        "src/components/workshell/wheel-preset-controls.tsx"
+        "src/components/workshell/wheel-composition-controls.tsx"
       ]
     },
     {
@@ -20301,7 +20708,8 @@
         }
       ],
       "consumerFiles": [
-        "src/app/globals.css"
+        "src/app/globals.css",
+        "src/components/workshell/event-row-drag.tsx"
       ]
     },
     {
@@ -20329,7 +20737,8 @@
         }
       ],
       "consumerFiles": [
-        "src/app/globals.css"
+        "src/app/globals.css",
+        "src/components/workshell/event-row-drag.tsx"
       ]
     },
     {
@@ -20527,7 +20936,8 @@
       ],
       "consumerFiles": [
         "src/components/workshell/astrolabe-view.tsx",
-        "src/components/workshell/chart-context-menu.tsx"
+        "src/components/workshell/chart-context-menu.tsx",
+        "src/components/workshell/navbar-menu.tsx"
       ],
       "bounds": {
         "min": 128,
@@ -20657,6 +21067,7 @@
         "src/components/workshell/astrocart-controls.tsx",
         "src/components/workshell/browser-menu-bar.tsx",
         "src/components/workshell/chart-style-panel.tsx",
+        "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/text-export-actions.tsx"
       ],
       "bounds": {
@@ -20724,6 +21135,7 @@
         "src/components/ui/command.tsx",
         "src/components/ui/context-menu.tsx",
         "src/components/ui/dropdown-menu.tsx",
+        "src/components/workshell/asteroid-table-search.tsx",
         "src/components/workshell/chart-context-menu.tsx"
       ],
       "bounds": {
@@ -20821,7 +21233,8 @@
       "consumerFiles": [
         "src/components/ui/command.tsx",
         "src/components/ui/context-menu.tsx",
-        "src/components/ui/dropdown-menu.tsx"
+        "src/components/ui/dropdown-menu.tsx",
+        "src/components/workshell/asteroid-table-search.tsx"
       ]
     },
     {
@@ -20853,6 +21266,7 @@
         "src/components/ui/context-menu.tsx",
         "src/components/ui/dropdown-menu.tsx",
         "src/components/workshell/app-sidebar.tsx",
+        "src/components/workshell/asteroid-table-search.tsx",
         "src/components/workshell/astrolabe-view.tsx",
         "src/components/workshell/chart-context-menu.tsx"
       ]
@@ -20885,6 +21299,7 @@
         "src/components/ui/command.tsx",
         "src/components/ui/context-menu.tsx",
         "src/components/ui/dropdown-menu.tsx",
+        "src/components/workshell/asteroid-table-search.tsx",
         "src/components/workshell/astrolabe-view.tsx"
       ]
     },
@@ -20983,7 +21398,8 @@
         "src/components/ui/command.tsx",
         "src/components/ui/context-menu.tsx",
         "src/components/ui/dropdown-menu.tsx",
-        "src/components/workshell/ambient-spotlight.tsx"
+        "src/components/workshell/ambient-spotlight.tsx",
+        "src/components/workshell/asteroid-table-search.tsx"
       ],
       "bounds": {
         "min": 0,
@@ -21334,16 +21750,19 @@
       "default": "clamp(\n    var(--aries-navbar-control-height-min),\n    calc(var(--aries-navbar-control-height) * var(--aries-navbar-scale, 1)),\n    var(--aries-navbar-control-height)\n  )",
       "dependencies": [
         "--aries-control-height-micro",
+        "--aries-ephemeris-header-font-size",
         "--aries-navbar-control-height",
         "--aries-navbar-control-height-min",
         "--aries-navbar-dock-height",
         "--aries-navbar-scale"
       ],
       "selectors": [
+        ".aries-ephem-header-cells",
         ".aries-mode-hint",
         ".aries-mode-hint--astrocart",
         ".aries-mode-hint--astrocart.aries-mode-hint--docked",
-        ".aries-mode-hint--mobile"
+        ".aries-mode-hint--mobile",
+        ".aries-mode-hint.aries-mode-hint--inline"
       ],
       "declarations": [
         {
@@ -21353,6 +21772,14 @@
         {
           "selector": ".aries-mode-hint--astrocart",
           "value": "var(--aries-control-height-micro)"
+        },
+        {
+          "selector": ".aries-mode-hint.aries-mode-hint--inline",
+          "value": "calc(var(--aries-ephemeris-header-font-size, 14px) * 1.5)"
+        },
+        {
+          "selector": ".aries-ephem-header-cells",
+          "value": "calc(var(--aries-ephemeris-header-font-size, 14px) * 1.5)"
         },
         {
           "selector": ".aries-mode-hint--astrocart.aries-mode-hint--docked",
@@ -21406,6 +21833,7 @@
       "unit": "px",
       "default": "clamp(\n    var(--aries-navbar-font-size-min),\n    calc(var(--aries-navbar-font-size) * var(--aries-navbar-scale, 1)),\n    var(--aries-navbar-font-size)\n  )",
       "dependencies": [
+        "--aries-ephemeris-header-font-size",
         "--aries-font-size-control",
         "--aries-font-size-small",
         "--aries-navbar-font-size",
@@ -21415,7 +21843,8 @@
       "selectors": [
         ".aries-mode-hint",
         ".aries-mode-hint--astrocart",
-        ".aries-mode-hint--mobile"
+        ".aries-mode-hint--mobile",
+        ".aries-mode-hint.aries-mode-hint--inline"
       ],
       "declarations": [
         {
@@ -21425,6 +21854,10 @@
         {
           "selector": ".aries-mode-hint--astrocart",
           "value": "var(--aries-font-size-small)"
+        },
+        {
+          "selector": ".aries-mode-hint.aries-mode-hint--inline",
+          "value": "var(--aries-ephemeris-header-font-size, 14px)"
         },
         {
           "selector": ".aries-mode-hint--mobile",
@@ -23666,7 +24099,8 @@
         }
       ],
       "consumerFiles": [
-        "src/app/globals.css"
+        "src/app/globals.css",
+        "src/components/workshell/ephemeris-rectification-control.tsx"
       ],
       "bounds": {
         "min": 12,
@@ -24707,6 +25141,50 @@
       ]
     },
     {
+      "id": "--aries-pane-actions-width",
+      "name": "--aries-pane-actions-width",
+      "family": "app.pane",
+      "class": "public",
+      "role": "pane-layout",
+      "owner": "retained-panes",
+      "provider": "css-declaration",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "calc(2 * var(--aries-control-height-compact) + var(--aries-control-gap-compact))",
+      "dependencies": [
+        "--aries-control-gap-compact",
+        "--aries-control-height-compact"
+      ],
+      "selectors": [
+        ":root",
+        ".aries-pane-corner-host[data-pane-action-count=\"3\"]",
+        ".aries-pane-corner-host[data-pane-action-count=\"4\"]"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "calc(2 * var(--aries-control-height-compact) + var(--aries-control-gap-compact))"
+        },
+        {
+          "selector": ".aries-pane-corner-host[data-pane-action-count=\"3\"]",
+          "value": "calc(3 * var(--aries-control-height-compact) + 2 * var(--aries-control-gap-compact))"
+        },
+        {
+          "selector": ".aries-pane-corner-host[data-pane-action-count=\"4\"]",
+          "value": "calc(4 * var(--aries-control-height-compact) + 3 * var(--aries-control-gap-compact))"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css"
+      ],
+      "bounds": {
+        "min": 40,
+        "max": 160,
+        "step": 1
+      }
+    },
+    {
       "id": "--aries-pane-content-padding",
       "name": "--aries-pane-content-padding",
       "family": "app.pane",
@@ -24729,6 +25207,7 @@
         }
       ],
       "consumerFiles": [
+        "src/app/globals.css",
         "src/components/workshell/feature-catalog-view.tsx",
         "src/components/workshell/generic-table-view.tsx",
         "src/components/workshell/help-dialog.tsx",
@@ -24837,6 +25316,7 @@
       "consumerFiles": [
         "src/components/workshell/astrocart-controls.tsx",
         "src/components/workshell/calendar-prototype-view.tsx",
+        "src/components/workshell/ephemeris-view-controls.tsx",
         "src/components/workshell/generic-table-view.tsx",
         "src/components/workshell/list-controls.tsx",
         "src/components/workshell/retained-pane-shell.tsx",
@@ -24904,7 +25384,6 @@
         }
       ],
       "consumerFiles": [
-        "src/components/workshell/chart-event-note.tsx",
         "src/components/workshell/chart-event-tags.tsx",
         "src/components/workshell/list-controls.tsx"
       ],
@@ -24940,6 +25419,7 @@
         "src/components/workshell/astrocart-controls.tsx",
         "src/components/workshell/calendar-prototype-view.tsx",
         "src/components/workshell/directions-view.tsx",
+        "src/components/workshell/ephemeris-view-controls.tsx",
         "src/components/workshell/generic-table-view.tsx",
         "src/components/workshell/list-controls.tsx",
         "src/components/workshell/primdir-settings.tsx",
@@ -25016,6 +25496,7 @@
       "consumerFiles": [
         "src/components/workshell/aspect-list-panel.tsx",
         "src/components/workshell/chart-event-search-controls.tsx",
+        "src/components/workshell/chart-events-library.tsx",
         "src/components/workshell/chart-events-panel.tsx",
         "src/components/workshell/directions-view.tsx",
         "src/components/workshell/list-controls.tsx",
@@ -25054,13 +25535,17 @@
         }
       ],
       "consumerFiles": [
+        "src/app/globals.css",
         "src/components/workshell/ambient-spotlight.tsx",
         "src/components/workshell/astrocart-controls.tsx",
         "src/components/workshell/calendar-prototype-view.tsx",
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-form.tsx",
         "src/components/workshell/chart-event-search-controls.tsx",
+        "src/components/workshell/chart-events-library.tsx",
         "src/components/workshell/chart-events-panel.tsx",
+        "src/components/workshell/ephemeris-view-controls.tsx",
         "src/components/workshell/generic-table-view.tsx",
+        "src/components/workshell/library-tags.tsx",
         "src/components/workshell/list-controls.tsx",
         "src/components/workshell/list-pane-split.tsx",
         "src/components/workshell/pd-positions-view.tsx",
@@ -25211,6 +25696,7 @@
       ],
       "consumerFiles": [
         "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-form.tsx",
         "src/components/workshell/system-chart-picker.tsx"
       ],
       "bounds": {
@@ -25393,14 +25879,15 @@
         "src/components/ui/context-menu.tsx",
         "src/components/ui/dropdown-menu.tsx",
         "src/components/ui/tooltip.tsx",
+        "src/components/workshell/asteroid-table-search.tsx",
         "src/components/workshell/astrolabe-view.tsx",
         "src/components/workshell/browser-chart-picker.tsx",
         "src/components/workshell/chart-editor-dialog.tsx",
         "src/components/workshell/chart-event-tags.tsx",
+        "src/components/workshell/dev-panel.tsx",
         "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/style-lab-color-picker.tsx",
         "src/components/workshell/system-chart-picker.tsx",
-        "src/components/workshell/wheel-frame-tuner.tsx",
         "src/lib/theme/app-material-runtime.ts"
       ]
     },
@@ -25433,13 +25920,14 @@
         "src/components/ui/context-menu.tsx",
         "src/components/ui/dropdown-menu.tsx",
         "src/components/ui/tooltip.tsx",
+        "src/components/workshell/asteroid-table-search.tsx",
         "src/components/workshell/astrolabe-view.tsx",
         "src/components/workshell/chart-editor-dialog.tsx",
         "src/components/workshell/chart-event-tags.tsx",
+        "src/components/workshell/dev-panel.tsx",
         "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/style-lab-color-picker.tsx",
         "src/components/workshell/system-chart-picker.tsx",
-        "src/components/workshell/wheel-frame-tuner.tsx",
         "src/lib/theme/app-material-runtime.ts"
       ]
     },
@@ -25534,12 +26022,23 @@
         "src/components/workshell/app-sidebar-edit.tsx",
         "src/components/workshell/app-sidebar.tsx",
         "src/components/workshell/app-theme-controls.tsx",
+        "src/components/workshell/asteroid-table-search.tsx",
         "src/components/workshell/astrolabe-poster-dialog.tsx",
         "src/components/workshell/astrolabe-sky-tuner.tsx",
         "src/components/workshell/astrolabe-view.tsx",
+        "src/components/workshell/biwheel-tuner.tsx",
+        "src/components/workshell/bottom-document/track-tuner.tsx",
         "src/components/workshell/calendar-prototype-view.tsx",
         "src/components/workshell/chart-style-panel.tsx",
+        "src/components/workshell/collection-tree.tsx",
+        "src/components/workshell/cross-grid-tuner.tsx",
+        "src/components/workshell/dev-panel.tsx",
         "src/components/workshell/eclipses-view.tsx",
+        "src/components/workshell/ephemeris-eclipse-tuner.tsx",
+        "src/components/workshell/ephemeris-events-tuner.tsx",
+        "src/components/workshell/ephemeris-time-lord-strip-tuner.tsx",
+        "src/components/workshell/event-drag-ghost-tuner.tsx",
+        "src/components/workshell/event-row-look-tuner.tsx",
         "src/components/workshell/home-client.tsx",
         "src/components/workshell/inspector-panel.tsx",
         "src/components/workshell/list-controls.tsx",
@@ -25550,9 +26049,12 @@
         "src/components/workshell/save-to-collection-dialog.tsx",
         "src/components/workshell/sectioned-table-view.tsx",
         "src/components/workshell/settings-dialog.tsx",
+        "src/components/workshell/speculum-label-tuner.tsx",
+        "src/components/workshell/square-figure-tuner.tsx",
         "src/components/workshell/style-lab-color-picker.tsx",
         "src/components/workshell/surveil-studies-dialog.tsx",
         "src/components/workshell/system-chart-picker.tsx",
+        "src/components/workshell/typeface-tuner.tsx",
         "src/components/workshell/wheel-composition-controls.tsx",
         "src/components/workshell/wheel-frame-tuner.tsx",
         "src/components/workshell/wheel-preset-controls.tsx"
@@ -25683,6 +26185,7 @@
         "src/components/ui/command.tsx",
         "src/components/ui/context-menu.tsx",
         "src/components/ui/dropdown-menu.tsx",
+        "src/components/workshell/asteroid-table-search.tsx",
         "src/components/workshell/chart-context-menu.tsx",
         "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/settings-search.tsx"
@@ -25717,14 +26220,15 @@
         "src/components/ui/dropdown-menu.tsx",
         "src/components/ui/tooltip.tsx",
         "src/components/workshell/app-sidebar-edit.tsx",
+        "src/components/workshell/asteroid-table-search.tsx",
         "src/components/workshell/astrolabe-view.tsx",
         "src/components/workshell/browser-chart-picker.tsx",
         "src/components/workshell/chart-event-tags.tsx",
         "src/components/workshell/chart-style-panel.tsx",
+        "src/components/workshell/dev-panel.tsx",
         "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/style-lab-color-picker.tsx",
-        "src/components/workshell/system-chart-picker.tsx",
-        "src/components/workshell/wheel-frame-tuner.tsx"
+        "src/components/workshell/system-chart-picker.tsx"
       ]
     },
     {
@@ -25846,9 +26350,10 @@
       "consumerFiles": [
         "src/components/ui/button.tsx",
         "src/components/workshell/appearance-panel.tsx",
-        "src/components/workshell/chart-editor-dialog.tsx",
+        "src/components/workshell/chart-editor-primitives.tsx",
         "src/components/workshell/chart-event-tags.tsx",
         "src/components/workshell/chart-search-multi-choice.tsx",
+        "src/components/workshell/library-tags.tsx",
         "src/components/workshell/license-management-panel.tsx",
         "src/components/workshell/retained-pane-shell.tsx"
       ]
@@ -25907,7 +26412,8 @@
       ],
       "consumerFiles": [
         "src/app/globals.css",
-        "src/components/workshell/settings-dialog.tsx"
+        "src/components/workshell/settings-dialog.tsx",
+        "src/components/workshell/transit-search-view.tsx"
       ]
     },
     {
@@ -25935,6 +26441,8 @@
         }
       ],
       "consumerFiles": [
+        "src/components/workshell/bottom-table-pane.tsx",
+        "src/components/workshell/graph-ephemeris-view.tsx",
         "src/components/workshell/sidebar-sash.tsx",
         "src/components/workshell/workspace-content.tsx"
       ]
@@ -25964,6 +26472,7 @@
         }
       ],
       "consumerFiles": [
+        "src/components/workshell/graph-ephemeris-view.tsx",
         "src/components/workshell/sidebar-sash.tsx"
       ]
     },
@@ -25992,6 +26501,8 @@
         }
       ],
       "consumerFiles": [
+        "src/components/workshell/bottom-table-pane.tsx",
+        "src/components/workshell/graph-ephemeris-view.tsx",
         "src/components/workshell/sidebar-sash.tsx",
         "src/components/workshell/workspace-content.tsx"
       ]
@@ -26104,8 +26615,9 @@
       ],
       "consumerFiles": [
         "src/components/ui/resizable.tsx",
+        "src/components/workshell/bottom-table-pane.tsx",
+        "src/components/workshell/graph-ephemeris-view.tsx",
         "src/components/workshell/resizable-table-columns.tsx",
-        "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/sidebar-sash.tsx",
         "src/components/workshell/workspace-content.tsx",
         "src/lib/shell/settings-window.ts"
@@ -26957,7 +27469,9 @@
       ],
       "consumerFiles": [
         "src/components/workshell/app-sidebar-edit.tsx",
-        "src/components/workshell/app-sidebar.tsx"
+        "src/components/workshell/app-sidebar.tsx",
+        "src/components/workshell/collection-tree.tsx",
+        "src/components/workshell/system-chart-picker.tsx"
       ],
       "runtimeProviderFiles": [
         "src/components/workshell/app-sidebar.tsx"
@@ -27100,6 +27614,7 @@
       ],
       "consumerFiles": [
         "src/components/workshell/app-sidebar-sortable.tsx",
+        "src/components/workshell/collection-tree.tsx",
         "src/components/workshell/sidebar-tab-drag-preview.tsx"
       ],
       "bounds": {
@@ -27134,7 +27649,8 @@
         }
       ],
       "consumerFiles": [
-        "src/components/workshell/app-sidebar.tsx"
+        "src/components/workshell/app-sidebar.tsx",
+        "src/components/workshell/collection-tree.tsx"
       ]
     },
     {
@@ -27334,7 +27850,8 @@
       ],
       "consumerFiles": [
         "src/app/globals.css",
-        "src/components/workshell/app-sidebar.tsx"
+        "src/components/workshell/app-sidebar.tsx",
+        "src/components/workshell/collection-tree.tsx"
       ],
       "runtimeProviderFiles": [
         "src/components/workshell/app-sidebar.tsx"
@@ -27543,7 +28060,9 @@
       ],
       "consumerFiles": [
         "src/components/workshell/app-sidebar-edit.tsx",
-        "src/components/workshell/app-sidebar.tsx"
+        "src/components/workshell/app-sidebar.tsx",
+        "src/components/workshell/collection-tree.tsx",
+        "src/components/workshell/system-chart-picker.tsx"
       ]
     },
     {
@@ -27627,7 +28146,8 @@
       ],
       "consumerFiles": [
         "src/components/workshell/app-sidebar-edit.tsx",
-        "src/components/workshell/app-sidebar.tsx"
+        "src/components/workshell/app-sidebar.tsx",
+        "src/components/workshell/system-chart-picker.tsx"
       ],
       "runtimeProviderFiles": [
         "src/components/workshell/app-sidebar.tsx"
@@ -27797,7 +28317,8 @@
         }
       ],
       "consumerFiles": [
-        "src/components/workshell/app-sidebar.tsx"
+        "src/components/workshell/app-sidebar.tsx",
+        "src/lib/sidebar-tree-indent.ts"
       ],
       "runtimeProviderFiles": [
         "src/components/workshell/app-sidebar.tsx"
@@ -29747,246 +30268,8 @@
       }
     },
     {
-      "id": "--aries-square-frame-inner-width-large",
-      "name": "--aries-square-frame-inner-width-large",
-      "family": "renderer.square",
-      "class": "public",
-      "role": "renderer-style",
-      "owner": "square-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "px",
-      "default": "3px",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "3px"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
-      ],
-      "bounds": {
-        "min": 0.25,
-        "max": 12,
-        "step": 0.25
-      }
-    },
-    {
-      "id": "--aries-square-frame-inner-width-medium",
-      "name": "--aries-square-frame-inner-width-medium",
-      "family": "renderer.square",
-      "class": "public",
-      "role": "renderer-style",
-      "owner": "square-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "px",
-      "default": "2px",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "2px"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
-      ],
-      "bounds": {
-        "min": 0.25,
-        "max": 8,
-        "step": 0.25
-      }
-    },
-    {
-      "id": "--aries-square-frame-inner-width-small",
-      "name": "--aries-square-frame-inner-width-small",
-      "family": "renderer.square",
-      "class": "public",
-      "role": "renderer-style",
-      "owner": "square-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "px",
-      "default": "1px",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "1px"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
-      ],
-      "bounds": {
-        "min": 0.25,
-        "max": 8,
-        "step": 0.25
-      }
-    },
-    {
-      "id": "--aries-square-frame-medium-max",
-      "name": "--aries-square-frame-medium-max",
-      "family": "renderer.square",
-      "class": "runtime",
-      "role": "renderer-style",
-      "owner": "square-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "px",
-      "default": "600px",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "600px"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
-      ]
-    },
-    {
-      "id": "--aries-square-frame-outer-width-large",
-      "name": "--aries-square-frame-outer-width-large",
-      "family": "renderer.square",
-      "class": "public",
-      "role": "renderer-style",
-      "owner": "square-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "px",
-      "default": "4px",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "4px"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
-      ],
-      "bounds": {
-        "min": 0.25,
-        "max": 16,
-        "step": 0.25
-      }
-    },
-    {
-      "id": "--aries-square-frame-outer-width-medium",
-      "name": "--aries-square-frame-outer-width-medium",
-      "family": "renderer.square",
-      "class": "public",
-      "role": "renderer-style",
-      "owner": "square-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "px",
-      "default": "3px",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "3px"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
-      ],
-      "bounds": {
-        "min": 0.25,
-        "max": 12,
-        "step": 0.25
-      }
-    },
-    {
-      "id": "--aries-square-frame-outer-width-small",
-      "name": "--aries-square-frame-outer-width-small",
-      "family": "renderer.square",
-      "class": "public",
-      "role": "renderer-style",
-      "owner": "square-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "px",
-      "default": "2px",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "2px"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
-      ],
-      "bounds": {
-        "min": 0.25,
-        "max": 8,
-        "step": 0.25
-      }
-    },
-    {
-      "id": "--aries-square-frame-small-max",
-      "name": "--aries-square-frame-small-max",
-      "family": "renderer.square",
-      "class": "runtime",
-      "role": "renderer-style",
-      "owner": "square-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "px",
-      "default": "400px",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "400px"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
-      ]
-    },
-    {
-      "id": "--aries-square-info-radius-divisor",
-      "name": "--aries-square-info-radius-divisor",
+      "id": "--aries-square-cell-margin-share",
+      "name": "--aries-square-cell-margin-share",
       "family": "renderer.square",
       "class": "runtime",
       "role": "renderer-style",
@@ -29995,7 +30278,7 @@
       "scope": "renderer",
       "type": "number",
       "unit": "",
-      "default": "3",
+      "default": "0.005",
       "dependencies": [],
       "selectors": [
         ":root"
@@ -30003,42 +30286,16 @@
       "declarations": [
         {
           "selector": ":root",
-          "value": "3"
+          "value": "0.005"
         }
       ],
       "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
+        "src/lib/chart/square-figure-render-style.ts"
       ]
     },
     {
-      "id": "--aries-square-inner-frame-pixel-adjustment",
-      "name": "--aries-square-inner-frame-pixel-adjustment",
-      "family": "renderer.square",
-      "class": "runtime",
-      "role": "renderer-style",
-      "owner": "square-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "px",
-      "default": "1px",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "1px"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
-      ]
-    },
-    {
-      "id": "--aries-square-motion-baseline-scale",
-      "name": "--aries-square-motion-baseline-scale",
+      "id": "--aries-square-centre-line-height",
+      "name": "--aries-square-centre-line-height",
       "family": "renderer.square",
       "class": "runtime",
       "role": "renderer-style",
@@ -30047,7 +30304,7 @@
       "scope": "renderer",
       "type": "number",
       "unit": "",
-      "default": "0.5",
+      "default": "1.17",
       "dependencies": [],
       "selectors": [
         ":root"
@@ -30055,166 +30312,16 @@
       "declarations": [
         {
           "selector": ":root",
-          "value": "0.5"
+          "value": "1.17"
         }
       ],
       "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
+        "src/lib/chart/square-figure-render-style.ts"
       ]
     },
     {
-      "id": "--aries-square-radius-scale",
-      "name": "--aries-square-radius-scale",
-      "family": "renderer.square",
-      "class": "public",
-      "role": "renderer-style",
-      "owner": "square-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "",
-      "default": "0.9",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "0.9"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
-      ],
-      "bounds": {
-        "min": 0.72,
-        "max": 0.96,
-        "step": 0.01
-      }
-    },
-    {
-      "id": "--aries-square-small-symbol-font-divisor",
-      "name": "--aries-square-small-symbol-font-divisor",
-      "family": "renderer.square",
-      "class": "public",
-      "role": "renderer-style",
-      "owner": "square-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "",
-      "default": "18",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "18"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
-      ],
-      "bounds": {
-        "min": 9,
-        "max": 36,
-        "step": 1
-      }
-    },
-    {
-      "id": "--aries-square-small-symbol-font-min",
-      "name": "--aries-square-small-symbol-font-min",
-      "family": "renderer.square",
-      "class": "runtime",
-      "role": "renderer-style",
-      "owner": "square-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "px",
-      "default": "6px",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "6px"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
-      ]
-    },
-    {
-      "id": "--aries-square-small-text-scale",
-      "name": "--aries-square-small-text-scale",
-      "family": "renderer.square",
-      "class": "public",
-      "role": "renderer-style",
-      "owner": "square-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "",
-      "default": "0.75",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "0.75"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
-      ],
-      "bounds": {
-        "min": 0.1875,
-        "max": 2.25,
-        "step": 0.01
-      }
-    },
-    {
-      "id": "--aries-square-smaller-text-scale",
-      "name": "--aries-square-smaller-text-scale",
-      "family": "renderer.square",
-      "class": "public",
-      "role": "renderer-style",
-      "owner": "square-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "",
-      "default": "0.5",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "0.5"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
-      ],
-      "bounds": {
-        "min": 0.125,
-        "max": 1.5,
-        "step": 0.01
-      }
-    },
-    {
-      "id": "--aries-square-space-font-divisor",
-      "name": "--aries-square-space-font-divisor",
+      "id": "--aries-square-centre-share",
+      "name": "--aries-square-centre-share",
       "family": "renderer.square",
       "class": "runtime",
       "role": "renderer-style",
@@ -30223,7 +30330,7 @@
       "scope": "renderer",
       "type": "number",
       "unit": "",
-      "default": "5",
+      "default": "0.035",
       "dependencies": [],
       "selectors": [
         ":root"
@@ -30231,25 +30338,25 @@
       "declarations": [
         {
           "selector": ":root",
-          "value": "5"
+          "value": "0.035"
         }
       ],
       "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
+        "src/lib/chart/square-figure-render-style.ts"
       ]
     },
     {
-      "id": "--aries-square-symbol-font-divisor",
-      "name": "--aries-square-symbol-font-divisor",
+      "id": "--aries-square-cusp-gap-factor",
+      "name": "--aries-square-cusp-gap-factor",
       "family": "renderer.square",
-      "class": "public",
+      "class": "runtime",
       "role": "renderer-style",
       "owner": "square-renderer",
       "provider": "css-declaration",
       "scope": "renderer",
       "type": "number",
       "unit": "",
-      "default": "16",
+      "default": "0",
       "dependencies": [],
       "selectors": [
         ":root"
@@ -30257,47 +30364,16 @@
       "declarations": [
         {
           "selector": ":root",
-          "value": "16"
+          "value": "0"
         }
       ],
       "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
-      ],
-      "bounds": {
-        "min": 8,
-        "max": 32,
-        "step": 1
-      }
-    },
-    {
-      "id": "--aries-square-symbol-font-min",
-      "name": "--aries-square-symbol-font-min",
-      "family": "renderer.square",
-      "class": "runtime",
-      "role": "renderer-style",
-      "owner": "square-renderer",
-      "provider": "css-declaration",
-      "scope": "renderer",
-      "type": "number",
-      "unit": "px",
-      "default": "8px",
-      "dependencies": [],
-      "selectors": [
-        ":root"
-      ],
-      "declarations": [
-        {
-          "selector": ":root",
-          "value": "8px"
-        }
-      ],
-      "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
+        "src/lib/chart/square-figure-render-style.ts"
       ]
     },
     {
-      "id": "--aries-square-text-font-min",
-      "name": "--aries-square-text-font-min",
+      "id": "--aries-square-degree-share",
+      "name": "--aries-square-degree-share",
       "family": "renderer.square",
       "class": "runtime",
       "role": "renderer-style",
@@ -30305,8 +30381,8 @@
       "provider": "css-declaration",
       "scope": "renderer",
       "type": "number",
-      "unit": "px",
-      "default": "6px",
+      "unit": "",
+      "default": "0.034",
       "dependencies": [],
       "selectors": [
         ":root"
@@ -30314,11 +30390,479 @@
       "declarations": [
         {
           "selector": ":root",
-          "value": "6px"
+          "value": "0.034"
         }
       ],
       "consumerFiles": [
-        "src/lib/chart/square-render-style.ts"
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-diagonal-stroke-share",
+      "name": "--aries-square-diagonal-stroke-share",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.0021",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.0021"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-edge-share",
+      "name": "--aries-square-edge-share",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.041",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.041"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-frame-stroke-share",
+      "name": "--aries-square-frame-stroke-share",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.0028",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.0028"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-glyph-scale",
+      "name": "--aries-square-glyph-scale",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "1.72",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "1.72"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-grid-share",
+      "name": "--aries-square-grid-share",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.4",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.4"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-gutter-share",
+      "name": "--aries-square-gutter-share",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.04",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.04"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-list-inset-share",
+      "name": "--aries-square-list-inset-share",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.03",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.03"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-mid-stroke-share",
+      "name": "--aries-square-mid-stroke-share",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.0028",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.0028"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-minutes-scale",
+      "name": "--aries-square-minutes-scale",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.63",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.63"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-module-text-share",
+      "name": "--aries-square-module-text-share",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.022",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.022"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-numeral-gap-share",
+      "name": "--aries-square-numeral-gap-share",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.04",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.04"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-numeral-scale",
+      "name": "--aries-square-numeral-scale",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "1.3",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "1.3"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-row-line-height",
+      "name": "--aries-square-row-line-height",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "1.34",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "1.34"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-scale-glyph-scale",
+      "name": "--aries-square-scale-glyph-scale",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "1.8",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "1.8"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-signals-share",
+      "name": "--aries-square-signals-share",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.18",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.18"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-strip-share",
+      "name": "--aries-square-strip-share",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.81",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.81"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-title-scale",
+      "name": "--aries-square-title-scale",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "1",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "1"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-square-wing-share",
+      "name": "--aries-square-wing-share",
+      "family": "renderer.square",
+      "class": "runtime",
+      "role": "renderer-style",
+      "owner": "square-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.36",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.36"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/square-figure-render-style.ts"
       ]
     },
     {
@@ -31377,6 +31921,7 @@
         "src/components/workshell/list-column-layout.tsx",
         "src/components/workshell/list-controls.tsx",
         "src/components/workshell/notes-panel.tsx",
+        "src/components/workshell/object-glyph-label.tsx",
         "src/components/workshell/retained-pane-shell.tsx",
         "src/components/workshell/save-to-collection-dialog.tsx",
         "src/components/workshell/sectioned-table-view.tsx",
@@ -31423,6 +31968,7 @@
         "src/components/workshell/astrocart-controls.tsx",
         "src/components/workshell/astrolabe-poster-dialog.tsx",
         "src/components/workshell/astrolabe-view.tsx",
+        "src/components/workshell/ephemeris-view-controls.tsx",
         "src/components/workshell/list-column-layout.tsx",
         "src/components/workshell/list-controls.tsx",
         "src/components/workshell/notes-panel.tsx",
@@ -31856,6 +32402,241 @@
       ],
       "consumerFiles": [
         "src/app/globals.css"
+      ]
+    },
+    {
+      "id": "--aries-table-pane-actions-band",
+      "name": "--aries-table-pane-actions-band",
+      "family": "app.table",
+      "class": "derived",
+      "role": "table",
+      "owner": "workspace-tables",
+      "provider": "css-expression",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "max(var(--aries-control-height-compact), calc(var(--aries-table-pane-header-height) - var(--aries-pane-header-padding-y)))",
+      "dependencies": [
+        "--aries-control-height-compact",
+        "--aries-pane-header-padding-y",
+        "--aries-table-pane-header-height"
+      ],
+      "selectors": [
+        ".aries-pane-scroller"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-scroller",
+          "value": "max(var(--aries-control-height-compact), calc(var(--aries-table-pane-header-height) - var(--aries-pane-header-padding-y)))"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css"
+      ]
+    },
+    {
+      "id": "--aries-table-pane-cell-x",
+      "name": "--aries-table-pane-cell-x",
+      "family": "app.table",
+      "class": "runtime",
+      "role": "table",
+      "owner": "workspace-tables",
+      "provider": "css-declaration",
+      "scope": "component",
+      "type": "number",
+      "unit": "em",
+      "default": "0.6667em",
+      "dependencies": [],
+      "selectors": [
+        ".aries-pane-corner-host, .aries-pane-scroller, .aries-pane-measure, .aries-pane-doc"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-corner-host, .aries-pane-scroller, .aries-pane-measure, .aries-pane-doc",
+          "value": "0.6667em"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css"
+      ]
+    },
+    {
+      "id": "--aries-table-pane-cell-x-spread",
+      "name": "--aries-table-pane-cell-x-spread",
+      "family": "app.table",
+      "class": "runtime",
+      "role": "table",
+      "owner": "workspace-tables",
+      "provider": "css-declaration",
+      "scope": "component",
+      "type": "number",
+      "unit": "em",
+      "default": "1.6667em",
+      "dependencies": [],
+      "selectors": [
+        ".aries-pane-corner-host, .aries-pane-scroller, .aries-pane-measure, .aries-pane-doc"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-corner-host, .aries-pane-scroller, .aries-pane-measure, .aries-pane-doc",
+          "value": "1.6667em"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css"
+      ]
+    },
+    {
+      "id": "--aries-table-pane-cell-y",
+      "name": "--aries-table-pane-cell-y",
+      "family": "app.table",
+      "class": "runtime",
+      "role": "table",
+      "owner": "workspace-tables",
+      "provider": "css-declaration",
+      "scope": "component",
+      "type": "number",
+      "unit": "em",
+      "default": "0.3333em",
+      "dependencies": [],
+      "selectors": [
+        ".aries-pane-corner-host, .aries-pane-scroller, .aries-pane-measure, .aries-pane-doc"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-corner-host, .aries-pane-scroller, .aries-pane-measure, .aries-pane-doc",
+          "value": "0.3333em"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css"
+      ]
+    },
+    {
+      "id": "--aries-table-pane-group-gap",
+      "name": "--aries-table-pane-group-gap",
+      "family": "app.table",
+      "class": "runtime",
+      "role": "table",
+      "owner": "workspace-tables",
+      "provider": "css-declaration",
+      "scope": "component",
+      "type": "number",
+      "unit": "em",
+      "default": "0.6667em",
+      "dependencies": [],
+      "selectors": [
+        ".aries-pane-corner-host, .aries-pane-scroller, .aries-pane-measure, .aries-pane-doc"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-corner-host, .aries-pane-scroller, .aries-pane-measure, .aries-pane-doc",
+          "value": "0.6667em"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css"
+      ]
+    },
+    {
+      "id": "--aries-table-pane-header-height",
+      "name": "--aries-table-pane-header-height",
+      "family": "app.table",
+      "class": "runtime",
+      "role": "table",
+      "owner": "workspace-tables",
+      "provider": "css-declaration",
+      "scope": "component",
+      "type": "number",
+      "unit": "em",
+      "default": "2.5833em",
+      "dependencies": [],
+      "selectors": [
+        ".aries-pane-corner-host, .aries-pane-scroller, .aries-pane-measure, .aries-pane-doc"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-corner-host, .aries-pane-scroller, .aries-pane-measure, .aries-pane-doc",
+          "value": "2.5833em"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css"
+      ]
+    },
+    {
+      "id": "--aries-table-pane-inline-inset",
+      "name": "--aries-table-pane-inline-inset",
+      "family": "app.table",
+      "class": "runtime",
+      "role": "table",
+      "owner": "workspace-tables",
+      "provider": "css-declaration",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "32px",
+      "dependencies": [],
+      "selectors": [
+        ".aries-pane-corner-host, .aries-pane-scroller, .aries-pane-measure, .aries-pane-doc"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-corner-host, .aries-pane-scroller, .aries-pane-measure, .aries-pane-doc",
+          "value": "32px"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css"
+      ]
+    },
+    {
+      "id": "--aries-table-pane-rail-height",
+      "name": "--aries-table-pane-rail-height",
+      "family": "app.table",
+      "class": "runtime",
+      "role": "table",
+      "owner": "workspace-tables",
+      "provider": "css-declaration",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "28px",
+      "dependencies": [],
+      "selectors": [
+        ".aries-pane-corner-host, .aries-pane-scroller, .aries-pane-measure, .aries-pane-doc"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-corner-host, .aries-pane-scroller, .aries-pane-measure, .aries-pane-doc",
+          "value": "28px"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css"
+      ]
+    },
+    {
+      "id": "--aries-table-pane-row-height",
+      "name": "--aries-table-pane-row-height",
+      "family": "app.table",
+      "class": "runtime",
+      "role": "table-row-height",
+      "owner": "retained-panes",
+      "provider": "react-inline",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "auto",
+      "dependencies": [],
+      "selectors": [],
+      "declarations": [],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/pane-text-flow.tsx"
+      ],
+      "runtimeProviderFiles": [
+        "src/components/workshell/pane-text-flow.tsx"
       ]
     },
     {
@@ -32501,6 +33282,7 @@
         "src/components/workshell/appearance-panel.tsx",
         "src/components/workshell/notes-panel.tsx",
         "src/components/workshell/poster-stagger.ts",
+        "src/lib/chart/dashboard-cross-grid.ts",
         "src/lib/chart/dashboard-paint.ts"
       ],
       "legacyId": "textDim",
@@ -32542,23 +33324,32 @@
         "src/components/workshell/appearance-panel.tsx",
         "src/components/workshell/aspect-list-panel.tsx",
         "src/components/workshell/aspect-matrix-view.tsx",
+        "src/components/workshell/asteroid-table-search.tsx",
         "src/components/workshell/astrolabe-poster-dialog.tsx",
         "src/components/workshell/astrolabe-view.tsx",
         "src/components/workshell/calendar-prototype-view.tsx",
+        "src/components/workshell/collection-tree.tsx",
         "src/components/workshell/decennials-view.tsx",
+        "src/components/workshell/dev-panel.tsx",
+        "src/components/workshell/directions-view.tsx",
         "src/components/workshell/eclipses-view.tsx",
+        "src/components/workshell/ephemeris-events-tuner.tsx",
+        "src/components/workshell/ephemeris-view-controls.tsx",
         "src/components/workshell/firdaria-view.tsx",
+        "src/components/workshell/flow-table.tsx",
         "src/components/workshell/generic-table-view.tsx",
         "src/components/workshell/home-client.tsx",
         "src/components/workshell/list-column-layout.tsx",
         "src/components/workshell/list-controls.tsx",
         "src/components/workshell/notes-panel.tsx",
+        "src/components/workshell/pd-positions-view.tsx",
         "src/components/workshell/poster-stagger.ts",
         "src/components/workshell/profections-view.tsx",
         "src/components/workshell/retained-pane-shell.tsx",
         "src/components/workshell/save-to-collection-dialog.tsx",
         "src/components/workshell/sectioned-table-view.tsx",
         "src/components/workshell/sidebar-list-table.tsx",
+        "src/components/workshell/sidebar-tab-drag-preview.tsx",
         "src/components/workshell/strip-view.tsx",
         "src/components/workshell/surveil-studies-dialog.tsx",
         "src/components/workshell/system-chart-picker.tsx",
@@ -32571,8 +33362,10 @@
         "src/components/workshell/zodiacal-releasing-view.tsx",
         "src/lib/chart/dashboard-paint.ts",
         "src/lib/chart/ephemeris-render-style.ts",
+        "src/lib/chart/square-figure-paint.ts",
         "src/lib/chart/strip-render-style.ts",
-        "src/lib/theme/app-material-runtime.ts"
+        "src/lib/theme/app-material-runtime.ts",
+        "src/lib/untimed-unavailable.tsx"
       ],
       "legacyId": "textMuted",
       "migrationAuthority": "legacy-preview-v1",
@@ -32610,12 +33403,15 @@
       ],
       "consumerFiles": [
         "src/app/globals.css",
+        "src/components/workshell/app-sidebar.tsx",
         "src/components/workshell/appearance-panel.tsx",
         "src/components/workshell/aspect-matrix-view.tsx",
+        "src/components/workshell/asteroid-table-search.tsx",
         "src/components/workshell/astrolabe-poster-dialog.tsx",
         "src/components/workshell/astrolabe-view.tsx",
         "src/components/workshell/calendar-prototype-view.tsx",
         "src/components/workshell/decennials-view.tsx",
+        "src/components/workshell/ephemeris-view-controls.tsx",
         "src/components/workshell/firdaria-view.tsx",
         "src/components/workshell/home-client.tsx",
         "src/components/workshell/list-column-layout.tsx",
@@ -32631,6 +33427,7 @@
         "src/components/workshell/zodiacal-releasing-view.tsx",
         "src/lib/chart/dashboard-paint.ts",
         "src/lib/chart/palette.ts",
+        "src/lib/chart/square-figure-paint.ts",
         "src/lib/chart/strip-render-style.ts",
         "src/lib/theme/app-material-runtime.ts"
       ],
@@ -32858,6 +33655,7 @@
       ],
       "consumerFiles": [
         "src/app/globals.css",
+        "src/components/workshell/bottom-table-pane.tsx",
         "src/components/workshell/workspace-content.tsx"
       ]
     },
@@ -33142,8 +33940,10 @@
         }
       ],
       "consumerFiles": [
+        "src/components/workshell/app-theme-controls.tsx",
         "src/components/workshell/chart-style-panel.tsx",
-        "src/components/workshell/settings-dialog.tsx"
+        "src/components/workshell/settings-dialog.tsx",
+        "src/components/workshell/typeface-tuner.tsx"
       ]
     },
     {
@@ -40725,11 +41525,7 @@
         }
       ],
       "consumerFiles": [
-        "src/components/workshell/chart-canvas.tsx",
-        "src/lib/chart/chart-export-renderer.ts",
-        "src/lib/chart/wheel-geometry-preset.ts",
-        "src/lib/chart/wheel-render-style.ts",
-        "src/lib/style-lab/wheel-style-scene.ts"
+        "src/lib/chart/wheel-render-style.ts"
       ]
     },
     {
@@ -40757,11 +41553,7 @@
         }
       ],
       "consumerFiles": [
-        "src/components/workshell/chart-canvas.tsx",
-        "src/lib/chart/chart-export-renderer.ts",
-        "src/lib/chart/wheel-geometry-preset.ts",
-        "src/lib/chart/wheel-render-style.ts",
-        "src/lib/style-lab/wheel-style-scene.ts"
+        "src/lib/chart/wheel-render-style.ts"
       ]
     },
     {
@@ -40789,11 +41581,7 @@
         }
       ],
       "consumerFiles": [
-        "src/components/workshell/chart-canvas.tsx",
-        "src/lib/chart/chart-export-renderer.ts",
-        "src/lib/chart/wheel-geometry-preset.ts",
-        "src/lib/chart/wheel-render-style.ts",
-        "src/lib/style-lab/wheel-style-scene.ts"
+        "src/lib/chart/wheel-render-style.ts"
       ]
     },
     {
@@ -40821,11 +41609,7 @@
         }
       ],
       "consumerFiles": [
-        "src/components/workshell/chart-canvas.tsx",
-        "src/lib/chart/chart-export-renderer.ts",
-        "src/lib/chart/wheel-geometry-preset.ts",
-        "src/lib/chart/wheel-render-style.ts",
-        "src/lib/style-lab/wheel-style-scene.ts"
+        "src/lib/chart/wheel-render-style.ts"
       ]
     },
     {
@@ -40854,12 +41638,7 @@
       ],
       "consumerFiles": [
         "src/app/globals.css",
-        "src/components/workshell/chart-canvas.tsx",
-        "src/components/workshell/theme-provider.tsx",
-        "src/lib/chart/chart-export-renderer.ts",
-        "src/lib/chart/wheel-geometry-preset.ts",
-        "src/lib/chart/wheel-render-style.ts",
-        "src/lib/style-lab/wheel-style-scene.ts"
+        "src/lib/chart/wheel-render-style.ts"
       ]
     },
     {
@@ -40887,11 +41666,7 @@
         }
       ],
       "consumerFiles": [
-        "src/components/workshell/chart-canvas.tsx",
-        "src/lib/chart/chart-export-renderer.ts",
-        "src/lib/chart/wheel-geometry-preset.ts",
-        "src/lib/chart/wheel-render-style.ts",
-        "src/lib/style-lab/wheel-style-scene.ts"
+        "src/lib/chart/wheel-render-style.ts"
       ]
     },
     {
@@ -40920,7 +41695,6 @@
       ],
       "consumerFiles": [
         "src/components/workshell/chart-canvas.tsx",
-        "src/components/workshell/theme-provider.tsx",
         "src/lib/chart/chart-export-renderer.ts",
         "src/lib/chart/wheel-geometry-preset.ts",
         "src/lib/chart/wheel-render-style.ts",
@@ -45933,7 +46707,9 @@
       "consumerFiles": [
         "src/components/ui/context-menu.tsx",
         "src/components/ui/dropdown-menu.tsx",
-        "src/components/workshell/chart-style-panel.tsx"
+        "src/components/workshell/asteroid-table-search.tsx",
+        "src/components/workshell/chart-style-panel.tsx",
+        "src/components/workshell/library-tags.tsx"
       ]
     },
     {
@@ -45952,6 +46728,7 @@
       "selectors": [],
       "declarations": [],
       "consumerFiles": [
+        "src/components/workshell/asteroid-table-search.tsx",
         "src/components/workshell/browser-menu-bar.tsx",
         "src/components/workshell/chart-event-tags.tsx",
         "src/components/workshell/side-by-side-charts.tsx",
@@ -45997,7 +46774,9 @@
       "consumerFiles": [
         "src/app/globals.css",
         "src/app/layout.tsx",
+        "src/components/workshell/event-row-drag.tsx",
         "src/components/workshell/notes-panel.tsx",
+        "src/components/workshell/sidebar-tab-drag-preview.tsx",
         "src/components/workshell/workspace-content.tsx",
         "src/lib/shell/chart-picker-window.ts"
       ]
@@ -46041,6 +46820,38 @@
         "src/components/workshell/chart-hover-flag.tsx",
         "src/components/workshell/mundane-chart-view.tsx",
         "src/components/workshell/notes-panel.tsx"
+      ]
+    },
+    {
+      "id": "--bottom-pane-height",
+      "name": "--bottom-pane-height",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "measured-bottom-pane-height",
+      "owner": "workspace-bottom-pane",
+      "provider": "react-inline",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "0px",
+      "dependencies": [],
+      "selectors": [
+        ".aries-pane-doc, .aries-pane-corner-host, aside[data-right-pane-module]"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-doc, .aries-pane-corner-host, aside[data-right-pane-module]",
+          "value": "0px"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/bottom-table-pane.tsx",
+        "src/components/workshell/workspace-content.tsx"
+      ],
+      "runtimeProviderFiles": [
+        "src/components/workshell/bottom-table-pane.tsx",
+        "src/components/workshell/workspace-content.tsx"
       ]
     },
     {
@@ -47007,6 +47818,75 @@
       ]
     },
     {
+      "id": "--ephem-header-band-px",
+      "name": "--ephem-header-band-px",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "ephemeris-header-band-height",
+      "owner": "graphic-ephemeris",
+      "provider": "react-inline",
+      "scope": "component",
+      "type": "length",
+      "unit": "px",
+      "default": "2em",
+      "dependencies": [],
+      "selectors": [],
+      "declarations": [],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/graph-ephemeris-view.tsx"
+      ],
+      "runtimeProviderFiles": [
+        "src/components/workshell/graph-ephemeris-view.tsx"
+      ]
+    },
+    {
+      "id": "--ephem-header-ink",
+      "name": "--ephem-header-ink",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "ephemeris-header-ink",
+      "owner": "graphic-ephemeris",
+      "provider": "react-inline",
+      "scope": "component",
+      "type": "color",
+      "unit": "",
+      "default": "currentColor",
+      "dependencies": [],
+      "selectors": [],
+      "declarations": [],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/graph-ephemeris-view.tsx"
+      ],
+      "runtimeProviderFiles": [
+        "src/components/workshell/graph-ephemeris-view.tsx"
+      ]
+    },
+    {
+      "id": "--ephem-header-muted",
+      "name": "--ephem-header-muted",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "ephemeris-header-muted-ink",
+      "owner": "graphic-ephemeris",
+      "provider": "react-inline",
+      "scope": "component",
+      "type": "color",
+      "unit": "",
+      "default": "currentColor",
+      "dependencies": [],
+      "selectors": [],
+      "declarations": [],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/graph-ephemeris-view.tsx"
+      ],
+      "runtimeProviderFiles": [
+        "src/components/workshell/graph-ephemeris-view.tsx"
+      ]
+    },
+    {
       "id": "--font-heading",
       "name": "--font-heading",
       "family": "platform.tailwind-font",
@@ -47217,6 +48097,110 @@
       "consumerFiles": [
         "src/app/globals.css"
       ]
+    },
+    {
+      "id": "--leading-normal",
+      "name": "--leading-normal",
+      "family": "platform.tailwind-text",
+      "class": "derived",
+      "role": "tailwind-text-setting",
+      "owner": "tailwind",
+      "provider": "css-expression",
+      "scope": "platform",
+      "type": "number",
+      "unit": "",
+      "default": "calc(1.5 * var(--aries-font-face-leading))",
+      "dependencies": [
+        "--aries-font-face-leading"
+      ],
+      "selectors": [
+        "body"
+      ],
+      "declarations": [
+        {
+          "selector": "body",
+          "value": "calc(1.5 * var(--aries-font-face-leading))"
+        }
+      ],
+      "consumerFiles": []
+    },
+    {
+      "id": "--leading-relaxed",
+      "name": "--leading-relaxed",
+      "family": "platform.tailwind-text",
+      "class": "derived",
+      "role": "tailwind-text-setting",
+      "owner": "tailwind",
+      "provider": "css-expression",
+      "scope": "platform",
+      "type": "number",
+      "unit": "",
+      "default": "calc(1.625 * var(--aries-font-face-leading))",
+      "dependencies": [
+        "--aries-font-face-leading"
+      ],
+      "selectors": [
+        "body"
+      ],
+      "declarations": [
+        {
+          "selector": "body",
+          "value": "calc(1.625 * var(--aries-font-face-leading))"
+        }
+      ],
+      "consumerFiles": []
+    },
+    {
+      "id": "--leading-snug",
+      "name": "--leading-snug",
+      "family": "platform.tailwind-text",
+      "class": "derived",
+      "role": "tailwind-text-setting",
+      "owner": "tailwind",
+      "provider": "css-expression",
+      "scope": "platform",
+      "type": "number",
+      "unit": "",
+      "default": "calc(1.375 * var(--aries-font-face-leading))",
+      "dependencies": [
+        "--aries-font-face-leading"
+      ],
+      "selectors": [
+        "body"
+      ],
+      "declarations": [
+        {
+          "selector": "body",
+          "value": "calc(1.375 * var(--aries-font-face-leading))"
+        }
+      ],
+      "consumerFiles": []
+    },
+    {
+      "id": "--leading-tight",
+      "name": "--leading-tight",
+      "family": "platform.tailwind-text",
+      "class": "derived",
+      "role": "tailwind-text-setting",
+      "owner": "tailwind",
+      "provider": "css-expression",
+      "scope": "platform",
+      "type": "number",
+      "unit": "",
+      "default": "calc(1.25 * var(--aries-font-face-leading))",
+      "dependencies": [
+        "--aries-font-face-leading"
+      ],
+      "selectors": [
+        "body"
+      ],
+      "declarations": [
+        {
+          "selector": "body",
+          "value": "calc(1.25 * var(--aries-font-face-leading))"
+        }
+      ],
+      "consumerFiles": []
     },
     {
       "id": "--morinus-angles",
@@ -47713,7 +48697,6 @@
       "consumerFiles": [
         "src/app/globals.css",
         "src/components/workshell/astrolabe-view.tsx",
-        "src/components/workshell/square-chart-view.tsx",
         "src/lib/chart/astrolabe-render-style.ts",
         "src/lib/chart/ephemeris-render-style.ts",
         "src/lib/chart/palette.ts",
@@ -48204,7 +49187,6 @@
         "src/components/workshell/astrolabe-view.tsx",
         "src/components/workshell/astrolog-sphere-view.tsx",
         "src/components/workshell/mundane-chart-view.tsx",
-        "src/components/workshell/square-chart-view.tsx",
         "src/lib/chart/ephemeris-render-style.ts",
         "src/lib/chart/palette.ts",
         "src/lib/style-lab/wheel-style-scene.ts",
@@ -48428,8 +49410,8 @@
       ],
       "consumerFiles": [
         "src/app/globals.css",
+        "src/components/workshell/bottom-document/document.tsx",
         "src/components/workshell/mundane-chart-view.tsx",
-        "src/components/workshell/square-chart-view.tsx",
         "src/lib/chart/chart-fonts.ts"
       ]
     },
@@ -48935,7 +49917,10 @@
       ],
       "consumerFiles": [
         "src/components/workshell/app-sidebar-edit.tsx",
-        "src/components/workshell/app-sidebar.tsx"
+        "src/components/workshell/app-sidebar.tsx",
+        "src/components/workshell/collection-tree.tsx",
+        "src/components/workshell/system-chart-picker.tsx",
+        "src/lib/sidebar-tree-indent.ts"
       ]
     },
     {
@@ -48993,7 +49978,11 @@
       ],
       "consumerFiles": [
         "src/components/workshell/app-sidebar-edit.tsx",
-        "src/components/workshell/app-sidebar.tsx"
+        "src/components/workshell/app-sidebar.tsx",
+        "src/components/workshell/chart-events-panel.tsx",
+        "src/components/workshell/collection-tree.tsx",
+        "src/components/workshell/event-row-drag.tsx",
+        "src/components/workshell/system-chart-picker.tsx"
       ]
     },
     {
@@ -49375,6 +50364,383 @@
       ]
     },
     {
+      "id": "--pane-doc-col",
+      "name": "--pane-doc-col",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "bottom-pane-document-tile-column",
+      "owner": "workspace-bottom-pane",
+      "provider": "react-inline",
+      "scope": "component",
+      "type": "number",
+      "unit": "",
+      "default": "0",
+      "dependencies": [],
+      "selectors": [],
+      "declarations": [],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/bottom-document/placer.ts"
+      ],
+      "runtimeProviderFiles": [
+        "src/components/workshell/bottom-document/placer.ts"
+      ]
+    },
+    {
+      "id": "--pane-doc-gap",
+      "name": "--pane-doc-gap",
+      "family": "app.pane-document",
+      "class": "runtime",
+      "role": "pane-document-layout",
+      "owner": "workspace-bottom-pane",
+      "provider": "css-declaration",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "12px",
+      "dependencies": [],
+      "selectors": [
+        ".aries-pane-doc-grid, .aries-pane-doc-tile"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-doc-grid, .aries-pane-doc-tile",
+          "value": "12px"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css"
+      ]
+    },
+    {
+      "id": "--pane-doc-h",
+      "name": "--pane-doc-h",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "bottom-pane-document-tile-height",
+      "owner": "workspace-bottom-pane",
+      "provider": "react-inline",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "0px",
+      "dependencies": [],
+      "selectors": [],
+      "declarations": [],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/bottom-document/placer.ts"
+      ],
+      "runtimeProviderFiles": [
+        "src/components/workshell/bottom-document/placer.ts"
+      ]
+    },
+    {
+      "id": "--pane-doc-head",
+      "name": "--pane-doc-head",
+      "family": "app.pane-document",
+      "class": "derived",
+      "role": "pane-document-layout",
+      "owner": "workspace-bottom-pane",
+      "provider": "css-expression",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "max(calc(var(--pane-doc-row) + 1px), round(down, calc(var(--aries-table-pane-header-height) - var(--aries-pane-header-padding-y)), 0.015625px))",
+      "dependencies": [
+        "--aries-pane-header-padding-y",
+        "--aries-table-pane-header-height",
+        "--pane-doc-row"
+      ],
+      "selectors": [
+        ".aries-pane-doc-grid, .aries-pane-doc-tile"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-doc-grid, .aries-pane-doc-tile",
+          "value": "max(calc(var(--pane-doc-row) + 1px), round(down, calc(var(--aries-table-pane-header-height) - var(--aries-pane-header-padding-y)), 0.015625px))"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css"
+      ]
+    },
+    {
+      "id": "--pane-doc-height",
+      "name": "--pane-doc-height",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "bottom-pane-document-grid-height",
+      "owner": "workspace-bottom-pane",
+      "provider": "react-inline",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "0px",
+      "dependencies": [],
+      "selectors": [],
+      "declarations": [],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/bottom-document/placer.ts"
+      ],
+      "runtimeProviderFiles": [
+        "src/components/workshell/bottom-document/placer.ts"
+      ]
+    },
+    {
+      "id": "--pane-doc-inset",
+      "name": "--pane-doc-inset",
+      "family": "app.pane-document",
+      "class": "derived",
+      "role": "pane-document-layout",
+      "owner": "workspace-bottom-pane",
+      "provider": "css-expression",
+      "scope": "component",
+      "type": "number",
+      "unit": "em",
+      "default": "calc(var(--aries-table-pane-inline-inset) - var(--aries-table-pane-cell-x))",
+      "dependencies": [
+        "--aries-table-pane-cell-x",
+        "--aries-table-pane-inline-inset"
+      ],
+      "selectors": [
+        ".aries-pane-doc-scroller .aries-pane-doc-grid"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-doc-scroller .aries-pane-doc-grid",
+          "value": "calc(var(--aries-table-pane-inline-inset) - var(--aries-table-pane-cell-x))"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css"
+      ]
+    },
+    {
+      "id": "--pane-doc-n",
+      "name": "--pane-doc-n",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "bottom-pane-document-column-count",
+      "owner": "workspace-bottom-pane",
+      "provider": "react-inline",
+      "scope": "component",
+      "type": "number",
+      "unit": "",
+      "default": "1",
+      "dependencies": [],
+      "selectors": [],
+      "declarations": [],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/bottom-document/placer.ts"
+      ],
+      "runtimeProviderFiles": [
+        "src/components/workshell/bottom-document/placer.ts"
+      ]
+    },
+    {
+      "id": "--pane-doc-row",
+      "name": "--pane-doc-row",
+      "family": "app.pane-document",
+      "class": "derived",
+      "role": "pane-document-layout",
+      "owner": "workspace-bottom-pane",
+      "provider": "css-expression",
+      "scope": "component",
+      "type": "number",
+      "unit": "em",
+      "default": "calc(1lh + 2 * round(down, var(--aries-table-pane-cell-y), 0.015625px))",
+      "dependencies": [
+        "--aries-table-pane-cell-y"
+      ],
+      "selectors": [
+        ".aries-pane-doc-grid, .aries-pane-doc-tile"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-doc-grid, .aries-pane-doc-tile",
+          "value": "calc(1lh + 2 * round(down, var(--aries-table-pane-cell-y), 0.015625px))"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/bottom-document/tiles/lunar-scale.tsx"
+      ]
+    },
+    {
+      "id": "--pane-doc-span",
+      "name": "--pane-doc-span",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "bottom-pane-document-tile-span",
+      "owner": "workspace-bottom-pane",
+      "provider": "react-inline",
+      "scope": "component",
+      "type": "number",
+      "unit": "",
+      "default": "1",
+      "dependencies": [],
+      "selectors": [],
+      "declarations": [],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/bottom-document/placer.ts"
+      ],
+      "runtimeProviderFiles": [
+        "src/components/workshell/bottom-document/placer.ts"
+      ]
+    },
+    {
+      "id": "--pane-doc-top",
+      "name": "--pane-doc-top",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "bottom-pane-document-tile-top",
+      "owner": "workspace-bottom-pane",
+      "provider": "react-inline",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "0px",
+      "dependencies": [],
+      "selectors": [],
+      "declarations": [],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/bottom-document/placer.ts"
+      ],
+      "runtimeProviderFiles": [
+        "src/components/workshell/bottom-document/placer.ts"
+      ]
+    },
+    {
+      "id": "--pane-doc-track",
+      "name": "--pane-doc-track",
+      "family": "app.pane-document",
+      "class": "derived",
+      "role": "pane-document-layout",
+      "owner": "workspace-bottom-pane",
+      "provider": "css-expression",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "min(var(--pane-doc-track-fixed), 100%)",
+      "dependencies": [
+        "--pane-doc-gap",
+        "--pane-doc-inset",
+        "--pane-doc-n",
+        "--pane-doc-track-fixed"
+      ],
+      "selectors": [
+        ".aries-pane-doc-grid",
+        ".aries-pane-doc-grid[data-track=\"stretch\"]",
+        ".aries-pane-doc-scroller .aries-pane-doc-grid",
+        ".aries-pane-doc-scroller .aries-pane-doc-grid[data-track=\"stretch\"]"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-doc-grid",
+          "value": "min(var(--pane-doc-track-fixed), 100%)"
+        },
+        {
+          "selector": ".aries-pane-doc-grid[data-track=\"stretch\"]",
+          "value": "calc((100% - (var(--pane-doc-n, 1) - 1) * var(--pane-doc-gap)) / var(--pane-doc-n, 1))"
+        },
+        {
+          "selector": ".aries-pane-doc-scroller .aries-pane-doc-grid",
+          "value": "min(var(--pane-doc-track-fixed), 100% - 2 * var(--pane-doc-inset))"
+        },
+        {
+          "selector": ".aries-pane-doc-scroller .aries-pane-doc-grid[data-track=\"stretch\"]",
+          "value": "calc((100% - 2 * var(--pane-doc-inset) - (var(--pane-doc-n, 1) - 1) * var(--pane-doc-gap)) / var(--pane-doc-n, 1))"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css"
+      ]
+    },
+    {
+      "id": "--pane-doc-track-fixed",
+      "name": "--pane-doc-track-fixed",
+      "family": "app.pane-document",
+      "class": "runtime",
+      "role": "pane-document-layout",
+      "owner": "workspace-bottom-pane",
+      "provider": "css-declaration",
+      "scope": "component",
+      "type": "string",
+      "unit": "",
+      "default": "calc(160em / 12)",
+      "dependencies": [],
+      "selectors": [
+        ".aries-pane-doc-grid, .aries-pane-doc-tile"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-doc-grid, .aries-pane-doc-tile",
+          "value": "calc(160em / 12)"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/bottom-document/kit.tsx"
+      ],
+      "runtimeProviderFiles": [
+        "src/components/workshell/bottom-document/kit.tsx"
+      ]
+    },
+    {
+      "id": "--pane-doc-w",
+      "name": "--pane-doc-w",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "bottom-pane-document-tile-natural-width",
+      "owner": "workspace-bottom-pane",
+      "provider": "react-inline",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "0px",
+      "dependencies": [],
+      "selectors": [],
+      "declarations": [],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/bottom-document/placer.ts"
+      ],
+      "runtimeProviderFiles": [
+        "src/components/workshell/bottom-document/placer.ts"
+      ]
+    },
+    {
+      "id": "--pane-doc-wide",
+      "name": "--pane-doc-wide",
+      "family": "app.pane-document",
+      "class": "runtime",
+      "role": "pane-document-layout",
+      "owner": "workspace-bottom-pane",
+      "provider": "css-declaration",
+      "scope": "component",
+      "type": "string",
+      "unit": "",
+      "default": "calc(2 * 340em / 12 + 12px)",
+      "dependencies": [],
+      "selectors": [
+        ".aries-pane-doc-grid, .aries-pane-doc-tile"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-doc-grid, .aries-pane-doc-tile",
+          "value": "calc(2 * 340em / 12 + 12px)"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css"
+      ]
+    },
+    {
       "id": "--popover",
       "name": "--popover",
       "family": "platform.shadcn",
@@ -49739,10 +51105,17 @@
       "scope": "component",
       "type": "number",
       "unit": "px",
-      "default": "320px",
+      "default": "0px",
       "dependencies": [],
-      "selectors": [],
-      "declarations": [],
+      "selectors": [
+        ".aries-pane-doc, .aries-pane-corner-host, aside[data-right-pane-module]"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-doc, .aries-pane-corner-host, aside[data-right-pane-module]",
+          "value": "0px"
+        }
+      ],
       "consumerFiles": [
         "src/components/workshell/workspace-content.tsx"
       ],
@@ -50144,10 +51517,17 @@
       "scope": "component",
       "type": "number",
       "unit": "px",
-      "default": "272px",
+      "default": "0px",
       "dependencies": [],
-      "selectors": [],
-      "declarations": [],
+      "selectors": [
+        ".aries-pane-doc, .aries-pane-corner-host, aside[data-right-pane-module]"
+      ],
+      "declarations": [
+        {
+          "selector": ".aries-pane-doc, .aries-pane-corner-host, aside[data-right-pane-module]",
+          "value": "0px"
+        }
+      ],
       "consumerFiles": [
         "src/components/ui/sidebar.tsx",
         "src/components/workshell/sidebar-sash.tsx",
@@ -50224,6 +51604,136 @@
       ]
     },
     {
+      "id": "--text-base--line-height",
+      "name": "--text-base--line-height",
+      "family": "platform.tailwind-text",
+      "class": "derived",
+      "role": "tailwind-text-setting",
+      "owner": "tailwind",
+      "provider": "css-expression",
+      "scope": "platform",
+      "type": "number",
+      "unit": "",
+      "default": "calc(1.5 * var(--aries-font-face-leading))",
+      "dependencies": [
+        "--aries-font-face-leading"
+      ],
+      "selectors": [
+        "body"
+      ],
+      "declarations": [
+        {
+          "selector": "body",
+          "value": "calc(1.5 * var(--aries-font-face-leading))"
+        }
+      ],
+      "consumerFiles": []
+    },
+    {
+      "id": "--text-lg--line-height",
+      "name": "--text-lg--line-height",
+      "family": "platform.tailwind-text",
+      "class": "derived",
+      "role": "tailwind-text-setting",
+      "owner": "tailwind",
+      "provider": "css-expression",
+      "scope": "platform",
+      "type": "number",
+      "unit": "",
+      "default": "calc(1.75 / 1.125 * var(--aries-font-face-leading))",
+      "dependencies": [
+        "--aries-font-face-leading"
+      ],
+      "selectors": [
+        "body"
+      ],
+      "declarations": [
+        {
+          "selector": "body",
+          "value": "calc(1.75 / 1.125 * var(--aries-font-face-leading))"
+        }
+      ],
+      "consumerFiles": []
+    },
+    {
+      "id": "--text-sm--line-height",
+      "name": "--text-sm--line-height",
+      "family": "platform.tailwind-text",
+      "class": "derived",
+      "role": "tailwind-text-setting",
+      "owner": "tailwind",
+      "provider": "css-expression",
+      "scope": "platform",
+      "type": "number",
+      "unit": "",
+      "default": "calc(1.25 / 0.875 * var(--aries-font-face-leading))",
+      "dependencies": [
+        "--aries-font-face-leading"
+      ],
+      "selectors": [
+        "body"
+      ],
+      "declarations": [
+        {
+          "selector": "body",
+          "value": "calc(1.25 / 0.875 * var(--aries-font-face-leading))"
+        }
+      ],
+      "consumerFiles": []
+    },
+    {
+      "id": "--text-xl--line-height",
+      "name": "--text-xl--line-height",
+      "family": "platform.tailwind-text",
+      "class": "derived",
+      "role": "tailwind-text-setting",
+      "owner": "tailwind",
+      "provider": "css-expression",
+      "scope": "platform",
+      "type": "number",
+      "unit": "",
+      "default": "calc(1.75 / 1.25 * var(--aries-font-face-leading))",
+      "dependencies": [
+        "--aries-font-face-leading"
+      ],
+      "selectors": [
+        "body"
+      ],
+      "declarations": [
+        {
+          "selector": "body",
+          "value": "calc(1.75 / 1.25 * var(--aries-font-face-leading))"
+        }
+      ],
+      "consumerFiles": []
+    },
+    {
+      "id": "--text-xs--line-height",
+      "name": "--text-xs--line-height",
+      "family": "platform.tailwind-text",
+      "class": "derived",
+      "role": "tailwind-text-setting",
+      "owner": "tailwind",
+      "provider": "css-expression",
+      "scope": "platform",
+      "type": "number",
+      "unit": "",
+      "default": "calc(1 / 0.75 * var(--aries-font-face-leading))",
+      "dependencies": [
+        "--aries-font-face-leading"
+      ],
+      "selectors": [
+        "body"
+      ],
+      "declarations": [
+        {
+          "selector": "body",
+          "value": "calc(1 / 0.75 * var(--aries-font-face-leading))"
+        }
+      ],
+      "consumerFiles": []
+    },
+    {
       "id": "--titlebar-content-offset-y",
       "name": "--titlebar-content-offset-y",
       "family": "runtime.titlebar",
@@ -50280,6 +51790,7 @@
       ],
       "consumerFiles": [
         "src/app/globals.css",
+        "src/components/workshell/bottom-table-pane.tsx",
         "src/components/workshell/graph-ephemeris-view.tsx",
         "src/components/workshell/temporal-confluence-view.tsx",
         "src/components/workshell/workspace-content.tsx"
@@ -50439,6 +51950,84 @@
         {
           "selector": ":root",
           "value": "22px"
+        }
+      ],
+      "consumerFiles": []
+    },
+    {
+      "id": "--tracking-normal",
+      "name": "--tracking-normal",
+      "family": "platform.tailwind-text",
+      "class": "derived",
+      "role": "tailwind-text-setting",
+      "owner": "tailwind",
+      "provider": "css-expression",
+      "scope": "platform",
+      "type": "number",
+      "unit": "em",
+      "default": "var(--aries-font-face-tracking)",
+      "dependencies": [
+        "--aries-font-face-tracking"
+      ],
+      "selectors": [
+        "body"
+      ],
+      "declarations": [
+        {
+          "selector": "body",
+          "value": "var(--aries-font-face-tracking)"
+        }
+      ],
+      "consumerFiles": []
+    },
+    {
+      "id": "--tracking-tight",
+      "name": "--tracking-tight",
+      "family": "platform.tailwind-text",
+      "class": "derived",
+      "role": "tailwind-text-setting",
+      "owner": "tailwind",
+      "provider": "css-expression",
+      "scope": "platform",
+      "type": "number",
+      "unit": "em",
+      "default": "calc(-0.025em + var(--aries-font-face-tracking))",
+      "dependencies": [
+        "--aries-font-face-tracking"
+      ],
+      "selectors": [
+        "body"
+      ],
+      "declarations": [
+        {
+          "selector": "body",
+          "value": "calc(-0.025em + var(--aries-font-face-tracking))"
+        }
+      ],
+      "consumerFiles": []
+    },
+    {
+      "id": "--tracking-wide",
+      "name": "--tracking-wide",
+      "family": "platform.tailwind-text",
+      "class": "derived",
+      "role": "tailwind-text-setting",
+      "owner": "tailwind",
+      "provider": "css-expression",
+      "scope": "platform",
+      "type": "number",
+      "unit": "em",
+      "default": "calc(0.025em + var(--aries-font-face-tracking))",
+      "dependencies": [
+        "--aries-font-face-tracking"
+      ],
+      "selectors": [
+        "body"
+      ],
+      "declarations": [
+        {
+          "selector": "body",
+          "value": "calc(0.025em + var(--aries-font-face-tracking))"
         }
       ],
       "consumerFiles": []

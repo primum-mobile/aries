@@ -43,6 +43,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useLocale, useT } from "@/lib/i18n/i18n";
+import { formatMonthYear } from "@/lib/i18n/locale-format";
 import { cn } from "@/lib/utils";
 import {
   useWorkspaceStore,
@@ -62,6 +63,7 @@ const DAYJS_LOCALE = {
   ko: "ko",
   ru: "ru",
   tr: "tr",
+  la: "la",
   "zh-Hans": "zh-cn",
   "zh-Hant": "zh-tw",
 } as const;
@@ -177,10 +179,7 @@ function CalendarPrototypeHeader({ onClose }: { onClose: () => void }) {
     useIlamyCalendarContext();
   const title = React.useMemo(
     () =>
-      new Intl.DateTimeFormat(locale, {
-        month: "long",
-        year: "numeric",
-      }).format(currentDate.toDate()),
+      formatMonthYear(currentDate.toDate(), locale),
     [currentDate, locale],
   );
 

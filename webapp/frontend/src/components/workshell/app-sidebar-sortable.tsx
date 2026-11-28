@@ -62,8 +62,9 @@ import {
   type FlatDocumentNode,
   type ReturnAverageKind,
 } from "./app-sidebar";
-import { chartEventDropAction, documentPairSupportsDirectAttach, dragPointInside } from "./workspace-tab-drag";
-import { captureSidebarTabDragPreview, SidebarTabDragPreview } from "./sidebar-tab-drag-preview";
+import { chartEventDropAction, chartTabDropsAsTransit, documentPairSupportsDirectAttach, dragPointInside } from "./workspace-tab-drag";
+import { captureSidebarTabDragPreview, landSidebarTabGhost, SidebarTabDragPreview } from "./sidebar-tab-drag-preview";
+import { useEventRowDragStore } from "@/stores/event-row-drag-store";
 
 type DragDropGeometry = {
   overId: string;
@@ -78,6 +79,10 @@ type DropIndicator = {
   id: string;
   position: DropIndicatorPosition;
 };
+
+/** A state updater keeping the current indicator when the next one says the same. */
+const sameIndicator = (next: DropIndicator | null) => (current: DropIndicator | null) =>
+  current && next && current.id === next.id && current.position === next.position ? current : next;
 
 type DragPreviewKind = "synastry" | "transit" | "attach";
 
@@ -115,8 +120,21 @@ export function SortableDocumentsGroup({
   const dragOriginRef = React.useRef<{ x: number; y: number } | null>(null);
   const sidebarContentRef = React.useRef<Element | null>(null);
   const [tabDragSnapshot, setTabDragSnapshot] = React.useState<HTMLElement | null>(null);
+  const [eventDropOver, setEventDropOver] = React.useState(false);
+  const eventDropOverRef = React.useRef(false);
   const notifyEventDrop = React.useCallback((over: boolean) => {
+    // Broadcast only a change, never every pointer move.
+    if (over === eventDropOverRef.current) return;
+    eventDropOverRef.current = over;
+    setEventDropOver(over);
     window.dispatchEvent(new CustomEvent("aries:chart-event-drag", { detail: { over } }));
+  }, []);
+  // Drop areas stay put during a drag: each is read once per drag, never on a pointer move.
+  const dropRectsRef = React.useRef(new Map<string, DOMRect | null>());
+  const dropRect = React.useCallback((key: string, find: () => Element | null | undefined) => {
+    const rects = dropRectsRef.current;
+    if (!rects.has(key)) rects.set(key, find()?.getBoundingClientRect() ?? null);
+    return rects.get(key) ?? null;
   }, []);
   const eventDropAt = React.useCallback((activeId: string, delta: { x: number; y: number }) => {
     if (dragModifierActionRef.current) return null;
@@ -126,18 +144,32 @@ export function SortableDocumentsGroup({
     const origin = dragOriginRef.current;
     const actionId = chartEventDropAction(source, target, documents);
     if (!actionId || !target || !origin) return null;
-    const pane = [...document.querySelectorAll("[data-aries-chart-events-drop]")]
-      .find((element) => element.getAttribute("data-aries-chart-events-drop") === paneId);
-    if (!pane) return null;
-    return dragPointInside(origin, delta, pane.getBoundingClientRect())
-      ? { documentId: target.id, actionId } : null;
-  }, [documents]);
+    const rect = dropRect(`events:${paneId}`, () => [...document.querySelectorAll("[data-aries-chart-events-drop]")]
+      .find((element) => element.getAttribute("data-aries-chart-events-drop") === paneId));
+    if (!rect) return null;
+    return dragPointInside(origin, delta, rect) ? { documentId: target.id, actionId } : null;
+  }, [documents, dropRect]);
+  // A chart tab dragged onto the chart pane converts onto the chart shown there as a drag onto
+  // that chart's tab with a modifier does: a transit at its time (plain or Shift), a synastry (Option).
+  // Over the chart pane: what the drop makes, said above the cursor.
+  const t = useT();
+  const [chartDrop, setChartDrop] = React.useState<"transit" | "synastry" | null>(null);
+  const [tabGhostPointer, setTabGhostPointer] = React.useState({ x: 0, y: 0 });
+  const chartDropAt = React.useCallback((activeId: string, delta: { x: number; y: number }) => {
+    if (!activeDocumentId) return null;
+    const source = documents.find((doc) => doc.id === activeId);
+    const target = documents.find((doc) => doc.id === activeDocumentId);
+    const origin = dragOriginRef.current;
+    if (!chartTabDropsAsTransit(source, target) || !origin) return null;
+    const rect = dropRect("chart", () => document.querySelector("[data-aries-event-drop-chart]"));
+    return rect && dragPointInside(origin, delta, rect) ? activeDocumentId : null;
+  }, [documents, activeDocumentId, dropRect]);
   const pointerInSidebar = React.useCallback((delta: { x: number; y: number }) => {
     const origin = dragOriginRef.current;
     const sidebar = sidebarContentRef.current;
     if (!origin || !sidebar) return false;
-    return dragPointInside(origin, delta, sidebar.getBoundingClientRect());
-  }, []);
+    return dragPointInside(origin, delta, dropRect("sidebar", () => sidebar));
+  }, [dropRect]);
   void onReorder;
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
@@ -160,13 +192,17 @@ export function SortableDocumentsGroup({
       return;
     }
     const sourceDoc = documents.find((d) => d.id === activeId);
-    setDragPreview({ overId: geometry.overId, kind, sourceLabel: sourceDoc?.title ?? "" });
+    const next = { overId: geometry.overId, kind, sourceLabel: sourceDoc?.title ?? "" };
+    // Pointer moves over the same row keep the same state object, so React skips the render.
+    setDragPreview((current) => current && current.overId === next.overId && current.kind === next.kind
+      && current.sourceLabel === next.sourceLabel ? current : next);
     setDropIndicator(null);
   }, [documents]);
 
   const setDragModifierAction = React.useCallback(
     (action: WorkspaceDragConversionAction | null) => {
       dragModifierActionRef.current = action;
+      setChartDrop((kind) => kind && (action === "synastry" ? "synastry" : "transit"));
       refreshPreview();
     },
     [refreshPreview],
@@ -187,7 +223,7 @@ export function SortableDocumentsGroup({
       const action = dragModifierActionRef.current;
       const previewKind: DragPreviewKind | null =
         geometry == null ? null : action ?? (geometry.attachEligible ? "attach" : null);
-      setDropIndicator(previewKind ? null : dropIndicatorFromEvent(activeId, event));
+      setDropIndicator(sameIndicator(previewKind ? null : dropIndicatorFromEvent(activeId, event)));
       refreshPreview();
     },
     [documents, dragContext, refreshPreview],
@@ -196,7 +232,9 @@ export function SortableDocumentsGroup({
   const clearDragState = React.useCallback(() => {
     dragOriginRef.current = null;
     sidebarContentRef.current = null;
+    dropRectsRef.current.clear();
     notifyEventDrop(false);
+    setChartDrop(null);
     activeDragIdRef.current = null;
     dropGeometryRef.current = null;
     dragModifierActionRef.current = null;
@@ -222,6 +260,7 @@ export function SortableDocumentsGroup({
   }, [activeDragId, setDragModifierAction]);
 
   const handleDragStart = (event: DragStartEvent) => {
+    dropRectsRef.current.clear();
     const target = event.activatorEvent.target;
     const row = target instanceof Element
       ? target.closest('[data-sidebar="menu-item"]')
@@ -234,6 +273,9 @@ export function SortableDocumentsGroup({
     setActiveDragId(activeId);
     const pointer = event.activatorEvent as MouseEvent;
     dragOriginRef.current = typeof pointer.clientX === "number" ? { x: pointer.clientX, y: pointer.clientY } : null;
+    // The pointer within the dragged tab: the ghost shrinks around it and its label sits above it.
+    const tabRect = event.active.rect.current.initial;
+    if (tabRect && dragOriginRef.current) setTabGhostPointer({ x: dragOriginRef.current.x - tabRect.left, y: dragOriginRef.current.y - tabRect.top });
     sidebarContentRef.current = document.querySelector(`[data-sidebar="content"]`);
     setDragModifierAction(modifierActionFromEvent(event.activatorEvent));
     void workspaceDragContext(activeId)
@@ -249,7 +291,9 @@ export function SortableDocumentsGroup({
     if (action) dragModifierActionRef.current = action;
     const eventTarget = eventDropAt(String(event.active.id), event.delta);
     notifyEventDrop(Boolean(eventTarget));
-    if (eventTarget) {
+    const chartTarget = eventTarget ? null : chartDropAt(String(event.active.id), event.delta);
+    setChartDrop(chartTarget ? (dragModifierActionRef.current === "synastry" ? "synastry" : "transit") : null);
+    if (eventTarget || chartTarget) {
       dropGeometryRef.current = null;
       setDropIndicator(null);
       setDragPreview(null);
@@ -268,10 +312,18 @@ export function SortableDocumentsGroup({
     const conversionAction = dragModifierActionRef.current;
     const activeId = String(active.id);
     const eventTarget = eventDropAt(activeId, event.delta);
+    const chartTarget = eventTarget ? null : chartDropAt(activeId, event.delta);
     const endedInSidebar = pointerInSidebar(event.delta);
     const geometry =
       dropGeometryRef.current ?? dropGeometryFromEvent(documents, activeId, event, dragContext);
+    if (eventTarget) landSidebarTabGhost(eventTarget.documentId);
     clearDragState();
+    if (chartTarget) {
+      void workspaceApplyDragConversion(conversionAction ?? "transit", activeId, chartTarget).catch((err) => {
+        console.error("[ws-drag-conversion]", err);
+      });
+      return;
+    }
     if (eventTarget) {
       const ownerId = eventTarget.documentId;
       const payload = eventTarget.actionId === "workspace.save_event" ? {
@@ -292,7 +344,10 @@ export function SortableDocumentsGroup({
       void saveDrop().then((result) => {
         // A newly added event opens into inline rename, like the menu's Add event.
         const renameEventId = eventTarget.actionId === "workspace.save_event" && result?.eventId ? String(result.eventId) : null;
-        useChartEventsStore.getState().patch(ownerId, { error: null, renameEventId });
+        // A copied chart is selected and brought into view, as pasted events are.
+        const copiedId = "eventId" in payload ? payload.eventId : null;
+        useChartEventsStore.getState().patch(ownerId, { error: null, renameEventId,
+          ...(copiedId ? { selectEventId: copiedId } : {}), landedEventId: renameEventId ?? copiedId });
         useChartEventsStore.getState().invalidate([ownerId]);
       }).catch((err) => {
         console.error("[chart-event-drop]", err);
@@ -371,7 +426,8 @@ export function SortableDocumentsGroup({
           </SortableContext>
           {typeof document !== "undefined" && createPortal(
             <DragOverlay dropAnimation={null}>
-              {tabDragSnapshot ? <SidebarTabDragPreview snapshot={tabDragSnapshot} /> : null}
+              {tabDragSnapshot ? <SidebarTabDragPreview snapshot={tabDragSnapshot} overTarget={Boolean(chartDrop) || eventDropOver}
+                pointer={tabGhostPointer} label={chartDrop ? t(chartDrop === "synastry" ? "sidebar.action.synastry" : "sidebar.transitPreview") : null} /> : null}
             </DragOverlay>, document.body)}
         </DndContext>
       </SidebarGroupContent>
@@ -400,7 +456,6 @@ export function SortableActionsContent({
   onSolarAverageWindowSelect: (maxBirthday: number, returnKind: ReturnAverageKind) => void;
   harmonicChartMode: "harmonic" | "varga";
 }) {
-  const tLabel = useTFallback();
   const [dropIndicator, setDropIndicator] = React.useState<DropIndicator | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
   const handleDragEnd = React.useCallback(
@@ -434,7 +489,7 @@ export function SortableActionsContent({
         setDropIndicator(null);
         return;
       }
-      setDropIndicator(dropIndicatorFromEvent(activeId, event));
+      setDropIndicator(sameIndicator(dropIndicatorFromEvent(activeId, event)));
     },
     [sortableIds],
   );
@@ -453,26 +508,7 @@ export function SortableActionsContent({
     >
       <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
         <SidebarMenu className="gap-0">
-          {orderedActions.map((action) =>
-            action.id === "transit-search" ? (
-              <SidebarMenuItem key={action.id}>
-                <LauncherRowMenu
-                  sectionLabel={label}
-                  action={action}
-                  onSelect={onSelect}
-                  onSolarAverageWindowSelect={onSolarAverageWindowSelect}
-                  harmonicChartMode={harmonicChartMode}
-                >
-                  <NavRow
-                    label={tLabel(`sidebar.action.${action.id}`, action.label)}
-                    shortcut={action.shortcut}
-                    isActive={action.id === activeDocumentId}
-                    disabled={!action.enabled}
-                    onClick={action.enabled ? () => onSelect(action.id) : undefined}
-                  />
-                </LauncherRowMenu>
-              </SidebarMenuItem>
-            ) : (
+          {orderedActions.map((action) => (
               <SortableActionItem
                 key={action.id}
                 sectionLabel={label}
@@ -487,8 +523,7 @@ export function SortableActionsContent({
                 onSolarAverageWindowSelect={onSolarAverageWindowSelect}
                 harmonicChartMode={harmonicChartMode}
               />
-            ),
-          )}
+          ))}
         </SidebarMenu>
       </SortableContext>
     </DndContext>
@@ -681,6 +716,9 @@ function SortableDocItem({
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
     useSortable({ id: doc.id, disabled: mobile });
   const label = documentRowLabel(doc, dirty, t);
+  // Events dragged from an Events pane over this tab: the tab shows where they go.
+  const eventDrop = useEventRowDragStore((state) => state.over?.documentId === doc.id
+    ? t(state.move ? "chartEvents.dropMove" : "chartEvents.dropCopy") : null);
   const freezeDragSource = isDragging;
   const style: React.CSSProperties = {
     transform: freezeDragSource ? undefined : CSS.Transform.toString(transform),
@@ -690,7 +728,7 @@ function SortableDocItem({
   };
 
   return (
-    <SidebarMenuItem ref={setNodeRef} style={style}>
+    <SidebarMenuItem ref={setNodeRef} style={style} data-aries-event-drop-doc={doc.id}>
       <DocumentRowContextMenu docId={doc.id}>
         <NavRow
           label={label}
@@ -702,7 +740,7 @@ function SortableDocItem({
           onClose={onClose}
           dragAttributes={mobile ? undefined : attributes}
           dragListeners={mobile ? undefined : listeners}
-          preview={isDragging ? null : preview}
+          preview={isDragging ? null : eventDrop ? { kind: "attach", sourceLabel: eventDrop } : preview}
           dropIndicator={isDragging ? null : dropIndicator}
           previewTargetLabel={doc.title}
         />

@@ -109,8 +109,6 @@ function useTouchPaneTitle(activeRightPane: RightPaneModuleKind | null): string 
         return "eclipsesView.eclipses";
       case "pdPositionsPane":
         return "table.pd_positions";
-      case "lunarMansionsPane":
-        return "table.lunar_mansions";
       case "synodicCyclesPane":
         return "table.synodic_cycles";
       case "chartEventsPane":
@@ -119,6 +117,8 @@ function useTouchPaneTitle(activeRightPane: RightPaneModuleKind | null): string 
         return "aspectList.title";
       case "calendarPane":
         return "editor.calendar";
+      case "ephemerisControlsPane":
+        return "ephem.viewControls";
       case "featureCatalogPane": {
         const content = s.featureCatalogPane?.content;
         if (content === "help") return "help.title";

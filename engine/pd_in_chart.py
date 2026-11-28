@@ -23,8 +23,10 @@ Terrestrial PDs-in-Chart keep the legacy mundane operator.  Extracted from
 ``primdirslistwnd.py`` (PrimDirsListWnd.calc) so wx and Tauri share one
 implementation.
 """
+import bisect
 import copy
 import math
+from typing import NamedTuple
 
 import astrology
 import chart_bodies
@@ -34,6 +36,7 @@ import houses
 import pdsinchart
 import planets
 import primdirs
+import untimed_chart
 import util
 from engine import pd_row_geometry
 
@@ -409,6 +412,14 @@ def _selected_event_id(event):
     ))
 
 
+def _event_domain(event):
+    """A PD row's domain: ``"zodiacal"`` or ``"mundane"``."""
+    domain = event.get("domain")
+    if domain not in ("zodiacal", "mundane"):
+        domain = "mundane" if bool(event.get("mundane", False)) else "zodiacal"
+    return domain
+
+
 def build_pd_direction_state(event, current_signed_arc, *, event_label=None):
     """Return immutable selected-row phase truth for any PD-in-chart row.
 
@@ -464,9 +475,7 @@ def build_pd_direction_state(event, current_signed_arc, *, event_label=None):
         else:
             return None
 
-    domain = event.get("domain")
-    if domain not in ("zodiacal", "mundane"):
-        domain = "mundane" if bool(event.get("mundane", False)) else "zodiacal"
+    domain = _event_domain(event)
     system = _event_int(event, "system")
     label = event_label if event_label is not None else event.get("eventLabel")
     label = str(label or event.get("eventKind") or "direction").strip()
@@ -518,23 +527,67 @@ def chart_options(options):
     return pd_options
 
 
-def event_jd_for_display_datetime(radix, when):
-    """Convert a real local PD cursor datetime to its absolute Julian day.
+def _display_time(radix, when):
+    """The ``chart.Time`` of a displayed PD/branch date (radix place).
 
-    PD list dates are displayed in the radix civil zone in the Tauri app.  The
-    old stepper treated its date fields as raw UT; rebuilding through
-    ``chart.Time`` keeps the visible cursor and the represented instant aligned.
+    The exact inverse of the app's one UT -> displayed-time rule,
+    ``moment.utc_to_chart_local``, which writes these dates (the PD list's
+    Date column, a row's opened moment, the astrolabe and speculum corners):
+    the radix's IANA zone (stored, else looked up from the place; historical
+    offsets, local mean time included) for any zone type, else its static
+    offset; LMT/LAT charts show their own solar clock and read back on it.
+    A date stepped away and back therefore reads back the instant it was
+    displayed from.
     """
+    from engine import moment
+
     rt = radix.time
-    tim = chart.Time(
+    zt, plus, zh, zm = chart.Time.ZONE, bool(rt.plus), int(rt.zh), int(rt.zm)
+    daylight, tzid = bool(rt.daylightsaving), ""
+    if int(rt.zt) in (chart.Time.LOCALMEAN, chart.Time.LOCALAPPARENT):
+        zt = int(rt.zt)
+    elif not bool(rt.bc):
+        tzid = moment._resolve_tzid(rt, radix.place)
+    return chart.Time(
         int(when.year), int(when.month), int(when.day),
         int(when.hour), int(when.minute), int(when.second),
-        bool(rt.bc), rt.cal, rt.zt, bool(rt.plus), int(rt.zh), int(rt.zm),
-        bool(rt.daylightsaving), radix.place, False,
-        tzid=getattr(rt, "tzid", ""),
-        tzauto=bool(getattr(rt, "tzauto", False)),
+        bool(rt.bc), rt.cal, zt, plus, zh, zm,
+        daylight, radix.place, False,
+        tzid=tzid, tzauto=bool(tzid),
     )
-    return float(tim.jd)
+
+
+def event_jd_for_display_datetime(radix, when):
+    """The Julian day of a displayed PD/branch date (``_display_time``)."""
+    return float(_display_time(radix, when).jd)
+
+
+class DisplayedSky:
+    """The real sky at a PD chart's displayed date, at the radix place.
+
+    A PD chart is cast at the turned-sky moment (birth plus the arc in
+    sidereal time), which is no date anyone reads. Its corner overlay shows
+    what really happens on the displayed date, as a return chart does: the
+    planetary day and hour, stations, phasis, eclipses and the void Moon.
+    ``time``/``place`` are cheap and serve the step frame; ``chart()`` casts
+    the full chart once, for the settled signal rows.
+    """
+
+    def __init__(self, radix, when, options):
+        self.radix = radix
+        self.place = radix.place
+        self.options = options
+        self.time = _display_time(radix, when)
+        self.jd = float(self.time.jd)
+        self._chart = None
+
+    def chart(self):
+        if self._chart is None:
+            self._chart = chart.Chart(
+                self.radix.name, self.radix.male, self.time, self.place,
+                chart.Chart.TRANSIT, '', self.options, False,
+            )
+        return self._chart
 
 
 def _sun_key_position(radix, jd, key):
@@ -597,6 +650,18 @@ def arc_for_event_jd(radix, event_jd, options, *, direct=True):
     return max(0.0, age_years * _birth_solar_degrees_per_year(radix, options))
 
 
+def _mark_untimed(pdchart, radix):
+    """A PD chart of an untimed radix inherits it (``untimed_chart.mark_derived``).
+
+    Applied right after the cast, before any directed position is set: the
+    mark rebuilds the houses as the "None" wheel, which recasts the bodies.
+    Primary directions themselves are unavailable for such a radix
+    (``primdirs.unsupported_reason``); a PD chart opened before the chart
+    became untimed keeps drawing coherently instead of failing a step.
+    """
+    return untimed_chart.mark_derived(pdchart, radix)
+
+
 def compute_terrestrial_pd_chart(radix, da, options):
     """Compute a terrestrial (mundane) PD-in-chart from signed arc *da* (degrees).
 
@@ -613,9 +678,9 @@ def compute_terrestrial_pd_chart(radix, da, options):
                      radix.time.bc, cal, chart.Time.GREENWICH,
                      True, 0, 0, False, radix.place, False)
     if pd_options.pdinchartterrsecmotion:
-        pdchart = chart.Chart(radix.name, radix.male, tim, radix.place, chart.Chart.PDINCHART, '', pd_options, False)
+        pdchart = _mark_untimed(chart.Chart(radix.name, radix.male, tim, radix.place, chart.Chart.PDINCHART, '', pd_options, False), radix)
     else:
-        pdchart = chart.Chart(radix.name, radix.male, radix.time, radix.place, chart.Chart.PDINCHART, '', pd_options, False)
+        pdchart = _mark_untimed(chart.Chart(radix.name, radix.male, radix.time, radix.place, chart.Chart.PDINCHART, '', pd_options, False), radix)
         raequasc, declequasc, dist = astrology.swe_cotrans(
             util.to_tropical_lon(pdchart.houses.ascmc[houses.Houses.EQUASC], pdchart.ayanamsha_offset),
             0.0, 1.0, -radix.obl[0],
@@ -745,12 +810,174 @@ def directed_significator_longitude(radix, longitude, latitude, signed_arc, syst
 
 
 
+def zodiacal_role_keeps_latitude(options, *, promissor):
+    """Whether a zodiacal row's promissor (or significator) carries latitude.
+
+    The PD list's ``subzodiacal`` rule: neither, promissor, significator, both.
+    """
+    keep = (primdirs.PrimDirs.SZPROMISSOR if promissor else primdirs.PrimDirs.SZSIGNIFICATOR,
+            primdirs.PrimDirs.SZBOTH)
+    return getattr(options, "subzodiacal", primdirs.PrimDirs.SZNEITHER) in keep
+
+
 def significator_ray_latitude(options, latitude):
     """The significator latitude the PD list uses for zodiacal rows."""
-    with_latitude = getattr(options, "subzodiacal", primdirs.PrimDirs.SZNEITHER) in (
-        primdirs.PrimDirs.SZSIGNIFICATOR, primdirs.PrimDirs.SZBOTH,
-    )
+    with_latitude = zodiacal_role_keeps_latitude(options, promissor=False)
     return float(latitude or 0.0) if with_latitude else 0.0
+
+
+def diurnal_domain(pdchart):
+    """The direction domain a PD chart's diurnal (ascensional) wheel draws.
+
+    The row that opened the chart decides.  A chart opened from a date follows
+    ``subprimarydir``: Zodiacal draws degrees; Mundane and Both draw the
+    bodies (with Both, the zodiacal conjunctions near the current arc are
+    added as ghosts, see ``zodiacal_ghost_rows``).
+    """
+    event = getattr(pdchart, "_pd_exact_event", None)
+    if isinstance(event, dict):
+        return _event_domain(event)
+    zodiacal = getattr(pdchart.options, "subprimarydir", None) == primdirs.PrimDirs.ZODIACAL
+    return "zodiacal" if zodiacal else "mundane"
+
+
+# The simple conventional orb of a primary direction: one degree of arc, about
+# a year either side of the exact date under the usual keys.  Not a user option.
+ZODIACAL_GHOST_ORB_DEGREES = 1.0
+
+
+class ZodiacalConjunction(NamedTuple):
+    """One zodiacal conjunction row of the PD list, by semantic point key."""
+
+    prom: str
+    sig: str
+    arc: float
+    direct: bool
+    traditional: bool
+
+
+class ZodiacalConjunctionIndex:
+    """The PD list's zodiacal conjunction rows for one radix/options revision.
+
+    Built once from the list's own rows (the daemon owns that computation);
+    sorted by arc so a time step only bisects the orb window.
+    """
+
+    def __init__(self, rows):
+        self.rows = tuple(sorted(rows, key=lambda row: row.arc))
+        self._arcs = [row.arc for row in self.rows]
+
+    def near(self, arc, orb):
+        low = bisect.bisect_left(self._arcs, float(arc) - orb)
+        high = bisect.bisect_right(self._arcs, float(arc) + orb)
+        return self.rows[low:high]
+
+
+class PdListRow(NamedTuple):
+    """One single-point conjunction or aspect row of the PD list.
+
+    ``aspect`` is the row's own ``chart.Chart`` aspect type (the list's
+    label), never one measured from a drawing.
+    """
+
+    prom: str
+    sig: str
+    aspect: int
+    arc: float
+    direct: bool
+    traditional: bool
+    mundane: bool
+
+
+class PdListRowIndex(ZodiacalConjunctionIndex):
+    """The PD list's rows for one radix/options revision, sorted by arc.
+
+    One list projection serves the terrestrial wheel's row lines and, derived
+    from it, the zodiacal conjunctions of its Z ghosts.
+    """
+
+    def zodiacal_conjunctions(self):
+        return ZodiacalConjunctionIndex(
+            ZodiacalConjunction(row.prom, row.sig, row.arc, row.direct, row.traditional)
+            for row in self.rows
+            if not row.mundane and row.aspect == chart.Chart.CONJUNCTIO
+        )
+
+
+def wheel_list_rows(pdchart, window):
+    """The list rows a PD chart's diurnal wheel can show within ``window``
+    degrees of its arc.
+
+    ``pdchart._pd_list_rows`` is the owner's cached ``PdListRowIndex``
+    provider.  Only rows of the way the chart is turned (Direct, or Converse
+    of the chart's converse kind: the opening row's, else the modern one) and
+    of the wheel's domain (``diurnal_domain``); a step only bisects.
+    """
+    source = getattr(pdchart, "_pd_list_rows", None)
+    index = source() if callable(source) else None
+    if index is None:
+        return ()
+    direct = bool(pdchart._pd_direct)
+    event = getattr(pdchart, "_pd_exact_event", None)
+    traditional = (not direct and isinstance(event, dict)
+                   and event.get("converseKind") == "traditional")
+    mundane = diurnal_domain(pdchart) == "mundane"
+    return tuple(
+        row for row in index.near(float(pdchart._pd_arc_abs), window)
+        if row.direct == direct and row.traditional == traditional and row.mundane == mundane
+    )
+
+
+def shows_zodiacal_ghosts(pdchart):
+    """Whether a PD chart's terrestrial wheel adds zodiacal-conjunction ghosts.
+
+    Only a chart that follows a date (no row) under ``subprimarydir`` Both:
+    there the everyday markers are bodies, and the zodiacal conjunctions
+    near the current arc show the degrees they direct.
+    """
+    return (
+        not isinstance(getattr(pdchart, "_pd_exact_event", None), dict)
+        and getattr(pdchart.options, "subprimarydir", None) == primdirs.PrimDirs.BOTH
+    )
+
+
+def zodiacal_ghost_rows(pdchart):
+    """The list's zodiacal conjunctions within the orb of the wheel's arc.
+
+    ``pdchart._pd_zodiacal_conjunctions`` is the owner's cached
+    ``ZodiacalConjunctionIndex`` provider (a celestial PD chart only).  Only rows of the way the wheel
+    turns: a chart that follows a date turns forward for Direct and backward
+    for Converse (the modern converse), so traditional converse rows, which
+    turn the sky forward, never meet on it.
+    """
+    if not shows_zodiacal_ghosts(pdchart):
+        return ()
+    source = pdchart._pd_zodiacal_conjunctions
+    index = source() if callable(source) else None
+    if index is None:
+        return ()
+    direct = bool(pdchart._pd_direct)
+    current = float(pdchart._pd_arc_abs)
+    return tuple(
+        row for row in index.near(current, ZODIACAL_GHOST_ORB_DEGREES)
+        if row.direct == direct and not row.traditional
+    )
+
+
+def diurnal_ring_keeps_latitude(pdchart, *, moving):
+    """Whether one ring of a PD chart's diurnal wheel draws points with latitude.
+
+    What you see is what the PD settings direct.  In mundo the wheel draws the
+    bodies.  A zodiacal direction directs ecliptic points, each carrying its
+    latitude only as ``subzodiacal`` gives it to that role: the moving sky is
+    the promissor, the fixed radix the significator, except in the
+    traditional converse, where the significator rides the sky forward.
+    """
+    if diurnal_domain(pdchart) == "mundane":
+        return True
+    event = getattr(pdchart, "_pd_exact_event", None)
+    traditional = isinstance(event, dict) and event.get("converseKind") == "traditional"
+    return zodiacal_role_keeps_latitude(pdchart.options, promissor=bool(moving) != traditional)
 
 
 def directed_significator_point(radix, longitude, latitude, signed_arc, options):
@@ -918,7 +1145,10 @@ def _cast_turned_chart(radix, da, pd_options):
     tim = chart.Time(pdinch.yz, pdinch.mz, pdinch.dz, pdh, pdm, pds_,
                      radix.time.bc, cal, chart.Time.GREENWICH,
                      True, 0, 0, False, radix.place, False)
-    return chart.Chart(radix.name, radix.male, tim, radix.place, chart.Chart.PDINCHART, '', pd_options, False)
+    return _mark_untimed(
+        chart.Chart(radix.name, radix.male, tim, radix.place, chart.Chart.PDINCHART, '', pd_options, False),
+        radix,
+    )
 
 
 def compute_celestial_pd_chart(radix, da, options):
@@ -988,6 +1218,8 @@ def compute_celestial_pd_chart(radix, da, options):
     # meridian instead of projecting the directed degrees (see natal_sky).
     pdchart._pd_natal_sky = radix
     pdchart._pd_exact_event = None
+    # The owner's cached PD-list zodiacal conjunctions (``zodiacal_ghost_rows``).
+    pdchart._pd_zodiacal_conjunctions = None
     return pdchart
 
 

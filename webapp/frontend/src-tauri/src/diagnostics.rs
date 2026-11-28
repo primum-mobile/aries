@@ -11,11 +11,11 @@
 //! - the redacted "Copy/Save diagnostics" report and "Open logs folder".
 //!
 //! The report never contains chart data, licence keys or tokens, and the
-//! user's profile folder and user name are replaced. macOS keeps its existing
-//! log files and behaviour: only the commands, which the macOS UI does not
-//! offer, and the inert startup state are shared.
+//! user's profile folder and user name are replaced. Crash records, the
+//! session marker and the startup watch run on every desktop platform; only
+//! the pipe capture, minidumps and Windows error classification are Windows.
 
-// The capture, crash and startup-watch halves run only on Windows.
+// The Windows-only halves (pipe capture, minidumps) are unused elsewhere.
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 
 use std::fs::{self, File, OpenOptions};
@@ -75,6 +75,102 @@ pub(crate) fn windows_log_dir() -> Option<PathBuf> {
 #[cfg(target_os = "windows")]
 fn windows_crash_dump_dir() -> Option<PathBuf> {
     local_app_data_dir().map(|dir| dir.join("Aries").join("crashdumps"))
+}
+
+/// Linux: the folder Tauri's `app_log_dir` resolves to
+/// (`$XDG_DATA_HOME/sh.aries.desktop/logs`, default `~/.local/share/...`),
+/// computed without an app handle so a panic hook and the session marker can
+/// use it before the app exists.
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_log_dir() -> Option<PathBuf> {
+    let non_empty = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let base = non_empty("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| non_empty("HOME").map(|home| PathBuf::from(home).join(".local/share")))?;
+    Some(base.join("sh.aries.desktop").join("logs"))
+}
+
+/// Where panics and early startup failures are recorded without an app handle.
+fn crash_log_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_log_dir()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_log_dir()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(|home| PathBuf::from(home).join("Library/Logs/sh.aries.desktop"))
+    }
+}
+
+/// `Pop!_OS 22.04` style name from `/etc/os-release` (ID and VERSION_ID only).
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_distribution() -> String {
+    let text = fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let field = |key: &str| {
+        text.lines().find_map(|line| {
+            let value = line.strip_prefix(key)?.strip_prefix('=')?;
+            Some(value.trim().trim_matches('"').to_string())
+        })
+    };
+    match (field("NAME"), field("VERSION_ID")) {
+        (Some(name), Some(version)) => format!("{name} {version}"),
+        (Some(name), None) => name,
+        _ => String::new(),
+    }
+}
+
+/// One line of facts that decide most Linux webview crashes: session type,
+/// desktop, kernel graphics drivers and whether the machine is a virtual one.
+/// No identifiers or paths. `None` off Linux.
+pub(crate) fn linux_graphics_summary() -> Option<String> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let env = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .filter(|value| value.len() <= 40 && value.chars().all(|c| !c.is_control()))
+        };
+        let mut drivers: Vec<String> = fs::read_dir("/sys/class/drm")
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("card") && !name.contains('-')
+            })
+            .filter_map(|entry| fs::read_link(entry.path().join("device/driver")).ok())
+            .filter_map(|link| Some(link.file_name()?.to_string_lossy().into_owned()))
+            .collect();
+        drivers.sort();
+        drivers.dedup();
+        let hypervisor = fs::read_to_string("/sys/class/dmi/id/sys_vendor")
+            .map(|vendor| {
+                let vendor = vendor.trim().to_ascii_lowercase();
+                ["qemu", "vmware", "virtualbox", "innotek", "microsoft", "xen", "parallels"]
+                    .iter()
+                    .any(|name| vendor.contains(name))
+            })
+            .unwrap_or(false);
+        Some(format!(
+            "Session {} · desktop {} · GPU drivers {} · virtual machine {} · AppImage {}",
+            env("XDG_SESSION_TYPE").unwrap_or_else(|| "unknown".into()),
+            env("XDG_CURRENT_DESKTOP").unwrap_or_else(|| "unknown".into()),
+            if drivers.is_empty() { "unknown".to_string() } else { drivers.join("+") },
+            if hypervisor { "yes" } else { "no" },
+            if std::env::var_os("APPIMAGE").is_some() { "yes" } else { "no" },
+        ))
+    }
 }
 
 /// Where this platform's Aries logs live. macOS keeps Tauri's log folder.
@@ -327,19 +423,18 @@ pub(crate) fn append_crash_record_to(dir: &Path, message: &str) {
     log.write_bytes(record.as_bytes());
 }
 
-#[cfg(target_os = "windows")]
 pub(crate) fn append_crash_record(message: &str) {
-    if let Some(dir) = windows_log_dir() {
+    if let Some(dir) = crash_log_dir() {
         append_crash_record_to(&dir, message);
     }
 }
 
-/// Windows: shell panics are recorded with their location and backtrace
-/// before the release build aborts (`panic = "abort"`).
-#[cfg(target_os = "windows")]
+/// Windows and Linux: shell panics are recorded with their location and
+/// backtrace before the release build aborts (`panic = "abort"`).
 pub(crate) fn install_crash_logging() {
     // Minidumps for panics and native faults, in case Windows Error Reporting
     // ignores the installer's per-user LocalDumps settings.
+    #[cfg(target_os = "windows")]
     if let Some(dir) = windows_crash_dump_dir() {
         crate::windows_crash_dump::install(dir);
     }
@@ -356,9 +451,56 @@ pub(crate) fn install_crash_logging() {
         );
         append_crash_record(&message);
         log::error!("{message}");
+        #[cfg(target_os = "windows")]
         crate::windows_crash_dump::write_panic_dump();
         previous(info);
     }));
+}
+
+/// Present while a session runs and removed on a clean exit, so a crash that
+/// no panic hook sees (a webview or driver fault, a kill) is still noticed at
+/// the next start and recorded for the report.
+const SESSION_MARKER_NAME: &str = "aries-session.running";
+
+/// Writes the marker and returns what a previous session left behind, if any.
+pub(crate) fn begin_session_in(dir: &Path, now: SystemTime) -> Option<String> {
+    let _ = fs::create_dir_all(dir);
+    let path = dir.join(SESSION_MARKER_NAME);
+    let previous = fs::read_to_string(&path).ok();
+    let _ = fs::write(
+        &path,
+        format!("{} {}\n", utc_timestamp(now), env!("CARGO_PKG_VERSION")),
+    );
+    previous
+}
+
+pub(crate) fn end_session_in(dir: &Path) {
+    let _ = fs::remove_file(dir.join(SESSION_MARKER_NAME));
+}
+
+/// Windows and Linux: notes an abnormal end of the previous session in the
+/// shell log and the crash log. Call once the logger is installed.
+pub(crate) fn begin_session(app: &AppHandle<Wry>) {
+    let Some(dir) = log_dir(app) else {
+        return;
+    };
+    if let Some(previous) = begin_session_in(&dir, SystemTime::now()) {
+        let started = previous.trim();
+        log::warn!("previous session ended without a clean exit (started {started})");
+        append_crash_record_to(
+            &dir,
+            &format!("previous session ended without a clean exit (started {started})"),
+        );
+    }
+    if let Some(summary) = linux_graphics_summary() {
+        log::info!("{summary}");
+    }
+}
+
+pub(crate) fn end_session(app: &AppHandle<Wry>) {
+    if let Some(dir) = log_dir(app) {
+        end_session_in(&dir);
+    }
 }
 
 /// Records a frontend error in the shell log (Windows only calls it).
@@ -527,7 +669,12 @@ pub(crate) fn classify_spawn_error(
 /// antivirus or Smart App Control, ...). Logged every time; the window is
 /// told once.
 pub(crate) fn note_daemon_spawn_error(app: &AppHandle<Wry>, error: &std::io::Error) {
-    let cause = classify_spawn_error(error.raw_os_error(), error.kind());
+    // The codes are Windows error numbers; elsewhere they mean other things.
+    let cause = if cfg!(target_os = "windows") {
+        classify_spawn_error(error.raw_os_error(), error.kind())
+    } else {
+        None
+    };
     log::error!(
         "aries daemon executable could not be launched (os error {:?}, cause {}): {error}",
         error.raw_os_error(),
@@ -1636,6 +1783,20 @@ fn reveal_in_file_manager(dir: &Path, _file: Option<&Path>) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_left_running_is_reported_at_the_next_start() {
+        let dir = std::env::temp_dir().join(format!("aries-session-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(begin_session_in(&dir, SystemTime::now()).is_none());
+        // Never ended: the next start finds the marker.
+        let previous = begin_session_in(&dir, SystemTime::now());
+        assert!(previous.is_some_and(|text| text.contains(env!("CARGO_PKG_VERSION"))));
+        end_session_in(&dir);
+        assert!(begin_session_in(&dir, SystemTime::now()).is_none());
+        end_session_in(&dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     /// tauri-plugin-log names its live file `dir.join(stem).with_extension("log")`.
     fn plugin_live_file_name(stem: &str) -> String {

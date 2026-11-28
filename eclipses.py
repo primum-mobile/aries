@@ -263,7 +263,8 @@ def selected_prenatal_eclipse_point(chart, options=None):
     return result
 
 
-def eclipse_kind_label(event):
+def eclipse_kind_token(event):
+    """The eclipse's global type: TOTAL, ANNULAR, HYBRID, PARTIAL, PENUMBRAL or UNKNOWN."""
     try:
         if bool(getattr(event, 'is_solar', False)):
             token, _major, _priority = _classify_solar_from_retflag(
@@ -275,6 +276,11 @@ def eclipse_kind_label(event):
             )
     except Exception:
         token = 'UNKNOWN'
+    return str(token)
+
+
+def eclipse_kind_label(event):
+    token = eclipse_kind_token(event)
     key, fallback = {
         'TOTAL': ('EclipseTotal', u'Total'),
         'ANNULAR': ('EclipseAnnular', u'Annular'),
@@ -502,29 +508,6 @@ def _utc_tuple_from_jdut(jdut):
     return moment.jd_to_civil_tuple(jdut)
 
 
-def _zone_fields_from_local_datetime(local_dt):
-    try:
-        total_offset = local_dt.utcoffset()
-        dst_offset = local_dt.dst()
-    except Exception:
-        return None
-    if total_offset is None:
-        return None
-    if dst_offset is None:
-        dst_offset = datetime.timedelta(0)
-    total_minutes = int(total_offset.total_seconds() // 60)
-    dst_minutes = int(dst_offset.total_seconds() // 60)
-    standard_minutes = total_minutes - dst_minutes
-    plus = standard_minutes >= 0
-    absolute_minutes = abs(standard_minutes)
-    return {
-        'plus': plus,
-        'zh': absolute_minutes // 60,
-        'zm': absolute_minutes % 60,
-        'daylightsaving': dst_minutes != 0,
-    }
-
-
 def _timezone_name_for_chart(chart):
     t = getattr(chart, 'time', None)
     tzid = getattr(t, 'tzid', '') or ''
@@ -539,75 +522,12 @@ def _timezone_name_for_chart(chart):
         return ''
 
 
-def _local_datetime_tuple_and_context_from_zoneinfo(jdut, chart):
-    zoneinfo_cls = getattr(geonames, 'ZoneInfo', None)
-    if zoneinfo_cls is None:
-        return None
-    t = getattr(chart, 'time', None)
-    if t is None or getattr(t, 'bc', False):
-        return None
-    if int(getattr(t, 'cal', 0)) != 0:
-        return None
-    if int(getattr(t, 'zt', 0)) != 0:
-        return None
-    tzid = _timezone_name_for_chart(chart)
-    if not tzid:
-        return None
-    y, m, d, hh, mm, ss = _utc_tuple_from_jdut(jdut)
-    try:
-        utc_dt = datetime.datetime(
-            int(y), int(m), int(d), int(hh), int(mm), int(ss),
-            tzinfo=datetime.timezone.utc,
-        )
-        local_dt = utc_dt.astimezone(zoneinfo_cls(tzid))
-    except Exception:
-        return None
-    zone_fields = _zone_fields_from_local_datetime(local_dt)
-    if zone_fields is None:
-        return None
-    context = {
-        'zt': 0,
-        'plus': zone_fields['plus'],
-        'zh': zone_fields['zh'],
-        'zm': zone_fields['zm'],
-        'daylightsaving': zone_fields['daylightsaving'],
-        'tzid': tzid,
-        # Retain the IANA zone so chart.Time can apply historical offsets
-        # with seconds (e.g. New York LMT), not only the rounded minute fields.
-        'tzauto': True,
-    }
-    return (
-        int(local_dt.year), int(local_dt.month), int(local_dt.day),
-        int(local_dt.hour), int(local_dt.minute), int(local_dt.second),
-    ), context
-
-
-def _time_context_from_chart(chart):
-    t = getattr(chart, 'time', None)
-    if t is None:
-        return {}
-    return {
-        'zt': getattr(t, 'zt', 0),
-        'plus': bool(getattr(t, 'plus', True)),
-        'zh': int(abs(getattr(t, 'zh', 0) or 0)),
-        'zm': int(abs(getattr(t, 'zm', 0) or 0)),
-        'daylightsaving': bool(getattr(t, 'daylightsaving', False)),
-        'tzid': getattr(t, 'tzid', '') or '',
-        'tzauto': False,
-    }
-
-
 def local_datetime_tuple_and_context(jdut, chart):
-    zone_result = _local_datetime_tuple_and_context_from_zoneinfo(jdut, chart)
-    if zone_result is not None:
-        return zone_result
-    context = _time_context_from_chart(chart)
-    jd_ut = float(jdut)
-    jd_local = jd_ut + _tz_offset_hours(chart) / 24.0
-    if int(context.get('zt', 0)) == chart_mod.Time.LOCALAPPARENT:
-        jd_local += chart_mod.Time.equation_of_time(jd_ut)
-    values = moment.jd_to_civil_tuple(jd_local, calendar=1 if _calflag(chart) == astrology.SE_JUL_CAL else 0)
-    return values, context
+    """The eclipse moment on ``chart``'s clock plus its read-back context.
+
+    Delegates to the one absolute-moment converter, ``moment.chart_clock_at``
+    (zone, IANA, LMT and LAT clocks; the chart's calendar)."""
+    return moment.chart_clock_at(float(jdut), chart)
 
 
 def local_datetime_tuple(jdut, chart):
@@ -988,6 +908,49 @@ def _moon_lat(jd):
     # 달 황위(지오센터)
     _, lat, _ = _calc3(jd, astrology.SE_MOON, SEFLG)
     return lat
+
+def lunar_eclipse_depth(jdut):
+    """Umbral magnitude and the Moon's ecliptic latitude at one lunar-eclipse instant.
+
+    ``swe_lun_eclipse_how`` reports nothing where the Moon is below the
+    horizon, so it is asked at the sublunar point; the umbral magnitude is the
+    same everywhere. Returns {'magnitude', 'moon_latitude_deg'} (magnitude
+    None when the Swiss Ephemeris reports no lunar eclipse then).
+    """
+    anchor = float(jdut)
+    ra, dec, _ = _calc3(anchor, astrology.SE_MOON, SEFLG | astrology.SEFLG_EQUATORIAL)
+    longitude = (ra - astrology.swe_sidtime(anchor) * 15.0 + 540.0) % 360.0 - 180.0
+    magnitude = None
+    try:
+        result = astrology.swe_lun_eclipse_how(anchor, SEFLG, longitude, dec, 0.0)
+        flags = _flag_int(result[0]) if isinstance(result, tuple) and result else 0
+        attr = _swe_attr_from_result(result)
+        if flags and attr:
+            magnitude = float(attr[0])
+    except Exception:
+        magnitude = None
+    return {'magnitude': magnitude, 'moon_latitude_deg': float(_moon_lat(anchor))}
+
+
+def solar_eclipse_depth(jdut):
+    """Magnitude at greatest eclipse and the Moon's ecliptic latitude at one solar-eclipse instant.
+
+    The magnitude is NASA's at greatest eclipse (``swe_sol_eclipse_where``
+    attr[8]: the Moon's diameter over the Sun's for a central eclipse, the
+    share of the Sun's diameter covered for a partial one): above 1 total,
+    below 1 annular or partial. Returns {'magnitude', 'moon_latitude_deg'} (magnitude
+    None when the Swiss Ephemeris reports no solar eclipse then).
+    """
+    anchor = float(jdut)
+    flags, attr = _sol_where_try(anchor)
+    magnitude = None
+    try:
+        if _flag_int(flags) & ANY_SOLAR_FLAGS and attr:
+            magnitude = float(attr[8] if len(attr) > 8 else attr[0])
+    except (TypeError, ValueError, IndexError):
+        magnitude = None
+    return {'magnitude': magnitude, 'moon_latitude_deg': float(_moon_lat(anchor))}
+
 
 def _refine_min(f, a, b, it=80, tol=1e-5):
     """

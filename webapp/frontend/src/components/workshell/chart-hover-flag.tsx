@@ -23,7 +23,7 @@ import {
 import type { ChartRenderSnapshot } from "@/lib/chart/types";
 import {
   LIVE_SURFACE_PRIORITY,
-  liveSurfaceResult,
+  useLiveSurfaceResult,
   useFreshLivePayload,
   useLiveSurfaceRequest,
 } from "@/lib/live-surfaces";
@@ -270,7 +270,7 @@ export function ChartHoverFlag({
       : null,
     LIVE_SURFACE_PRIORITY.hoverFlag,
   );
-  const liveResult = liveSurfaceResult(chart, liveKey);
+  const liveResult = useLiveSurfaceResult(chart, liveKey);
   const liveShownRef = React.useRef<{ result: unknown; identityKey: string } | null>(null);
   useFreshLivePayload<InspectorFlagPayload>(liveResult, (livePayload, result) => {
     liveShownRef.current = { result, identityKey };

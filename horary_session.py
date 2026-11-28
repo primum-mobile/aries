@@ -49,8 +49,8 @@ class HorarySession(chart_session.ChartSession):
 		self._stepped_dirty = new_dirty
 		self._notify_step_dirty_change()
 
-	def navigate_relative(self, unit, delta):
-		changed = super().navigate_relative(unit, delta)
+	def navigate_relative(self, unit, delta, times=1):
+		changed = super().navigate_relative(unit, delta, times=times)
 		if changed:
 			self._refresh_step_dirty()
 		return changed
@@ -115,8 +115,8 @@ class DirtyRadixSession(chart_session.ChartSession):
 		self._stepped_dirty = new_dirty
 		self._notify_step_dirty_change()
 
-	def navigate_relative(self, unit, delta):
-		changed = super().navigate_relative(unit, delta)
+	def navigate_relative(self, unit, delta, times=1):
+		changed = super().navigate_relative(unit, delta, times=times)
 		if changed:
 			self._refresh_step_dirty()
 		return changed

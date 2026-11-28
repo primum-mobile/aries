@@ -3,7 +3,8 @@
 
 DATE_CONVENTION_CURRENT = 'current'
 DATE_CONVENTION_DMY = 'dmy'
-DATE_CONVENTIONS = (DATE_CONVENTION_CURRENT, DATE_CONVENTION_DMY)
+DATE_CONVENTION_MDY = 'mdy'
+DATE_CONVENTIONS = (DATE_CONVENTION_CURRENT, DATE_CONVENTION_DMY, DATE_CONVENTION_MDY)
 
 
 def coerce_date_convention(value):
@@ -15,6 +16,8 @@ def coerce_date_convention(value):
 		return DATE_CONVENTION_CURRENT
 	if normalized in ('euro', 'eu', 'european', 'dmy', 'dd.mm.yyyy', 'dd/mm/yyyy'):
 		return DATE_CONVENTION_DMY
+	if normalized in ('us', 'usa', 'mdy', 'mm/dd/yyyy', 'mm.dd.yyyy'):
+		return DATE_CONVENTION_MDY
 	return DATE_CONVENTION_CURRENT
 
 
@@ -36,8 +39,11 @@ def date_text(year, month, day, options=None, *, bc=False):
 	except Exception:
 		return ''
 	sign = '-' if bc else ''
-	if date_convention_from_options(options) == DATE_CONVENTION_DMY:
+	convention = date_convention_from_options(options)
+	if convention == DATE_CONVENTION_DMY:
 		return '%s%02d.%02d.%04d' % (sign, d, m, y)
+	if convention == DATE_CONVENTION_MDY:
+		return '%s%02d/%02d/%04d' % (sign, m, d, y)
 	return '%s%04d-%02d-%02d' % (sign, y, m, d)
 
 
@@ -51,8 +57,11 @@ def date_text_named_month(year, month_name, day, options=None, *, bc=False, pad_
 	year_txt = str(y).zfill(4) if pad_year else str(y)
 	day_txt = str(d).zfill(2) if pad_day else str(d)
 	month_txt = str(month_name).strip()
-	if date_convention_from_options(options) == DATE_CONVENTION_DMY:
+	convention = date_convention_from_options(options)
+	if convention == DATE_CONVENTION_DMY:
 		return '%s%s.%s.%s' % (sign, day_txt, month_txt, year_txt)
+	if convention == DATE_CONVENTION_MDY:
+		return '%s%s.%s.%s' % (sign, month_txt, day_txt, year_txt)
 	return '%s%s.%s.%s' % (sign, year_txt, month_txt, day_txt)
 
 
@@ -64,7 +73,10 @@ def month_year_text(year, month_name, options=None, *, bc=False, pad_year=True):
 	sign = '-' if bc else ''
 	year_txt = str(y).zfill(4) if pad_year else str(y)
 	month_txt = str(month_name).strip()
-	if date_convention_from_options(options) == DATE_CONVENTION_DMY:
+	convention = date_convention_from_options(options)
+	if convention == DATE_CONVENTION_DMY:
+		return '%s%s.%s' % (sign, month_txt, year_txt)
+	if convention == DATE_CONVENTION_MDY:
 		return '%s%s.%s' % (sign, month_txt, year_txt)
 	return '%s%s.%s' % (sign, year_txt, month_txt)
 

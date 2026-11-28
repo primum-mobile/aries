@@ -4,6 +4,7 @@
 
 import * as React from "react";
 import { fetchGenericTablePayload, type GenericTablePayload } from "@/lib/daemon/client";
+import { isStepBurstActive } from "@/lib/chart/step-burst";
 import { getCachedGenericTablePayload, rememberGenericTablePayload } from "./payload-cache";
 import { createRetainedListRequests } from "./retained-list-requests";
 
@@ -14,6 +15,10 @@ export function useRetainedTablePayload(
   refreshSeq: number,
   focusDatetime?: string | null,
   includeTemporal = false,
+  /** `fetchOnMount: false`: the cached payload is current (the caller knows
+   * the cursor it was loaded at), so mounting fetches nothing; the next
+   * cursor change fetches as usual. */
+  { fetchOnMount = true }: { fetchOnMount?: boolean } = {},
 ) {
   const cacheId = includeTemporal ? `${tableId}:temporal` : tableId;
   const [payload, setPayload] = React.useState<GenericTablePayload | null>(
@@ -43,10 +48,28 @@ export function useRetainedTablePayload(
       request.finish();
     }
   }, [cacheId, documentId, focusDatetime, includeTemporal, requests, tableId]);
+  // A step-carried payload (live surface) for exactly this table supersedes a
+  // fetch in flight, which may predate the step. Mid-burst the settled refresh
+  // at the completion edge re-reads the authoritative rows; once the burst has
+  // closed, the superseded fetch (possibly that settle) restarts at once.
+  const [restartTick, setRestartTick] = React.useState(0);
+  const accept = React.useCallback((next: GenericTablePayload) => {
+    const superseded = requests.loading;
+    requests.cancel();
+    rememberGenericTablePayload(cacheId, documentId, next);
+    setPayload(next);
+    setError(null);
+    if (superseded && !isStepBurstActive()) setRestartTick((tick) => tick + 1);
+  }, [cacheId, documentId, requests]);
+  const skipMount = React.useRef(!fetchOnMount && payload !== null);
   React.useEffect(() => {
+    if (skipMount.current) {
+      skipMount.current = false;
+      return;
+    }
     let active = true;
     queueMicrotask(() => { if (active) void refresh(); });
     return () => { active = false; requests.cancel(); };
-  }, [refresh, refreshSeq, requests]);
-  return { payload, error, refresh };
+  }, [refresh, refreshSeq, requests, restartTick]);
+  return { payload, error, refresh, accept };
 }

@@ -26,11 +26,12 @@ import dateformat
 import mtexts
 import note_storage
 import searchcatalog
+import untimed_chart
 from engine import chart_factory, supplementary_adapter
 from engine.workspace_chart_naming import specialized_chart_name
 from webapp.daemon.chart_service import chart_snapshot_service
 from webapp.daemon.supplementary_service import PUBLIC_TO_FEATURE_KIND
-from webapp.daemon.event_tags import EventTags
+from webapp.daemon import tag_registry
 
 
 def _record(chrt):
@@ -43,6 +44,105 @@ def _signature(nodes):
     return hashlib.sha256(json.dumps(nodes, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def _reference_signature(chart_id):
+    """A library reference is identified by the chart it points at."""
+    return _signature([{'ref': str(chart_id)}])
+
+
+def _record_display(record):
+    """Local date/time as written in a collection record; no chart construction."""
+    date = str(record.get('date') or '')
+    time = str(record.get('time') or '')
+    try:
+        y, m, d = (int(part) for part in date.lstrip('-').split('-')[:3])
+        clock = [int(part) for part in time.split(':')[:3]] + [0, 0, 0]
+        return [y, m, d, clock[0], clock[1], clock[2]], bool(record.get('bc'))
+    except (TypeError, ValueError):
+        return None, False
+
+
+_NOTE_EXCERPT_CHARS = 480
+
+
+def _note_excerpt(chart_id, event_id=None):
+    """First paragraph of a note as plain text, read only (never creates the file)."""
+    import re
+    from webapp.daemon.notes_service import library
+    from webapp.daemon.research_library import identity_token, split_markdown
+    if not chart_id:
+        return ''
+    try:
+        notes = library()
+        path = notes._find(chart_id, event_id)
+        if not path.exists() and event_id:
+            path = notes.root / 'events' / (identity_token(event_id) + '.md')
+        if not path.is_file():
+            return ''
+        _, body = split_markdown(path.read_text(encoding='utf-8'))
+    except Exception:
+        return ''
+    for paragraph in body.replace('\r\n', '\n').split('\n\n'):
+        lines = [re.sub(r'^(#{1,6}\s+|>\s?|[-*+]\s+)', '', line.strip()).strip() for line in paragraph.split('\n')]
+        text = ' '.join(line for line in lines if line and line != '---')
+        if text:
+            return text if len(text) <= _NOTE_EXCERPT_CHARS else text[:_NOTE_EXCERPT_CHARS].rsplit(' ', 1)[0] + '…'
+    return ''
+
+
+def _record_key(record):
+    """Identity of a record's time and place, for the cached sort moment."""
+    return hashlib.sha256(json.dumps({key: value for key, value in record.items()
+        if key not in ('name', 'notes', 'modified_at', 'events')}, sort_keys=True, default=str).encode()).hexdigest()
+
+
+class _LibraryIndex:
+    """Collection records by stable chart ID, re-read only when a file changes."""
+
+    def __init__(self):
+        self._files = {}
+        self._lock = threading.RLock()
+
+    def _records(self, path):
+        try:
+            stat = Path(path).stat()
+        except OSError:
+            return {}
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        with self._lock:
+            cached = self._files.get(path)
+            if cached and cached[0] == stamp:
+                return cached[1]
+        try:
+            records = chartfile.read_jsonl(path)
+        except Exception:
+            records = []
+        by_id = {}
+        for record in records:
+            chart_id = str(record.get('id') or '')
+            if chart_id:
+                record = dict(record)
+                record.pop('events', None)
+                by_id[chart_id] = record
+        with self._lock:
+            self._files[path] = (stamp, by_id)
+        return by_id
+
+    def resolve(self, ref):
+        """Return ``(path, record)`` for a reference, following a moved chart."""
+        from webapp.daemon.chart_picker_service import ChartPickerService
+        chart_id = str(ref.get('chartId') or '')
+        source = str(ref.get('source') or '')
+        if not chart_id:
+            return None
+        if source and chart_id in self._records(source):
+            return source, self._records(source)[chart_id]
+        for path in ChartPickerService()._collection_paths():
+            path = str(path)
+            if path != source and chart_id in self._records(path):
+                return path, self._records(path)[chart_id]
+        return None
+
+
 def _semantic_search_catalog(chrt):
     """Use the chart's complete enabled points, including the active ring."""
     from webapp.daemon.aspect_list_service import _technique_ring_items
@@ -53,6 +153,7 @@ def _semantic_search_catalog(chrt):
     bodies = {obj.planet_index: obj.id for obj in base.objects if obj.planet_index is not None}
     aliases = {}
     custom = []
+    lots_supported = untimed_chart.lots_supported(chrt)
     for item in _technique_ring_items(chrt, 'primary', effective_display_options(chrt.options)):
         try:
             longitude = float(item['longitude'])
@@ -60,6 +161,9 @@ def _semantic_search_catalog(chrt):
             point_id = 'outer:%s:%s' % (
                 item.get('family') or 'point', item.get('semanticId') or item['id'])
             ref = item.get('motionRef') or {}
+            if ref.get('kind') == 'arabicPart' and not lots_supported:
+                # An untimed chart's Lots are unsupported, never a custom point.
+                continue
             canonical_id = None
             if ref.get('kind') == 'ephemerisBody':
                 canonical_id = bodies.get(int(ref['bodyId']))
@@ -84,10 +188,21 @@ def _semantic_search_catalog(chrt):
 class ChartEventsService:
     def __init__(self, workspace):
         self.workspace = workspace
-        self.tags = EventTags()
         self._search_cache = OrderedDict()
         self._search_cache_lock = threading.RLock()
-        self._copied_event = None
+        # The event clipboard: copies of saved events, in the order copied.
+        self._copied_events = []
+        self.library = _LibraryIndex()
+        self._reference_jd = OrderedDict()
+
+    @property
+    def tags(self):
+        """The app-wide tag registry (``tag_registry.shared()``), shared with the library."""
+        return tag_registry.shared()
+
+    @tags.setter
+    def tags(self, registry):
+        tag_registry.use(registry)
 
     def owner(self, document_id):
         controller = self.workspace._controller
@@ -108,11 +223,14 @@ class ChartEventsService:
         cs = session.get('chart_session')
         if cs is None or getattr(cs, 'chart', None) is None:
             return []
-        paste = [{
-            'type': 'item', 'label': 'Paste event',
-            'labelKey': 'chartEvents.paste', 'actionId': 'workspace.paste_event',
-            'payload': {'documentId': document_id},
-        }] if self._copied_event is not None else []
+        if len(self._copied_events) > 1:
+            paste = [{'type': 'item', 'label': 'Paste events', 'labelKey': 'chartEvents.pasteEvents',
+                      'actionId': 'workspace.paste_event', 'payload': {'documentId': document_id}}]
+        elif self._copied_events:
+            paste = [{'type': 'item', 'label': 'Paste event', 'labelKey': 'chartEvents.paste',
+                      'actionId': 'workspace.paste_event', 'payload': {'documentId': document_id}}]
+        else:
+            paste = []
         if session.get('parent_document_id'):
             return [{
                 'type': 'item', 'label': 'Add event',
@@ -166,6 +284,106 @@ class ChartEventsService:
         # Validate portability before touching the user's chart file.
         json.dumps(node, allow_nan=False)
         return node
+
+    def _reference_node(self, record):
+        name = str(record.get('name') or '').strip()
+        chrt = chart_factory.chart_from_record(copy.deepcopy(record), chart_snapshot_service.options)
+        cs = chart_session.ChartSession(chrt, chrt, chart_snapshot_service.options,
+            navigation_units=('day', 'hour', 'minute', 'second'))
+        return self._capture_node({'chart_session': cs, 'base_title': name})
+
+    def _reference_cursor_jd(self, record, cache):
+        key = _record_key(record)
+        if cache.get('key') == key:
+            return cache.get('cursorJd', 0.0)
+        cached = self._reference_jd.get(key)
+        if cached is None:
+            # Only a chart whose time or place changed in the library since it
+            # was referenced is constructed, once, for its sort moment.
+            cached = self._reference_node(record)['cursorJd']
+            self._reference_jd[key] = cached
+            while len(self._reference_jd) > 512:
+                self._reference_jd.popitem(last=False)
+        return cached
+
+    def _reference_view(self, event):
+        """A reference's current library name, moment and type; cached values if it is missing."""
+        cache = event.get('cache') or {}
+        resolved = self.library.resolve(event['ref'])
+        if resolved is None:
+            return {'name': event['name'], 'display': cache.get('display'), 'bc': bool(cache.get('bc')),
+                    'cursorJd': cache.get('cursorJd', 0.0), 'kind': cache.get('kind') or 'radix', 'missing': True,
+                    'tags': []}
+        record = resolved[1]
+        display, bc = _record_display(record)
+        name = event['name'] if event.get('customName') else (str(record.get('name') or '').strip() or event['name'])
+        return {'name': name, 'display': display or cache.get('display'), 'bc': bc,
+                'cursorJd': self._reference_cursor_jd(record, cache),
+                'kind': str(record.get('type') or 'radix'), 'missing': False,
+                # A reference shows and edits the library chart's own tags.
+                'tags': self.tags.resolve(record.get('tags'))}
+
+    def _event_tags(self, event, views):
+        """An event's effective tags: its own, or its library chart's for a reference."""
+        if event.get('ref'):
+            return self._event_view(event, views)['tags']
+        return self.tags.resolve(event.get('tags'))
+
+    def _event_view(self, event, views):
+        if 'ref' not in event:
+            node = event['nodes'][-1]
+            return {'name': event['name'], 'display': node['display'], 'bc': node['chart'].get('bc', False),
+                    'cursorJd': node['cursorJd'], 'kind': node['feature'] or node['launcher'] or node['chart']['type'],
+                    'missing': False}
+        if event['id'] not in views:
+            views[event['id']] = self._reference_view(event)
+        return views[event['id']]
+
+    def _event_nodes(self, event):
+        """The recipe to replay; a reference reads its chart from the library now."""
+        if 'ref' not in event:
+            return event['nodes']
+        resolved = self.library.resolve(event['ref'])
+        if resolved is None:
+            raise ValueError('The referenced chart is no longer in the library')
+        return [self._reference_node(resolved[1])]
+
+    def add_references(self, document_id, charts):
+        """Point this radix's Events at library charts; nothing is copied."""
+        owner_id, owner, radix = self.owner(document_id)
+        events = copy.deepcopy(owner.get('saved_events', []))
+        added, existing = self._append_references(events, owner, radix, charts)
+        if added:
+            self._persist(owner_id, owner, radix, events)
+        return {'ok': True, 'ownerDocumentId': owner_id, 'eventIds': added, 'existingEventIds': existing}
+
+    def _append_references(self, events, owner, radix, charts):
+        """Append library references to ``events``; a chart's own record is skipped."""
+        own_id = str(owner.get('chart_id') or getattr(radix, 'chart_id', '') or '')
+        added, existing = [], []
+        for item in charts or []:
+            chart_id = str((item or {}).get('chartId') or '')
+            if not chart_id or chart_id == own_id:
+                continue
+            signature = _reference_signature(chart_id)
+            match = next((event for event in events if event.get('signature') == signature), None)
+            if match is not None:
+                existing.append(match['id'])
+                continue
+            resolved = self.library.resolve({'source': str(item.get('source') or ''), 'chartId': chart_id})
+            if resolved is None:
+                raise ValueError('The chart is no longer in the library')
+            path, record = resolved
+            node = self._reference_node(record)
+            display, bc = _record_display(record)
+            event = {'v': 1, 'id': str(uuid.uuid4()),
+                     'name': str(record.get('name') or '').strip() or node['label'],
+                     'signature': signature, 'ref': {'source': path, 'chartId': chart_id},
+                     'cache': {'display': display or node['display'], 'bc': bc, 'cursorJd': node['cursorJd'],
+                               'kind': str(record.get('type') or 'radix'), 'key': _record_key(record)}}
+            events.append(event)
+            added.append(event['id'])
+        return added, existing
 
     def _nodes(self, document_id, owner_id):
         nodes = []
@@ -261,13 +479,11 @@ class ChartEventsService:
             except FileNotFoundError:
                 index = None
             if index is not None:
-                record = chartfile.read_jsonl_record(source_path, index)
-                record.pop('events', None)
-                name = str(record.get('name') or '').strip()
-                chrt = chart_factory.chart_from_record(record, chart_snapshot_service.options)
-                source_cs = chart_session.ChartSession(chrt, chrt, chart_snapshot_service.options,
-                    navigation_units=('day', 'hour', 'minute', 'second'))
-                nodes = [self._capture_node({'chart_session': source_cs, 'base_title': name})]
+                # An unchanged library chart is referenced, not duplicated.
+                if source_id == str(self.owner(target_document_id)[1].get('chart_id') or ''):
+                    raise ValueError('A chart cannot be its own event')
+                return self._reference_result(self.add_references(
+                    target_document_id, [{'source': source_path, 'chartId': source_id}]))
             else:
                 # The tab is still a usable chart if its collection record was
                 # moved or deleted after opening it.
@@ -281,6 +497,8 @@ class ChartEventsService:
         else:
             saved = next((item for item in source_owner.get('saved_events', [])
                 if item.get('id') == source.get('saved_event_id')), None)
+            if saved and saved.get('ref') and not source.get('dirty'):
+                return self._reference_result(self.add_references(target_document_id, [saved['ref']]))
             if saved and not source.get('dirty'):
                 # An opened event already has a portable recipe. Runtime
                 # comparison defaults can otherwise add a spurious parent node.
@@ -327,6 +545,14 @@ class ChartEventsService:
         self._persist(owner_id, owner, radix, events)
         return {'ok': True, 'ownerDocumentId': owner_id, 'eventId': event_id}
 
+    @staticmethod
+    def _reference_result(result):
+        event_ids = result['eventIds'] or result['existingEventIds']
+        if not event_ids:
+            raise ValueError('A chart cannot be its own event')
+        return {'ok': True, 'ownerDocumentId': result['ownerDocumentId'], 'eventId': event_ids[0],
+                **({} if result['eventIds'] else {'alreadyExists': True})}
+
     def _insert_source_radix(self, nodes, source_owner_id, source_owner):
         # Derived children need their own source radix and ancestry so
         # replay does not silently substitute the receiving radix.
@@ -344,52 +570,102 @@ class ChartEventsService:
 
     def copy_event(self, document_id, event_id):
         """Remember one saved event so another chart can paste it."""
+        return self.copy_events(document_id, [event_id])
+
+    def copy_events(self, document_id, event_ids):
+        """Remember saved events, in the given order, so another chart can paste them."""
+        self._copied_events = self._snapshot_events(document_id, event_ids)
+        return {'ok': True, 'clipboardCount': len(self._copied_events)}
+
+    def _snapshot_events(self, document_id, event_ids):
+        """Portable copies of saved events, as the clipboard holds them."""
         from webapp.daemon.notes_service import read_note_state
         owner_id, owner, _ = self.owner(document_id)
-        event = next((item for item in owner.get('saved_events', []) or []
-            if item.get('id') == event_id), None)
-        if event is None:
+        by_id = {item.get('id'): item for item in owner.get('saved_events', []) or []}
+        wanted = list(dict.fromkeys(str(item) for item in event_ids or []))
+        if not wanted or any(item not in by_id for item in wanted):
             raise ValueError('Unknown saved event')
-        nodes = copy.deepcopy(event['nodes'])
-        first = nodes[0]
-        # A plain moment (one transit node, compared with whatever radix it
-        # opens under) is the same moment on any chart. Anything derived
-        # keeps the radix it was calculated from.
-        plain_moment = len(nodes) == 1 and first.get('feature') == 'transits' and not any(
-            first.get(key) for key in ('launcher', 'pd', 'participants'))
-        if not plain_moment and not first.get('independentRadix'):
-            self._insert_source_radix(nodes, owner_id, owner)
-        notes = read_note_state(event['name'], record_id=str(owner.get('chart_id') or ''),
-            event_id=event['id'])['content']
-        self._copied_event = {'name': event['name'], 'nodes': nodes,
-            'tags': copy.deepcopy(event.get('tags') or []), 'notes': notes,
-            'sourceChartId': event.get('sourceChartId')}
-        return {'ok': True}
+        copied = []
+        for event in (by_id[item] for item in wanted):
+            if event.get('ref'):
+                # A reference stays a reference; its notes belong to the library chart.
+                # Its tags are the library chart's and follow it without copying.
+                copied.append({'name': event['name'], 'ref': copy.deepcopy(event['ref'])})
+                continue
+            nodes = copy.deepcopy(event['nodes'])
+            first = nodes[0]
+            # A plain moment (one transit node, compared with whatever radix it
+            # opens under) is the same moment on any chart. Anything derived
+            # keeps the radix it was calculated from.
+            plain_moment = len(nodes) == 1 and first.get('feature') == 'transits' and not any(
+                first.get(key) for key in ('launcher', 'pd', 'participants'))
+            if not plain_moment and not first.get('independentRadix'):
+                self._insert_source_radix(nodes, owner_id, owner)
+            notes = read_note_state(event['name'], record_id=str(owner.get('chart_id') or ''),
+                event_id=event['id'])['content']
+            copied.append({'name': event['name'], 'nodes': nodes,
+                'tags': copy.deepcopy(event.get('tags') or []), 'notes': notes,
+                'sourceChartId': event.get('sourceChartId')})
+        return copied
 
     def paste_event(self, document_id):
-        """Add the copied event to this chart's radix."""
-        from webapp.daemon.notes_service import write_note_state
-        copied = self._copied_event
-        if copied is None:
+        """Add every copied event to this chart's radix in one write.
+
+        An event the chart already has is not added again; its id is returned
+        with the added ones, so the Events list can select all of them.
+        """
+        if not self._copied_events:
             raise ValueError('No event has been copied')
+        return self._paste_entries(document_id, self._copied_events)
+
+    def drop_events(self, source_document_id, event_ids, target_document_id, move=False):
+        """Events dragged onto another chart: copied there, and with ``move``
+        removed from their own chart once the target has them. The clipboard
+        is left alone."""
+        source_owner_id = self.owner(source_document_id)[0]
+        if self.owner(target_document_id)[0] == source_owner_id:
+            raise ValueError('The events are already on this chart')
+        result = self._paste_entries(target_document_id, self._snapshot_events(source_document_id, event_ids))
+        if move:
+            self.remove_many(source_owner_id, event_ids)
+        return {**result, 'sourceOwnerDocumentId': source_owner_id, 'moved': bool(move)}
+
+    def _paste_entries(self, document_id, copied):
+        from webapp.daemon.notes_service import write_note_state
         owner_id, owner, radix = self.owner(document_id)
         events = copy.deepcopy(owner.get('saved_events', []))
-        nodes = copy.deepcopy(copied['nodes'])
-        signature = _signature(nodes)
-        existing = next((item for item in events if item.get('signature') == signature), None)
-        if existing is not None:
-            return {'ok': True, 'ownerDocumentId': owner_id, 'eventId': existing['id'], 'alreadyExists': True}
-        event = {'v': 1, 'id': str(uuid.uuid4()), 'name': copied['name'],
-                 'signature': signature, 'nodes': nodes}
-        if copied['tags']:
-            event['tags'] = copy.deepcopy(copied['tags'])
-        if copied.get('sourceChartId'):
-            event['sourceChartId'] = copied['sourceChartId']
-        events.append(event)
-        if copied['notes']:
-            write_note_state(event['name'], copied['notes'], record_id=owner['chart_id'], event_id=event['id'])
-        self._persist(owner_id, owner, radix, events)
-        return {'ok': True, 'ownerDocumentId': owner_id, 'eventId': event['id']}
+        added, existing, notes = [], [], []
+        for item in copied:
+            if item.get('ref'):
+                new_ids, old_ids = self._append_references(events, owner, radix, [item['ref']])
+                added += new_ids; existing += old_ids
+                continue
+            nodes = copy.deepcopy(item['nodes'])
+            signature = _signature(nodes)
+            match = next((event for event in events if event.get('signature') == signature), None)
+            if match is not None:
+                existing.append(match['id'])
+                continue
+            event = {'v': 1, 'id': str(uuid.uuid4()), 'name': item['name'],
+                     'signature': signature, 'nodes': nodes}
+            if item['tags']:
+                event['tags'] = copy.deepcopy(item['tags'])
+            if item.get('sourceChartId'):
+                event['sourceChartId'] = item['sourceChartId']
+            events.append(event)
+            added.append(event['id'])
+            if item['notes']:
+                notes.append((event, item['notes']))
+        ids = list(dict.fromkeys(added + existing))
+        if not ids:
+            # Only the chart's own library record was copied.
+            raise ValueError('A chart cannot be its own event')
+        if added:
+            self._persist(owner_id, owner, radix, events)
+        for event, markdown in notes:
+            write_note_state(event['name'], markdown, record_id=owner['chart_id'], event_id=event['id'])
+        return {'ok': True, 'ownerDocumentId': owner_id, 'eventId': ids[0], 'eventIds': ids,
+                **({} if added else {'alreadyExists': True})}
 
     def update_from_editor(self, document_id, name):
         """Replace the attached recipe while retaining its identity and metadata."""
@@ -403,6 +679,8 @@ class ChartEventsService:
         event = next((item for item in events if item['id'] == session['saved_event_id']), None)
         if event is None:
             raise ValueError('Saved event no longer exists')
+        if event.get('ref'):
+            raise ValueError('A library reference is edited in the library')
         event['name'] = str(name or event['name']).strip() or event['name']
         nodes = self._nodes(document_id, owner_id)
         nodes[-1]['label'] = event['name']
@@ -424,6 +702,10 @@ class ChartEventsService:
             if session is None:
                 break
             event_id = session.get('saved_event_id')
+            if event_id and session.get('saved_event_reference'):
+                # A referenced chart's research is its own library note.
+                return {'eventId': '', 'sourceName': session.get('saved_event_name', ''),
+                        'documentId': document_id, 'recordId': session['saved_event_reference'], 'scratch': False}
             if event_id:
                 return {'eventId': event_id, 'sourceName': session.get('saved_event_name', ''),
                         'documentId': document_id,
@@ -445,7 +727,7 @@ class ChartEventsService:
             raise ValueError('The event owner is no longer in its collection')
         record = chartfile.read_jsonl_record(path, index)
         for event in events:
-            if 'tags' in event:
+            if 'tags' in event and not event.get('ref'):
                 event['tags'] = self.tags.resolve(event['tags'])
         record['events'] = events
         chartfile.update_jsonl(record, path)
@@ -472,9 +754,11 @@ class ChartEventsService:
         needle = str(query).strip().casefold()
         if sort not in ('date', 'added'):
             raise ValueError('Unknown event sort')
-        ordered = [event for event in events if not needle or needle in event['name'].casefold()]
+        views = {}
+        ordered = [event for event in events
+                   if not needle or needle in self._event_view(event, views)['name'].casefold()]
         if sort == 'date':
-            ordered.sort(key=lambda event: event['nodes'][-1]['cursorJd'])
+            ordered.sort(key=lambda event: self._event_view(event, views)['cursorJd'])
         # The persisted array is insertion order, including legacy events.
         if descending:
             ordered.reverse()
@@ -482,19 +766,51 @@ class ChartEventsService:
         stop = start + min(256, max(1, int(limit)))
         rows = []
         for event in ordered[start:stop]:
-            rows.append(self._summary_row(event))
+            rows.append(self._summary_row(event, views))
         return {'ownerDocumentId': owner_id, 'recordId': str(owner.get('chart_id') or getattr(radix, 'chart_id', '') or ''),
-                'sourceName': radix.name, **self.tag_metadata(events),
-                'rows': rows, 'total': len(ordered), 'offset': start}
+                'sourceName': radix.name, **self.tag_metadata(events, views),
+                'rows': rows, 'total': len(ordered), 'offset': start,
+                'clipboardCount': len(self._copied_events)}
 
-    def _summary_row(self, event):
-        node = event['nodes'][-1]
-        y, m, d, h, mi, s = node['display']
-        return {'id': event['id'], 'name': event['name'], 'tags': self.tags.resolve(event.get('tags')),
-                'date': dateformat.date_text(y, m, d, chart_snapshot_service.options,
-                                             bc=node['chart'].get('bc', False)),
-                'time': f'{h:02d}:{mi:02d}', 'datetime': dateformat.iso_datetime_text(node['display']),
-                'kind': node['feature'] or node['launcher'] or node['chart']['type']}
+    def _summary_row(self, event, views=None):
+        view = self._event_view(event, {} if views is None else views)
+        row = {'id': event['id'], 'name': view['name'], 'tags': self._event_tags(event, views if views is not None else {}),
+               'kind': view['kind']}
+        if view['display']:
+            y, m, d, h, mi, s = view['display']
+            row.update(date=dateformat.date_text(y, m, d, chart_snapshot_service.options, bc=view['bc']),
+                       time=f'{h:02d}:{mi:02d}', datetime=dateformat.iso_datetime_text(view['display']))
+        if event.get('ref'):
+            row['reference'] = {'chartId': event['ref']['chartId']}
+            if view['missing']:
+                row['missing'] = True
+        return row
+
+    def ephemeris_marks(self, document_id):
+        """The owning radix's events as dated flags for the Graphic Ephemeris.
+
+        Every event at once (a chart has tens), date ordered, with the absolute
+        cursor JD and the first paragraph of its note. Note files are read here
+        only, never on the Events list path.
+        """
+        with self.workspace._lock:
+            owner_id, owner, _ = self.owner(document_id)
+            events = copy.deepcopy(owner.get('saved_events', []))
+            record_id = str(owner.get('chart_id') or '')
+            views = {}
+            ordered = sorted(events, key=lambda event: self._event_view(event, views)['cursorJd'])
+            marks = []
+            for event in ordered:
+                view = self._event_view(event, views)
+                row = self._summary_row(event, views)
+                marks.append({'id': event['id'], 'name': row['name'], 'jd': float(view['cursorJd'] or 0.0),
+                              'date': row.get('date', ''), 'tags': row['tags'],
+                              'note': (event['ref']['chartId'], None) if event.get('ref') else (record_id, event['id']),
+                              # The Events list's rule: a missing library chart cannot be opened.
+                              **({'missing': True} if row.get('missing') else {})})
+        for mark in marks:
+            mark['note'] = _note_excerpt(*mark['note'])
+        return {'ownerDocumentId': owner_id, 'marks': marks}
 
     def search_catalog(self, document_id):
         from webapp.daemon.chart_picker_service import ChartPickerService
@@ -539,11 +855,12 @@ class ChartEventsService:
             tag_match = payload.get('tagMatch') or 'any'
             untagged = payload.get('untagged') is True
             ordered = []
+            views = {}
             for event in events:
-                tags = self.tags.resolve(event.get('tags'))
+                tags = self._event_tags(event, views)
                 event_tag_ids = {tag['id'] for tag in tags}
                 if needle and not any(needle in value.casefold() for value in
-                                      [event['name'], *(tag['name'] for tag in tags)]):
+                                      [self._event_view(event, views)['name'], *(tag['name'] for tag in tags)]):
                     continue
                 if untagged and tags:
                     continue
@@ -555,7 +872,7 @@ class ChartEventsService:
             if sort not in ('date', 'added'):
                 raise ValueError('Unknown event sort')
             if sort == 'date':
-                ordered.sort(key=lambda event: event['nodes'][-1]['cursorJd'])
+                ordered.sort(key=lambda event: self._event_view(event, views)['cursorJd'])
             if payload.get('descending') is True:
                 ordered.reverse()
             offset = max(0, int(payload.get('offset') or 0))
@@ -581,7 +898,11 @@ class ChartEventsService:
         rows = []
         errors = 0
         for event in selected:
-            key = (root_key, _signature(event['nodes']), options_key)
+            try:
+                nodes = self._event_nodes(event)
+            except ValueError:
+                continue  # A missing library chart has nothing to search.
+            key = (root_key, _signature(nodes), options_key)
             with self._search_cache_lock:
                 cached = self._search_cache.get(key)
                 if cached is not None:
@@ -598,9 +919,9 @@ class ChartEventsService:
                         root_chart = chart_factory.chart_from_record(root_record, opts)
                         root_id = shadow._controller.open_document(root_chart, radix=root_chart).document_id
                     parent_id = root_id
-                    for index, node in enumerate(event['nodes']):
+                    for index, node in enumerate(nodes):
                         parent_id = shadow.chart_events._open_node(
-                            parent_id, node, event['name'] if index == len(event['nodes']) - 1 else node['label'])
+                            parent_id, node, event['name'] if index == len(nodes) - 1 else node['label'])
                         created.append(parent_id)
                     chrt = shadow._controller.session(parent_id)['chart_session'].chart
                     catalog = _semantic_search_catalog(chrt)
@@ -615,7 +936,7 @@ class ChartEventsService:
                     chrt, catalog, query.active_placement_clauses(),
                     query.active_aspect_clauses(), query)
                 if matches is not None:
-                    rows.append({**self._summary_row(event), 'matches': matches})
+                    rows.append({**self._summary_row(event, views), 'matches': matches})
             except Exception:
                 errors += 1
             finally:
@@ -626,8 +947,9 @@ class ChartEventsService:
         return {'rows': rows, 'nextOffset': next_offset, 'totalCandidates': total,
                 'errors': errors, 'done': next_offset >= total, 'ownerDocumentId': owner_id}
 
-    def tag_metadata(self, events):
-        resolved = [self.tags.resolve(event.get('tags')) for event in events]
+    def tag_metadata(self, events, views=None):
+        views = {} if views is None else views
+        resolved = [self._event_tags(event, views) for event in events]
         refs = [ref for tags in resolved for ref in tags]
         counts = {}
         for ref in refs:
@@ -636,38 +958,118 @@ class ChartEventsService:
                 'untaggedCount': sum(not tags for tags in resolved)}
 
     def set_tags(self, document_id, event_id, *, tag_ids=None, name=None):
-        owner_id, owner, radix = self.owner(document_id)
-        events = copy.deepcopy(owner.get('saved_events', []))
-        event = next((item for item in events if item['id'] == event_id), None)
+        """Replace one event's tags (or create and add one); a reference edits its library chart."""
+        _, owner, _ = self.owner(document_id)
+        event = next((item for item in owner.get('saved_events', []) if item['id'] == event_id), None)
         if event is None:
             raise ValueError('Unknown saved event')
-        catalog = self.tag_metadata(events)['tagCatalog']
-        available = {tag['id']: tag for tag in catalog}
         ids = list(dict.fromkeys(tag_ids or []))
-        if any(tag_id not in available for tag_id in ids):
-            raise ValueError('Unknown event tag')
+        current = [tag['id'] for tag in self._event_tags(event, {})]
+        result = self.edit_tags(document_id, [event_id], name=name,
+                                add=[tag_id for tag_id in ids if tag_id not in current],
+                                remove=[tag_id for tag_id in current if tag_id not in ids])
+        return {'eventId': event_id, **result, 'tags': result['tags'][event_id]}
+
+    def edit_tags(self, document_id, event_ids, *, add=None, remove=None, name=None):
+        """Add/remove tags (or create and add one) across many events in one durable write.
+
+        Copied events keep their own tags in the radix record. A library
+        reference has none of its own: its edit is written to the library chart,
+        so every Events pane and the Open chart picker show the same tags.
+        """
+        owner_id, owner, radix = self.owner(document_id)
+        events = copy.deepcopy(owner.get('saved_events', []))
+        wanted = list(dict.fromkeys(str(event_id) for event_id in event_ids or []))
+        by_id = {item['id']: item for item in events}
+        if not wanted or any(event_id not in by_id for event_id in wanted):
+            raise ValueError('Unknown saved event')
+        views = {}
+        catalog = self.tag_metadata(events, views)['tagCatalog']
+        available = {tag['id']: tag for tag in catalog}
+        add_ids = list(dict.fromkeys(add or []))
+        remove_ids = set(remove or [])
+        if any(tag_id not in available for tag_id in [*add_ids, *remove_ids]):
+            raise ValueError('Unknown tag')
         if name is not None:
             tag = self.tags.change(name=name, refs=catalog)
             available[tag['id']] = tag
-            if tag['id'] not in ids:
-                ids.append(tag['id'])
-        previous = {tag['id'] for tag in self.tags.resolve(event.get('tags'))}
-        added = [tag_id for tag_id in ids if tag_id not in previous]
-        self.tags.touch(added, refs=available.values())
-        event['tags'] = self.tags.resolve([available[tag_id] for tag_id in ids])
-        self._persist(owner_id, owner, radix, events, tags_changed=bool(added) or name is not None)
-        return {'eventId': event_id, 'tags': event['tags'], **self.tag_metadata(events)}
+            if tag['id'] not in add_ids:
+                add_ids.append(tag['id'])
+            remove_ids.discard(tag['id'])
+        changed = {}
+        references = [by_id[event_id] for event_id in wanted if by_id[event_id].get('ref')]
+        if references:
+            targets = []
+            for event in references:
+                resolved = self.library.resolve(event['ref'])
+                if resolved is None:
+                    raise ValueError('The referenced chart is no longer in the library')
+                targets.append({'source': resolved[0], 'chartId': event['ref']['chartId']})
+            from webapp.daemon.chart_picker_service import chart_picker_service
+            library = chart_picker_service.set_tags(targets, add=add_ids, remove=sorted(remove_ids))['tags']
+            for event in references:
+                changed[event['id']] = library[event['ref']['chartId']]
+            self.library_tags_changed(library)
+        added = set()
+        dirty = False
+        for event_id in wanted:
+            event = by_id[event_id]
+            if event.get('ref'):
+                continue
+            ids = [tag['id'] for tag in self.tags.resolve(event.get('tags'))]
+            before = list(ids)
+            ids = [tag_id for tag_id in ids if tag_id not in remove_ids]
+            for tag_id in add_ids:
+                if tag_id not in ids:
+                    ids.append(tag_id)
+                    added.add(tag_id)
+            if ids != before:
+                event['tags'] = self.tags.resolve([available[tag_id] for tag_id in ids])
+                dirty = True
+            changed[event_id] = self.tags.resolve(event.get('tags'))
+        self.tags.touch(list(added), refs=available.values())
+        if dirty:
+            self._persist(owner_id, owner, radix, events, tags_changed=bool(added) or name is not None)
+        elif name is not None or references:
+            self._tags_changed()
+        return {'tags': changed, **self.tag_metadata(events)}
 
-    def change_tag(self, document_id, tag_id, *, name=None, remove=False):
-        _, owner, _ = self.owner(document_id)
-        refs = self.tag_metadata(owner.get('saved_events', []))['tagCatalog']
+    def set_library_tags(self, charts, *, add=None, remove=None, name=None):
+        """Tag library charts from Open chart or the Events Library section."""
+        from webapp.daemon.chart_picker_service import chart_picker_service
+        result = chart_picker_service.set_tags(charts, add=add, remove=remove, name=name)
+        self.library_tags_changed(result['tags'])
+        self._tags_changed()
+        return result
+
+    def library_tags_changed(self, charts):
+        """Library chart tags changed: Events rows referencing them patch in place, no refetch."""
+        if charts:
+            self.workspace._manager.broadcast_threadsafe({'type': 'library.tags.changed', 'charts': charts})
+
+    def remove_many(self, document_id, event_ids):
+        """Remove several saved events in one durable write; their notes are kept."""
+        owner_id, owner, radix = self.owner(document_id)
+        events = copy.deepcopy(owner.get('saved_events', []))
+        wanted = set(str(event_id) for event_id in event_ids or [])
+        if not wanted or not wanted <= {item['id'] for item in events}:
+            raise ValueError('Unknown saved event')
+        self._persist(owner_id, owner, radix, [item for item in events if item['id'] not in wanted])
+        return {'ok': True, 'ownerDocumentId': owner_id, 'removed': sorted(wanted)}
+
+    def change_tag(self, document_id=None, tag_id=None, *, name=None, remove=False):
+        """Rename or delete a registry tag; it changes on every chart and event at once."""
+        refs = []
+        if document_id:
+            _, owner, _ = self.owner(document_id)
+            refs = self.tag_metadata(owner.get('saved_events', []))['tagCatalog']
         tag = self.tags.change(tag_id=tag_id, name=name, remove=remove, refs=refs)
         self._tags_changed(refresh_rows=True)
         return {'tag': tag, 'tagCatalog': self.tags.catalog(refs), 'catalogVersion': self.tags.catalog_version}
 
     def _tags_changed(self, *, refresh_rows=False):
         self.workspace._manager.broadcast_threadsafe({
-            'type': 'chart.event-tags.changed', 'tagCatalog': self.tags.catalog(),
+            'type': 'tags.changed', 'tagCatalog': self.tags.catalog(),
             'catalogVersion': self.tags.catalog_version,
         })
         if not refresh_rows:
@@ -691,6 +1093,8 @@ class ChartEventsService:
             if not clean_name:
                 raise ValueError('An event needs a name')
             event['name'] = clean_name
+            if event.get('ref'):
+                event['customName'] = True
         self._persist(owner_id, owner, radix, events)
         if not remove:
             for session in self.workspace._controller._runtime.values():
@@ -713,6 +1117,8 @@ class ChartEventsService:
                 workspace._controller.activate_document(doc_id)
                 return workspace._attach_full_snapshot({'ok': True, 'documentId': doc_id,
                     'activeDocumentId': doc_id, 'documents': workspace._tree_payload()}, doc_id)
+        nodes = self._event_nodes(event)
+        name = self._summary_row(event)['name']
         parent_id = owner_id
         controller = workspace._controller
         previous_ids = set(controller._runtime)
@@ -720,8 +1126,8 @@ class ChartEventsService:
         listener = controller._on_event
         controller.set_event_listener(None)
         try:
-            for index, node in enumerate(event['nodes']):
-                parent_id = self._open_node(parent_id, node, event['name'] if index == len(event['nodes']) - 1 else node['label'])
+            for index, node in enumerate(nodes):
+                parent_id = self._open_node(parent_id, node, name if index == len(nodes) - 1 else node['label'])
         except Exception:
             for doc_id in set(controller._runtime) - previous_ids:
                 if controller.session(doc_id) is not None:
@@ -736,7 +1142,9 @@ class ChartEventsService:
         session['saved_event_owner'] = owner_id
         session['saved_event_signature'] = _signature(self._nodes(parent_id, owner_id))
         session['saved_event_source_signature'] = event.get('signature')
-        session['saved_event_name'] = event['name']
+        session['saved_event_name'] = name
+        if event.get('ref'):
+            session['saved_event_reference'] = event['ref']['chartId']
         workspace._controller._sync_runtime_title(session)
         tree = workspace._tree_payload()
         workspace._manager.broadcast_threadsafe({'type': 'documents.changed', 'tree': tree})
@@ -756,6 +1164,14 @@ class ChartEventsService:
             chrt = chart_factory.chart_from_record(node['chart'], opts)
             node['binding'] = self._transit_node(chrt, workspace._parent_radix(parent_id), label)['binding']
         display = tuple(node['display'])
+        # "Sub charts as biwheels" applies to a replayed event as to any live
+        # child open: a derived node opens as a biwheel when the option is on.
+        # With the option off the saved view is replayed unchanged.
+        compound_default = workspace._subcharts_open_compound_default()
+        view_mode = node['viewMode']
+        if (compound_default and node.get('feature') and not node.get('independentRadix')
+                and not node.get('participants')):
+            view_mode = chart_session.ChartSession.COMPOUND
         comparison = chart_factory.chart_from_record(node['comparison'], opts) if node.get('comparison') else None
         if node.get('comparisonRole') == 'parent':
             comparison = workspace._controller._comparison_chart_for_parent(workspace._controller.session(parent_id))
@@ -799,7 +1215,7 @@ class ChartEventsService:
                 radix=chrt if node.get('independentRadix') else workspace._parent_radix(parent_id),
                 parent_document_id_override=parent_id,
                 session_label=label, display_datetime=display,
-                comparison_chart=comparison, view_mode=node['viewMode'],
+                comparison_chart=comparison, view_mode=view_mode,
                 navigation_units=tuple(node['navigationUnits']) or ('day', 'hour', 'minute', 'second'),
                 launcher_kind=node['launcher'], supplementary_feature_kind=node['feature'], dirty=False)
             doc_id = document.document_id
@@ -827,7 +1243,9 @@ class ChartEventsService:
         if isinstance(stepper, SupplementaryStepper):
             stepper._initial_binding_payload = copy.deepcopy(session.get('supplementary_binding'))
             stepper._initial_parent_source_datetime = session.get('parent_source_datetime')
-        cs.view_mode = node['viewMode']
+        if not (compound_default and cs.view_mode == chart_session.ChartSession.COMPOUND):
+            # A live opener that chose the biwheel under the option keeps it.
+            cs.view_mode = view_mode
         if workspace._is_at_visual_session(session):
             workspace._sync_ascensional_session_metadata(session)
         workspace._controller._sync_runtime_title(session)

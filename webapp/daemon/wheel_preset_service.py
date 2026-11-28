@@ -23,7 +23,7 @@ from webapp.daemon.file_transaction import exclusive_file_transaction
 from webapp.daemon.wheel_factory import PROFILES, factory_wheel_composition, factory_wheel_presentation
 from webapp.daemon.wheel_composition import ARCHETYPES, validate_compositions
 from webapp.daemon.wheel_geometry_ownership import geometry_for_layout, is_geometry_key
-from webapp.daemon.style_authoring_service import validate_authoring_override
+from webapp.daemon.style_authoring_service import strip_symbol_font_overrides, validate_authoring_override
 from webapp.daemon.style_profile_service import _validate_token_value
 from webapp.daemon.style_profile_catalog_generated import STYLE_PROFILE_TOKENS
 
@@ -33,6 +33,14 @@ FILENAME = 'wheel-presets.json'
 _NAME_KEYS = {'classic': 'ClassicWheel', 'compact': 'CompactWheel', 'anglo': 'AngloWheel',
               'houses': 'HouseWheel', 'cusps': 'CuspWheel'}
 VISIBILITY_FIELDS = {'houses': 'houses', 'terms': 'showterms', 'decans': 'showdecans'}
+RINGS_OWN_ON_OFF = 'ringsOwnOnOff'
+# Per wheel type, the named style a theme's wheel was copied from: its id and
+# a frozen copy of the wheel it brought, so Revert returns there even after
+# the style is edited or deleted. Kept next to the designs, never in them.
+WHEEL_ORIGINS = 'origins'
+# Writing a wheel without naming an origin keeps the one recorded.
+KEEP_WHEEL_ORIGIN = object()
+REMOVE_WHEEL_ORIGIN = object()
 logger = logging.getLogger(__name__)
 _APPEARANCE_TOKENS = {spec['cssVar']: (key, spec) for key, spec in STYLE_PROFILE_TOKENS.items()
                       if key.startswith('renderer.wheel.') and not is_geometry_key(key)}
@@ -151,6 +159,12 @@ def _appearance(layout, value):
     """
     if not isinstance(value, Mapping):
         raise WheelPresetError('wheel appearance must be an object')
+    # Symbol glyph fonts are the app-wide Glyphs option, not wheel paint.
+    cleaned, stripped = strip_symbol_font_overrides({'appearance': value})
+    if stripped:
+        logging.getLogger(__name__).info(
+            'wheel %s appearance: dropped symbol font overrides %s', layout, ', '.join(stripped))
+        value = cleaned['appearance']
     result = {}
     for key, item in value.items():
         if not isinstance(key, str) or is_geometry_key(key):
@@ -202,17 +216,139 @@ def validate_theme_geometry(value):
         result[key] = {'overrides': _overrides(design.get('overrides', {})),
                        'composition': _composition(key, design.get('composition')),
                        **({'appearance': _appearance(key, design['appearance'])} if 'appearance' in design else {})}
-    return {'schemaVersion': 1, 'layout': layout, 'designs': result}
+    # ``ringsOwnOnOff``: each ring's ``enabled`` is the theme's ring on/off
+    # (no legacy wheelVisibility laid over it); see fold_wheel_visibility.
+    origins = _wheel_origins(value.get(WHEEL_ORIGINS))
+    return {'schemaVersion': 1, 'layout': layout, 'designs': result,
+            **({RINGS_OWN_ON_OFF: True} if value.get(RINGS_OWN_ON_OFF) is True else {}),
+            **({WHEEL_ORIGINS: origins} if origins else {})}
+
+
+def _wheel_origins(value):
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping) or any(key not in PROFILES for key in value):
+        raise WheelPresetError('invalid theme wheel origins')
+    result = {}
+    for layout, origin in value.items():
+        if not isinstance(origin, Mapping) or not isinstance(origin.get('styleId'), str) \
+                or not 1 <= len(origin['styleId']) <= 128 or not isinstance(origin.get('design'), Mapping):
+            raise WheelPresetError('invalid theme wheel origin')
+        design = origin['design']
+        result[layout] = {'styleId': origin['styleId'], 'design': {
+            'overrides': _overrides(design.get('overrides', {})),
+            'composition': _composition(layout, design.get('composition')),
+            **({'appearance': _appearance(layout, design['appearance'])} if 'appearance' in design else {})}}
+    return result
+
+
+def wheel_origin(geometry, layout):
+    """The origin a theme recorded for one wheel type, or None."""
+    return deepcopy(((geometry or {}).get(WHEEL_ORIGINS) or {}).get(layout))
+
+
+def with_wheel_origin(geometry, layout, origin):
+    """``geometry`` with ``layout``'s origin set (``None`` removes it)."""
+    origins = dict((geometry or {}).get(WHEEL_ORIGINS) or {})
+    if origin is None:
+        origins.pop(layout, None)
+    else:
+        origins[layout] = deepcopy(origin)
+    result = {key: value for key, value in geometry.items() if key != WHEEL_ORIGINS}
+    return {**result, **({WHEEL_ORIGINS: origins} if origins else {})}
 
 
 def factory_theme_geometry(layout=None):
     """A complete pristine wheel snapshot for a theme without saved geometry."""
     if layout is not None:
         _layout(layout)
-    return validate_theme_geometry({'schemaVersion': 1, 'layout': layout, 'designs': {
+    return validate_theme_geometry({'schemaVersion': 1, 'layout': layout, RINGS_OWN_ON_OFF: True, 'designs': {
         key: {'overrides': {}, 'composition': factory_wheel_composition(key)}
         for key in PROFILES
     }})
+
+
+def with_anglo_terms_on(profile):
+    """Wheel document move version 3: the Anglo wheel shows the terms ring.
+
+    Returns a copy of ``profile`` whose recorded Anglo terms switch (its
+    ``wheelVisibility.anglo.terms`` and the terms ring of its Anglo geometry)
+    is on. Other layouts, other rings and every other field are untouched; a
+    profile that records nothing for Anglo terms is returned unchanged.
+    """
+    result = deepcopy(profile)
+    if not isinstance(result, dict) or result.get('scope') == 'app':
+        return result
+    visibility = result.get('wheelVisibility')
+    anglo = visibility.get('anglo') if isinstance(visibility, dict) else None
+    if isinstance(anglo, dict) and 'terms' in anglo and anglo['terms'] is not True:
+        anglo['terms'] = True
+    geometry = result.get('wheelGeometry')
+    designs = geometry.get('designs') if isinstance(geometry, dict) else None
+    design = designs.get('anglo') if isinstance(designs, dict) else None
+    composition = design.get('composition') if isinstance(design, dict) else None
+    for ring in (composition or {}).get('rings') or ():
+        if isinstance(ring, dict) and ring.get('archetypeId') == 'terms' and ring.get('enabled') is not True:
+            ring['enabled'] = True
+    return result
+
+
+def fold_wheel_visibility(geometry, visibility):
+    """A theme's wheel with its legacy ``wheelVisibility`` folded into ring ``enabled``.
+
+    One truth for a theme's ring on/off: each ring's ``enabled`` in
+    ``designs[layout].composition``. Before, the drawn ring was the saved
+    visibility (factory flags for anything it did not record) laid over the
+    geometry; folding writes exactly that, so the published wheel is
+    unchanged. ``geometry`` may be partial or None (factory). Returns
+    ``(geometry, leftover)``: the folded geometry (a layout is added only when
+    its folded design differs from the factory one) and the visibility of any
+    layout whose folded rings would not validate (kept, never lost; readers
+    still lay it over the geometry).
+    """
+    base = validate_theme_geometry(geometry) if geometry else {
+        'schemaVersion': 1, 'layout': None, 'designs': {}}
+    factory = factory_theme_geometry()['designs']
+    defaults = factory_theme_visibility()
+    raw = visibility if isinstance(visibility, Mapping) else {}
+    designs, leftover = dict(base['designs']), {}
+    for layout in PROFILES:
+        design = designs.get(layout) or deepcopy(factory[layout])
+        flags = {**defaults[layout], **dict(raw.get(layout) or {})}
+        folded = WheelPresetStore._visible_composition({'visibility': {layout: flags}}, layout, design['composition'])
+        try:
+            folded = _composition(layout, folded)
+        except ValueError:
+            if layout in raw:
+                leftover[layout] = deepcopy(dict(raw[layout]))
+            continue
+        candidate = {**design, 'composition': folded}
+        if layout in designs or candidate != factory[layout]:
+            designs[layout] = candidate
+    if not designs:
+        return None, leftover
+    return validate_theme_geometry({**base, 'designs': designs, RINGS_OWN_ON_OFF: True}), leftover
+
+
+def theme_wheel_geometry(profile):
+    """A theme's complete wheel whose ring ``enabled`` is what it draws.
+
+    Folds a legacy (unmarked) wheel on the fly; a layout whose fold could not
+    validate keeps its visibility laid over the geometry, as before.
+    """
+    profile = profile or {}
+    raw = profile.get('wheelGeometry')
+    leftover = profile.get('wheelVisibility') if isinstance(profile.get('wheelVisibility'), Mapping) else {}
+    if raw and not raw.get(RINGS_OWN_ON_OFF):
+        raw, leftover = fold_wheel_visibility(raw, leftover)
+    geometry = complete_theme_geometry(raw) if raw else factory_theme_geometry()
+    defaults = factory_theme_visibility()
+    for layout, flags in (leftover or {}).items():
+        if layout in geometry['designs'] and isinstance(flags, Mapping):
+            design = geometry['designs'][layout]
+            geometry['designs'][layout] = {**design, 'composition': WheelPresetStore._visible_composition(
+                {'visibility': {layout: {**defaults[layout], **dict(flags)}}}, layout, design['composition'])}
+    return geometry
 
 
 def factory_theme_visibility():
@@ -230,10 +366,14 @@ def complete_theme_geometry(value):
     """Fill an older partial theme snapshot from immutable factory designs."""
     incoming = validate_theme_geometry(value)
     factory = factory_theme_geometry(incoming['layout'])
-    return {
+    result = {
         **factory,
         'designs': {**factory['designs'], **incoming['designs']},
+        **({WHEEL_ORIGINS: incoming[WHEEL_ORIGINS]} if WHEEL_ORIGINS in incoming else {}),
     }
+    if not incoming.get(RINGS_OWN_ON_OFF):
+        result.pop(RINGS_OWN_ON_OFF, None)
+    return result
 
 
 class WheelPresetStore:
@@ -262,11 +402,20 @@ class WheelPresetStore:
         return self._state['revision']
 
     @staticmethod
+    def _legacy_fields():
+        """Fields only builds before the theme document read (selection
+        labels, parked working copies, visibility). Never read, validated or
+        maintained here; a folder's values are kept verbatim as the backup of
+        its pre-document wheels (an older build that finds a stale one opens
+        the catalog read-only and keeps the file)."""
+        return {'selected': {key: f'factory.{key}' for key in PROFILES},
+                'workingCopies': {}, 'visibility': {}}
+
+    @staticmethod
     def _empty():
         return {'schemaVersion': SCHEMA_VERSION, 'revision': 0, 'presets': {},
-                'selected': {key: f'factory.{key}' for key in PROFILES},
-                'workingCopies': {}, 'visibility': {}, 'migrationSources': {},
-                'currentMigrated': False}
+                **WheelPresetStore._legacy_fields(), 'migrationSources': {},
+                'currentMigrated': False, 'documentMigrated': False}
 
     def _load(self):
         try:
@@ -278,9 +427,7 @@ class WheelPresetStore:
                 raise WheelPresetError('unsupported wheel preset store')
             normalized = self._empty()
             normalized.update(state)
-            if (any(not isinstance(normalized[key], Mapping) for key in
-                    ('presets', 'selected', 'workingCopies', 'migrationSources'))
-                    or set(normalized['selected']) != set(PROFILES)
+            if (any(not isinstance(normalized[key], Mapping) for key in ('presets', 'migrationSources'))
                     or type(normalized['currentMigrated']) is not bool):
                 raise WheelPresetError('invalid wheel preset store structure')
             for identity, preset in normalized['presets'].items():
@@ -295,17 +442,6 @@ class WheelPresetStore:
                     self._validate_visibility({layout: preset['visibility']})
                 if 'themeVisibility' in preset:
                     self._validate_visibility({layout: preset['themeVisibility']})
-            for layout, identity in normalized['selected'].items():
-                if self._preset(normalized, identity)['layout'] != _layout(layout):
-                    raise WheelPresetError('preset layout mismatch')
-            for identity, draft in normalized['workingCopies'].items():
-                preset = self._preset(normalized, identity)
-                draft['overrides'] = _overrides(draft['overrides'])
-                draft['composition'] = _composition(preset['layout'], draft['composition'])
-                if 'appearance' in draft:
-                    draft['appearance'] = _appearance(preset['layout'], draft['appearance'])
-                if 'visibility' in draft:
-                    self._validate_visibility({preset['layout']: draft['visibility']})
             for source in normalized['migrationSources'].values():
                 if not isinstance(source, Mapping) or not isinstance(source.get('refs'), Mapping):
                     raise WheelPresetError('invalid wheel preset migration source')
@@ -315,7 +451,6 @@ class WheelPresetStore:
                     # of the migrated named copy.
                     if not isinstance(identity, str):
                         raise WheelPresetError('invalid wheel preset migration reference')
-            self._validate_visibility(normalized['visibility'])
             return normalized
         except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
             raise WheelPresetError('invalid wheel preset store; original file preserved') from exc
@@ -332,33 +467,9 @@ class WheelPresetStore:
             return _traditional()
         if identity in {f'factory.{key}' for key in PROFILES}:
             return _factory(identity.split('.', 1)[1])
-        if identity not in state['presets']:
-            raise WheelPresetError('unknown wheel preset')
-        return state['presets'][identity]
-
-    @classmethod
-    def _draft(cls, state, layout):
-        identity = state['selected'][layout]
-        preset = cls._preset(state, identity)
-        draft = deepcopy(state['workingCopies'].get(identity) or {
-            'overrides': preset['overrides'], 'composition': preset['composition']})
-        if 'appearance' not in draft and 'appearance' in preset:
-            draft['appearance'] = deepcopy(preset['appearance'])
-        draft['sourcePresetId'] = identity
-        # A named wheel saves its switches as well as its structure. Keep
-        # factory/theme display switches independent, but let a named wheel's
-        # Save and Revert controls react to visibility-only edits.
-        visibility_dirty = False
-        if identity.startswith('user.'):
-            saved_flags = {ring['archetypeId']: ring['enabled'] for ring in preset['composition']['rings']}
-            saved_flags.update(preset.get('visibility', {}))
-            visible = cls._visible_composition(state, layout, draft['composition'])
-            visibility_dirty = any(saved_flags.get(ring['archetypeId']) != ring['enabled']
-                                   for ring in visible['rings'])
-        draft['dirty'] = (draft['overrides'] != preset['overrides']
-                          or _shape(draft['composition']) != _shape(preset['composition'])
-                          or visibility_dirty)
-        return draft
+        if identity in state['presets']:
+            return state['presets'][identity]
+        raise WheelPresetError('unknown wheel preset')
 
     @staticmethod
     def _visible_composition(state, layout, composition):
@@ -377,21 +488,6 @@ class WheelPresetStore:
             return originals + [{key: preset[key] for key in ('id', 'name', 'layout', 'factory')}
                 for preset in _named_factories()] + [{key: preset[key] for key in ('id', 'name', 'layout', 'factory')}
                 for identity, preset in self._state['presets'].items() if identity.startswith('user.')]
-
-    def payload(self):
-        with self._lock:
-            drafts = {layout: self._draft(self._state, layout) for layout in PROFILES}
-            for layout, draft in drafts.items():
-                draft['composition'] = self._visible_composition(self._state, layout, draft['composition'])
-                drafts[layout] = _appearance_roles(draft)
-            return deepcopy({'schemaVersion': SCHEMA_VERSION, 'revision': self._state['revision'],
-                             'presets': [_factory(key) for key in PROFILES] + list(_named_factories()) + [_appearance_roles(preset) for identity, preset in self._state['presets'].items() if identity.startswith('user.')],
-                             'activePresets': {key: _appearance_roles(self._preset(self._state, self._state['selected'][key])) for key in PROFILES},
-                             'selected': self._state['selected'], 'drafts': drafts,
-                             'loadError': self._load_error})
-
-    def effective(self, layout):
-        return self.payload()['drafts'][_layout(layout)]
 
     @contextmanager
     def _transaction(self):
@@ -432,156 +528,103 @@ class WheelPresetStore:
                 raise
         self._state = state
 
-    def mutate(self, action, layout, *, base_revision, preset_id=None, name=None,
-               overrides=None, composition=None, appearance=None):
+    def document_migration(self):
+        """Version of the one-time theme-document move this folder has run.
+
+        The first move only set ``documentMigrated``; it counts as version 1.
+        """
+        with self._lock:
+            version = self._state.get('documentMigration')
+            if type(version) is int:
+                return version
+            return 1 if self._state.get('documentMigrated') is True else 0
+
+    def mark_document_migration(self, version):
+        with self._transaction() as state:
+            state['documentMigration'] = int(version)
+            # Older builds read only the boolean; keep them from rerunning
+            # their own (adopting) move.
+            state['documentMigrated'] = True
+            self._commit(state)
+
+    def bump(self):
+        """Advance the published wheel revision; nothing else changes."""
+        with self._transaction() as state:
+            # Any difference makes _commit write; it then sets the next revision.
+            state['revision'] = -1
+            self._commit(state)
+        return self.revision
+
+    def catalog_presets(self):
+        """Every named style as a full record: originals, named factories, user styles."""
+        with self._lock:
+            return deepcopy([_appearance_roles(preset) for preset in
+                             [_factory(key) for key in PROFILES] + list(_named_factories())
+                             + [preset for identity, preset in self._state['presets'].items()
+                                if identity.startswith('user.')]])
+
+    @staticmethod
+    def theme_entry(layout, design):
+        """The theme's own wheel for a layout, shown like a style entry."""
+        layout = _layout(layout)
+        return _appearance_roles({**_factory(layout), 'id': f'working.{layout}', 'factory': False,
+                                  **{field: deepcopy(design[field]) for field in ('overrides', 'composition', 'appearance')
+                                     if field in design}})
+
+    def save_style(self, layout, design, *, name=None, preset_id=None, appearance=None):
+        """Save a theme's wheel as a named style (new, or over a user style).
+
+        Catalog only: no theme, draft or style label changes."""
         layout = _layout(layout)
         with self._transaction() as state:
-            if type(base_revision) is not int or base_revision != state['revision']:
-                raise WheelPresetConflict(self.payload())
-            identity = state['selected'][layout]
-            if appearance is not None and action != 'save':
-                raise WheelPresetError('wheel appearance capture requires save')
-            if action == 'select':
-                # Resume the theme's modification of this presentation. Compact
-                # and Traditional share a layout but remain distinct choices.
-                theme_id = f'working.{layout}'
-                if preset_id in (f'factory.{layout}', 'factory.traditional-morinus', 'factory.vintage-magazine', 'factory.theorem') and theme_id in state['presets']:
-                    target = self._preset(state, preset_id)
-                    themed = state['workingCopies'].get(theme_id) or state['presets'][theme_id]
-                    if target['layout'] == layout and target['overrides'].get('wheel.presentation') == themed['overrides'].get('wheel.presentation'):
-                        preset_id = theme_id
-                if identity.startswith('working.'):
-                    parked = self._draft(state, layout)
-                    state['workingCopies'][identity] = {key: parked[key] for key in ('overrides', 'composition')}
-                    state['workingCopies'][identity]['visibility'] = deepcopy(state['visibility'].get(layout, {}))
-                target_preset = self._preset(state, preset_id)
-                if target_preset['layout'] != layout:
-                    raise WheelPresetError('preset layout mismatch')
-                state['selected'][layout] = preset_id
-                preset_visibility = state['workingCopies'].get(preset_id, {}).get(
-                    'visibility', target_preset.get('visibility', target_preset.get('themeVisibility')))
-                if preset_visibility is not None:
-                    state['visibility'][layout] = deepcopy(preset_visibility)
-            elif action == 'patch':
-                draft = self._draft(state, layout)
-                if overrides is not None:
-                    if not isinstance(overrides, Mapping):
-                        raise WheelPresetError('wheel overrides patch must be an object')
-                    merged = dict(draft['overrides'])
-                    for key, value in overrides.items():
-                        if not is_geometry_key(key):
-                            raise WheelPresetError('wheel preset accepts geometry only')
-                        if value is None:
-                            merged.pop(key, None)
-                        else:
-                            merged.update(_overrides({key: value}))
-                    draft['overrides'] = merged
-                if composition is not None:
-                    incoming = _composition(layout, composition)
-                    previous = {ring['instanceId']: ring for ring in draft['composition']['rings']}
-                    visible = {ring['instanceId']: ring for ring in self._visible_composition(state, layout, draft['composition'])['rings']}
-                    flags = state['visibility'].setdefault(layout, {})
-                    same_shape = _shape(incoming) == _shape(draft['composition'])
-                    for ring in incoming['rings']:
-                        old = previous.get(ring['instanceId'])
-                        if old:
-                            if ring['enabled'] != visible[ring['instanceId']]['enabled']:
-                                flags[ring['archetypeId']] = ring['enabled']
-                            if same_shape:
-                                ring['enabled'] = old['enabled']
-                        else:
-                            # Re-adding an instance is explicit inclusion; a
-                            # removed predecessor's hidden flag must not win.
-                            flags[ring['archetypeId']] = ring['enabled']
-                    incoming['customized'] = _shape(incoming) != _shape(_factory(layout)['composition'])
-                    draft['composition'] = incoming
-                state['workingCopies'][identity] = {'overrides': draft['overrides'], 'composition': draft['composition']}
-                if identity.startswith('working.'):
-                    state['workingCopies'][identity]['visibility'] = deepcopy(state['visibility'].get(layout, {}))
-            elif action == 'save':
-                draft = self._draft(state, layout)
-                if name is not None and (not isinstance(name, str) or not name.strip() or len(name.strip()) > 80):
+            if name is not None:
+                if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
                     raise WheelPresetError('wheel preset name must contain 1 to 80 characters')
-                # A supplied name means Save as; an unnamed user Save updates
-                # that explicit user preset. The request revision protects the
-                # target from a concurrent selection change; do not silently
-                # redirect Save to whichever identity happens to be ambient.
-                target_identity = preset_id or identity
-                source = self._preset(state, target_identity)
-                if source['layout'] != layout:
-                    raise WheelPresetError('preset layout mismatch')
-                # Factories and private theme snapshots can only produce a
-                # named copy; only public user slots are replaceable in place.
-                if not target_identity.startswith('user.') and not name:
-                    raise WheelPresetError('save a factory wheel as a named user preset')
-                target = f'user.{uuid.uuid4().hex}' if name else target_identity
-                state['presets'][target] = {'id': target, 'name': name.strip() if name else source['name'],
-                                            'layout': layout, 'factory': False, 'overrides': draft['overrides'],
-                                            'composition': draft['composition'],
-                                            **({'appearance': _appearance(layout, appearance)} if appearance is not None
-                                               else {'appearance': deepcopy(draft['appearance'])} if 'appearance' in draft else {}),
-                                            'visibility': {ring['archetypeId']: ring['enabled'] for ring in
-                                                           self._visible_composition(state, layout, draft['composition'])['rings']}}
-                state['selected'][layout] = target
-                state['workingCopies'].pop(target, None)
-                if identity != target:
-                    state['workingCopies'].pop(identity, None)
-                if not identity.startswith('user.'):
-                    # The edits now have a durable user identity. Returning to
-                    # the protected factory must show the original again.
-                    state['workingCopies'].pop(identity, None)
-            elif action == 'revert':
-                state['workingCopies'].pop(identity, None)
-                source = self._preset(state, identity)
-                visibility = source.get('visibility', source.get('themeVisibility'))
-                if visibility is not None:
-                    state['visibility'][layout] = deepcopy(visibility)
-            elif action == 'restore-factory':
-                # Selecting a preset normally resumes its parked draft. An
-                # explicit restore must instead recover the pristine original
-                # in one transaction, while preserving saved user designs.
-                factory_id = f'factory.{layout}'
-                state['visibility'][layout] = factory_theme_visibility()[layout]
-                state['workingCopies'].pop(factory_id, None)
-                theme_id = f'working.{layout}'
-                if theme_id in state['presets']:
-                    factory = _factory(layout)
-                    state['workingCopies'][theme_id] = {key: deepcopy(factory[key]) for key in ('overrides', 'composition')}
-                    state['workingCopies'][theme_id]['visibility'] = deepcopy(state['visibility'].get(layout, {}))
-                    state['selected'][layout] = theme_id
-                else:
-                    state['selected'][layout] = factory_id
-            elif action == 'delete':
-                target = preset_id or identity
-                preset = self._preset(state, target)
-                if preset['factory']:
-                    raise WheelPresetError('factory wheel presets cannot be deleted')
-                if preset['layout'] != layout:
-                    raise WheelPresetError('preset layout mismatch')
-                if not target.startswith('user.') and not target.startswith('migrated.'):
-                    raise WheelPresetError('only saved wheel presets can be deleted')
-                del state['presets'][target]
-                state['workingCopies'].pop(target, None)
-                if identity == target:
-                    state['selected'][layout] = f'factory.{layout}'
+                target = f'user.{uuid.uuid4().hex}'
             else:
-                raise WheelPresetError('unknown wheel preset action')
-            if action == 'select' and state['selected'][layout] == f'factory.{layout}':
-                # Loading an original includes its instruments. Stale theme
-                # visibility must not silently turn Anglo into another recipe.
-                # The established Houses/Terms/Decans display controls remain
-                # independent of this explicit preset action.
-                state['visibility'][layout] = {
-                    key: value for key, value in state['visibility'].get(layout, {}).items()
-                    if key in VISIBILITY_FIELDS
-                }
+                if not isinstance(preset_id, str) or not preset_id.startswith('user.'):
+                    raise WheelPresetError('save a factory wheel as a named user preset')
+                if self._preset(state, preset_id)['layout'] != layout:
+                    raise WheelPresetError('preset layout mismatch')
+                target = preset_id
+            previous = state['presets'].get(target, {})
+            paint = appearance if appearance is not None else design.get('appearance')
+            state['presets'][target] = {
+                'id': target, 'name': name.strip() if name is not None else previous['name'],
+                'layout': layout, 'factory': False,
+                'overrides': _overrides(design['overrides']),
+                'composition': _composition(layout, design['composition']),
+                **({'appearance': _appearance(layout, paint)} if paint is not None else {}),
+            }
+            # A copy for reuse: the label of the style each wheel came from
+            # stays (the theme's wheel was not taken from this one).
             self._commit(state)
-        return self.payload()
+            return target
 
-    def capture_theme_geometry(self, layout):
+    def delete_style(self, layout, preset_id):
+        layout = _layout(layout)
+        with self._transaction() as state:
+            preset = self._preset(state, preset_id)
+            if preset['factory']:
+                raise WheelPresetError('factory wheel presets cannot be deleted')
+            if preset['layout'] != layout:
+                raise WheelPresetError('preset layout mismatch')
+            if not preset_id.startswith('user.') and not preset_id.startswith('migrated.'):
+                raise WheelPresetError('only saved wheel presets can be deleted')
+            del state['presets'][preset_id]
+            self._commit(state)
+
+    def template_design(self, preset_id, layout):
+        """A catalog wheel style as a design a theme copies; never a live link."""
+        layout = _layout(layout)
+        if not isinstance(preset_id, str) or preset_id.startswith('working.'):
+            raise WheelPresetError('unknown wheel preset')
         with self._lock:
-            return validate_theme_geometry({'schemaVersion': 1, 'layout': layout, 'designs': {
-                key: self._draft(self._state, key) for key in PROFILES}})
+            preset = self._preset(self._state, preset_id)
+            if preset['layout'] != layout:
+                raise WheelPresetError('preset layout mismatch')
+            return deepcopy({field: preset[field] for field in ('overrides', 'composition', 'appearance')
+                             if field in preset})
 
     def migrated_theme_geometry(self, source_id, refs, layout=None, *, fallback_source_id=None):
         """Recover migration-time geometry even if its generated entry was deleted."""
@@ -607,64 +650,13 @@ class WheelPresetStore:
                                     'composition': source.get('compositions', {}).get(key) or factory_wheel_composition(key)}
                 else:
                     identity = refs.get(key, f'factory.{key}')
-                    preset = self._preset(self._state, identity)
+                    try:
+                        preset = self._preset(self._state, identity)
+                    except WheelPresetError:
+                        # A legacy ref to a style deleted since: the factory baseline.
+                        preset = _factory(key)
                     designs[key] = {field: preset[field] for field in ('overrides', 'composition', 'appearance') if field in preset}
             return validate_theme_geometry({'schemaVersion': 1, 'layout': active, 'designs': designs})
-
-    def apply_theme_geometry(self, value):
-        snapshot = complete_theme_geometry(value)
-        with self._transaction() as state:
-            before = deepcopy(state)
-            for key, design in snapshot['designs'].items():
-                # Private working slots protect both named presets and parked
-                # factory drafts. Applying a theme never publishes a new style.
-                factory = _factory(key)
-                if design == {k: factory[k] for k in ('overrides', 'composition')} and f'factory.{key}' not in state['workingCopies']:
-                    state['selected'][key] = f'factory.{key}'
-                else:
-                    identity = f'working.{key}'
-                    state['presets'][identity] = {**factory, **deepcopy(design), 'id': identity, 'factory': False}
-                    state['workingCopies'].pop(identity, None)
-                    state['selected'][key] = identity
-            self._commit(state)
-            return before != state
-
-    def apply_theme_snapshot(self, geometry, visibility):
-        """Replace the complete wheel state when selecting a theme.
-
-        Theme changes are a discard boundary for unsaved wheel drafts. Saved
-        user presets remain in the catalog, while every active layout and ring
-        visibility value comes solely from the selected theme (or its factory
-        fallback), never from the previously selected theme.
-        """
-        snapshot = complete_theme_geometry(geometry)
-        defaults = factory_theme_visibility()
-        self._validate_visibility(visibility or {})
-        resolved_visibility = {
-            layout: {**defaults[layout], **dict((visibility or {}).get(layout, {}))}
-            for layout in PROFILES
-        }
-        with self._transaction() as state:
-            before = deepcopy(state)
-            state['workingCopies'] = {}
-            for key, design in snapshot['designs'].items():
-                factory = _factory(key)
-                if design == {field: factory[field] for field in ('overrides', 'composition')}:
-                    state['presets'].pop(f'working.{key}', None)
-                    state['selected'][key] = f'factory.{key}'
-                else:
-                    identity = f'working.{key}'
-                    state['presets'][identity] = {
-                        **factory,
-                        **deepcopy(design),
-                        'id': identity,
-                        'factory': False,
-                        'themeVisibility': deepcopy(resolved_visibility[key]),
-                    }
-                    state['selected'][key] = identity
-            state['visibility'] = resolved_visibility
-            self._commit(state)
-            return before != state
 
     @staticmethod
     def _validate_visibility(value):
@@ -675,18 +667,6 @@ class WheelPresetStore:
             if not isinstance(flags, Mapping) or any(kind not in ARCHETYPES or type(enabled) is not bool
                                                      or (kind == 'hub' and not enabled) for kind, enabled in flags.items()):
                 raise WheelPresetError('invalid wheel visibility')
-
-    def visibility(self):
-        with self._lock:
-            return deepcopy(self._state['visibility'])
-
-    def apply_visibility(self, value):
-        self._validate_visibility(value)
-        with self._transaction() as state:
-            for layout, flags in value.items():
-                state['visibility'][layout] = {**state['visibility'].get(layout, {}), **flags}
-            self._commit(state)
-        return self.payload()
 
     def ensure_migrated_profile(self, profile_id, name, compositions, overrides, layout=None):
         """Archive a legacy geometry source once; never overwrite user edits."""
@@ -714,30 +694,23 @@ class WheelPresetStore:
             return deepcopy(refs)
 
     def migrate_current(self, opts, overrides=None, name=None):
+        """Archive the pre-catalog global wheel once (a migration receipt)."""
         if self._state['currentMigrated']:
             return
         recipes = deepcopy(getattr(opts, 'wheel_compositions', {}) or {})
-        refs = self.ensure_migrated_profile('legacy-current', name, recipes, overrides or {})
+        self.ensure_migrated_profile('legacy-current', name, recipes, overrides or {})
         with self._transaction() as state:
             if not state['currentMigrated']:
-                state['selected'].update(refs)
-                for layout, recipe in recipes.items():
-                    state['visibility'][layout] = {ring['archetypeId']: ring['enabled'] for ring in recipe['rings']}
                 state['currentMigrated'] = True
                 self._commit(state)
 
     def hydrate_options(self, opts):
-        """Publish bounded memory-only snapshot inputs, never a store handle."""
+        """Standalone options (no settings folder, no themes): publish the
+        factory wheels as bounded snapshot inputs, never a store handle."""
         with self._lock:
-            opts.wheel_compositions = {}
-            opts.wheel_geometry_presets = {}
-            for layout in PROFILES:
-                draft = self._draft(self._state, layout)
-                opts.wheel_compositions[layout] = self._visible_composition(self._state, layout, draft['composition'])
-                opts.wheel_geometry_presets[layout] = {'id': draft['sourcePresetId'],
-                    'revision': self._state['revision'], 'overrides': deepcopy(draft['overrides']),
-                    **({field: deepcopy(value) for field, value in _appearance_roles({'appearance': draft['appearance']}).items()}
-                       if 'appearance' in draft else {})}
+            opts.wheel_compositions = {layout: deepcopy(_factory(layout)['composition']) for layout in PROFILES}
+            opts.wheel_geometry_presets = {layout: {'id': f'factory.{layout}', 'revision': self._state['revision'],
+                                                    'overrides': {}} for layout in PROFILES}
             opts.wheel_style_catalog = self.public_catalog()
             opts.wheel_presets_active = True
             opts.wheel_preset_revision = self._state['revision']

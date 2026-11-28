@@ -5,9 +5,10 @@
 
 """Graphic Ephemeris daemon service.
 
-Brain: ``ephemcalc.EphemCalc`` (ephemcalc.py:8-87) runs AS-IS — one sample per
-day for 12 anchored months of planet longitudes + declinations in the selected
-zodiac. Station detection is the wx-fused semantic EXTRACTED verbatim from
+Brain: ``ephemcalc.EphemCalc``'s sampling (ephemcalc.py:8-87) — one sample per
+day of longitudes + declinations in the selected zodiac — over the canonical
+curve universe ``_curve_planet_ids`` (the wheel's show toggles only decide
+what is shown first, never which curves exist). Station detection is the wx-fused semantic EXTRACTED verbatim from
 ``graphephemwnd.GraphEphemWnd`` (graphephemwnd.py:365-537): longitude SR/SD via
 aries.astrology.transit_fast batch search with the series-inflection fallback,
 declination DN/DS extrema + EQ zero crossings via the same bisection refiners.
@@ -44,23 +45,29 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import astrology
+import asteroids
 import chart
+import chart_bodies
 import common
 import eclipses
-import ephemcalc
 import mtexts
 import planets
+import untimed_chart
 import util
 from aries.astrology.ephemeris_context import EphemerisContext
 from aries.astrology.transit_fast import search_longitude_transits_batch, search_station_times_batch
-from engine import planetary_state
+from engine import converse_transits, planetary_state
 
 from webapp.daemon.chart_service import chart_snapshot_service
 
 
 _FLAGS = astrology.SEFLG_SWIEPH + astrology.SEFLG_SPEED
 
-# graphephemwnd.GraphEphemWnd.PLANET_ORDER (graphephemwnd.py:28-40).
+# graphephemwnd.GraphEphemWnd.PLANET_ORDER (graphephemwnd.py:28-40) plus the
+# North Node. Ids are the Swiss Ephemeris body each curve samples; a node and
+# an apogee appear once, in the variant the options select (_curve_planet_ids).
+# The node's curve is the North Node at either id (SE_TRUE_NODE here is the
+# true node's ephemeris id, not the wheel's south-node slot).
 PLANET_ORDER = (
     astrology.SE_SUN,
     astrology.SE_MOON,
@@ -72,6 +79,8 @@ PLANET_ORDER = (
     astrology.SE_URANUS,
     astrology.SE_NEPTUNE,
     astrology.SE_PLUTO,
+    astrology.SE_MEAN_NODE,
+    astrology.SE_TRUE_NODE,
     astrology.SE_CHIRON,
     astrology.SE_MEAN_APOG,
     astrology.SE_OSCU_APOG,
@@ -89,6 +98,8 @@ PLANET_LABEL_KEYS = {
     astrology.SE_URANUS: 'Uranus',
     astrology.SE_NEPTUNE: 'Neptune',
     astrology.SE_PLUTO: 'Pluto',
+    astrology.SE_MEAN_NODE: 'NorthNode',
+    astrology.SE_TRUE_NODE: 'NorthNode',
     astrology.SE_CHIRON: 'Chiron',
     astrology.SE_MEAN_APOG: 'Apogee',
     astrology.SE_OSCU_APOG: 'Apogee',
@@ -116,6 +127,42 @@ DEFAULT_VIEW_MODULUS = 45
 # the default so every theme shows planet colours until dignity is picked.
 VIEW_INK_MODES = ('tiers', 'planets', 'dignity')
 DEFAULT_VIEW_INK_MODE = 'planets'
+# Time Lord period colours: the ruler's radix glyph colour ('chart', the
+# default) or its curve's ink on the plate under the ink mode ('curve').
+VIEW_TIME_LORD_COLORS = ('chart', 'curve')
+# Zodiacal releasing levels the lane shows (1 = L1 only .. 4 = L1-L4). The
+# lane payload carries every level; the depth only filters what is painted.
+VIEW_ZR_DEPTHS = (1, 2, 3, 4)
+DEFAULT_VIEW_ZR_DEPTH = 2
+# Primary direction orb on the time axis, in months either side of the hit
+# (0 = no bracket .. 12 = a year); the view reads the default 2 when absent.
+VIEW_PD_ORB_MONTHS = tuple(range(13))
+# Primary directions drawn on the timeline: the PD list's direct rows, its
+# converse rows, or both (the view reads the default 'both' when absent). The
+# lane payload carries every row; the choice only filters what is painted.
+VIEW_PD_DIRECTIONS = ('direct', 'converse', 'both')
+# Whose primary directions the lane draws: only the rows whose significator is
+# the lane's releaser ('releaser', the default when absent: the marks match
+# its term periods) or every list significator ('all'). Display only, too.
+VIEW_PD_SIGNIFICATORS = ('releaser', 'all')
+# Time Lord period fill, percent of the lanes' base fill alpha (0 = frames
+# only .. 100 = the full fill); the view reads the default 100 when absent.
+VIEW_TIME_LORD_FILL = tuple(range(101))
+# Time Lord row size, percent of each lane's natural height (one value for
+# every technique; an open technique draws at least at 100 %); the view reads
+# the default 100 when absent. Values stored before the 15 % floor stay valid.
+# Stored to 0.1 % (the sash's one rounding at release), whole numbers as ints.
+VIEW_TIME_LORD_HEIGHT_MIN = 15
+VIEW_TIME_LORD_HEIGHT_MAX = 300
+# Time Lord techniques the band shows open at full size (display only),
+# in lane order; absent = none open.
+VIEW_TIME_LORD_TECHNIQUES = ('circumambulation', 'profections', 'zodiacal_releasing',
+                             'vimshottari', 'decennials', 'firdaria')
+# Levels shown per technique with sub-levels (display only: the lane payload
+# carries every level): technique -> deepest level shown, 1 = level 1 only.
+# Absent = every level (the view's default). Zodiacal releasing keeps its own
+# `zr_depth` key (default 2, older than this map).
+VIEW_TIME_LORD_LEVELS = {'profections': 2, 'vimshottari': 3, 'decennials': 3, 'firdaria': 2}
 
 
 def _hex(rgb, fallback: str) -> str:
@@ -286,11 +333,107 @@ def _zodiac_label(options) -> str:
     return mtexts.txts.get('WheelCenterTropical', 'Tropical')
 
 
+NODE_IDS = (astrology.SE_MEAN_NODE, astrology.SE_TRUE_NODE)
+
+
+def _node_id(options) -> int:
+    """The North Node's ephemeris body: mean or true, as the chart's node
+    (planets.Planets, the ``meannode`` option)."""
+    return astrology.SE_MEAN_NODE if getattr(options, 'meannode', True) else astrology.SE_TRUE_NODE
+
+
+def _curve_planet_ids(options) -> list[int]:
+    """The transit curves: every standard moving point of the canonical
+    semantic-point universe (export_chart_json.technique_aspect_endpoints'
+    bodies), Sun..Pluto, the North Node, Chiron and the lunar apogee, the node
+    and apogee in the variants the options select. The wheel's show toggles
+    (transcendental, shownodes, showchiron, showapogee) are display flags and
+    never remove a curve; which curves are shown first is
+    _default_planet_visibility. The South Node is the North Node + 180°, one
+    curve on every plate modulus but 360°, and is not a separate curve."""
+    return [
+        *range(astrology.SE_SUN, astrology.SE_PLUTO + 1),
+        _node_id(options),
+        astrology.SE_CHIRON,
+        chart_bodies.apogee_id(options),
+    ]
+
+
+# Point family x role for the asteroid family (Ceres, Pallas, Juno, Vesta and
+# every enabled Swiss asteroid selection, options.asteroids; Chiron is a
+# planet curve): longitude and declination curves supported, drawn and picked
+# in their own Asteroids drawer (view state ``visible_asteroids``, all off by
+# default). Marks: unsupported(asteroid marks are not drawn on the plate yet)
+# for sign ingresses, longitude and declination stations, out-of-bounds,
+# lunations, planet contacts and radix crossings; those keep PLANET_ORDER.
+MAIN_ASTEROID_IDS = (
+    astrology.SE_CERES,
+    astrology.SE_PALLAS,
+    astrology.SE_JUNO,
+    astrology.SE_VESTA,
+)
+
+
+def _curve_asteroid_ids(options) -> list[int]:
+    """The asteroid curves: the four main asteroids, then the enabled Swiss
+    asteroid selection in its own order, each Swiss body once; a body that
+    already is a planet curve (Chiron) stays a planet."""
+    ids: list[int] = list(MAIN_ASTEROID_IDS)
+    planets_ids = set(PLANET_ORDER)
+    for number in asteroids.normalize_asteroid_numbers(getattr(options, 'asteroids', None)):
+        body_id = int(asteroids.asteroid_body_id(number))
+        if body_id not in planets_ids and body_id not in ids:
+            ids.append(body_id)
+    return ids
+
+
+def _swe_failed(rflag) -> bool:
+    return int(rflag) & 0xFFFFFFFF == 0xFFFFFFFF
+
+
+_J2000 = 2451545.0
+
+
+def _asteroid_catalog(options) -> list[tuple[int, str]]:
+    """(body id, Swiss name) of each asteroid curve whose ephemeris answers
+    (a selection whose file is missing has no curve and no menu row)."""
+    context = _longitude_context(options)
+    out = []
+    with context.activate():
+        for body_id in _curve_asteroid_ids(options):
+            rflag, _data, _serr = astrology.swe_calc_ut_ex(_J2000, int(body_id), context.flags)
+            if _swe_failed(rflag):
+                continue
+            name = str(astrology.swe_get_planet_name(int(body_id)) or '').strip()
+            if name:
+                out.append((int(body_id), name))
+    return out
+
+
+def _curve_glyph(planet_id: int) -> str:
+    """The curve's Morinus glyph; either node id is the North Node."""
+    if planet_id in NODE_IDS:
+        planet_id = astrology.SE_MEAN_NODE
+    return common.common.get_planet_glyph(planet_id)
+
+
+# Longitude curves shown first: the Aries list-filter standard for transiting
+# points (searchcatalog.LIST_DEFAULT_POINT_IDS with moon=False, the Transit
+# List's default): Sun..Pluto without the Moon, Chiron and the North Node. The
+# Moon and the apogee are available, off until chosen.
+_LONGITUDE_DEFAULT_IDS = frozenset({
+    astrology.SE_SUN, astrology.SE_MERCURY, astrology.SE_VENUS, astrology.SE_MARS,
+    astrology.SE_JUPITER, astrology.SE_SATURN, astrology.SE_URANUS,
+    astrology.SE_NEPTUNE, astrology.SE_PLUTO, astrology.SE_CHIRON, *NODE_IDS,
+})
+
+
 def _default_planet_visibility(mode: str, planet_id: int) -> bool:
-    """graphephemwnd._default_planet_visibility (graphephemwnd.py:100-103)."""
+    """graphephemwnd._default_planet_visibility (graphephemwnd.py:100-103)
+    for declination (Sun and Mercury); longitude follows the list standard."""
     if mode == 'declination':
         return planet_id in (astrology.SE_SUN, astrology.SE_MERCURY)
-    return planet_id != astrology.SE_MOON
+    return planet_id in _LONGITUDE_DEFAULT_IDS
 
 
 def _start_jd(year: int, start_month: int) -> Optional[float]:
@@ -383,7 +526,7 @@ def _daily_samples(options, start_jd: float, days: int) -> dict:
     context = _longitude_context(options)
     flags = context.flags
     series = {}
-    for planet_id in ephemcalc.EphemCalc.get_planet_ids(options):
+    for planet_id in _curve_planet_ids(options):
         longitudes = []
         declinations = []
         for chunk_start in range(0, days, 32):
@@ -401,6 +544,27 @@ def _daily_samples(options, start_jd: float, days: int) -> dict:
             'declination': declinations,
         }
     return series
+
+
+def _asteroid_samples(options, body_id: int, start_jd: float, days: int) -> Optional[dict]:
+    """One asteroid's daily series, sampled exactly as ``_daily_samples``
+    samples a planet (00:00 UT, the selected zodiac); None when its
+    ephemeris file does not answer on some day (no curve to draw)."""
+    context = _longitude_context(options)
+    flags = context.flags
+    equatorial_flags = (flags & ~astrology.SEFLG_SIDEREAL) | astrology.SEFLG_EQUATORIAL
+    longitudes = []
+    declinations = []
+    with context.activate():
+        for day in range(days):
+            jd_ut = start_jd + day
+            rflag, ecl, _serr = astrology.swe_calc_ut_ex(jd_ut, int(body_id), flags)
+            rflag_equ, equ, _serr_equ = astrology.swe_calc_ut_ex(jd_ut, int(body_id), equatorial_flags)
+            if _swe_failed(rflag) or _swe_failed(rflag_equ):
+                return None
+            longitudes.append(float(ecl[0]))
+            declinations.append(float(equ[1]))
+    return {'longitude': longitudes, 'declination': declinations}
 
 
 # --- station math, transcribed from graphephemwnd.py:365-537 ----------------
@@ -473,6 +637,20 @@ def _refine_station_root(options, planet_id: int, jd_a: float, jd_b: float) -> O
     return 0.5 * (jd_a + jd_b)
 
 
+def _chart_names(planets_payload: list[dict]) -> dict:
+    """Names for charts opened from the plate's stations and lunations, by
+    the Synodic list's own naming (an eclipse names itself by its
+    ``eclipseLabel``; a saved event by its name)."""
+    from webapp.daemon import synodic_service
+    return {
+        "stations": {
+            str(planet["id"]): {code: synodic_service.station_session_label(planet["label"], code) for code in ("SR", "SD")}
+            for planet in planets_payload
+        },
+        "lunations": {kind: synodic_service.lunation_session_label(kind) for kind in ("new", "full")},
+    }
+
+
 def _longitude_station_code(options, planet_id: int, jd_ut: float) -> Optional[str]:
     before = _speed_lon(options, planet_id, float(jd_ut) - 0.05)
     after = _speed_lon(options, planet_id, float(jd_ut) + 0.05)
@@ -517,17 +695,23 @@ def _fallback_longitude_hits(options, series, planet_id: int, start_jd: float, e
     return hits
 
 
-def _longitude_station_hit_map(options, series_by_planet, planet_ids, start_jd: float, end_jd: float):
+def _longitude_station_hit_map(options, series_by_planet, planet_ids, start_jd: float, end_jd: float,
+                               search_ranges=None):
+    """Station roots per planet; ``search_ranges`` (contiguous (lo, hi) JD
+    pairs) splits the transit_fast search, the fallback keeps the series
+    window ``start_jd .. end_jd``."""
     result = dict((int(pid), []) for pid in planet_ids)
     if not result:
         return result
     try:
-        hits = search_station_times_batch(
-            list(result.keys()),
-            float(start_jd),
-            float(end_jd),
-            context=_longitude_context(options),
-        )
+        hits = []
+        for lo, hi in (search_ranges or ((start_jd, end_jd),)):
+            hits.extend(search_station_times_batch(
+                list(result.keys()),
+                float(lo),
+                float(hi),
+                context=_longitude_context(options),
+            ))
         for hit in hits:
             if getattr(hit, 'hit_type', None) != 'station':
                 continue
@@ -610,17 +794,87 @@ def _refine_decl_zero_root(planet_id: int, jd_a: float, jd_b: float) -> Optional
     return 0.5 * (jd_a + jd_b)
 
 
+# transit_fast's station scan (search_station_times_raw, shared with the
+# transit and search features) also refines segments WITHOUT a speed sign
+# change whenever an endpoint has |speed| <= LOW_SPEED_WARN, and accepts that
+# refinement's best point (often the scan sample itself) at |speed| <= 1e-3:
+# near a slow station it returns the true root plus a sample a few minutes
+# away. Both pass _longitude_station_code, which only certifies a sign change
+# within +-0.05 d, so one station would paint twice. Two coded rows of one
+# root therefore lie within 0.1 d of each other; the smallest real same-code
+# spacing of any body the layer serves is 0.84 d (osculating apogee, 1800-2200
+# sampled at 0.01 d; the true node 1.93 d, 1970-2030 at 0.01 d; the planets
+# and Chiron are months apart). Same-planet
+# same-code rows closer than this gap are one station: keep the root whose
+# |speed| is nearest zero.
+_STATION_MERGE_GAP_DAYS = 0.1
+# The search is split at canonical brackets around each window edge,
+# [edge - 1, edge + 1], identical from both neighbouring years: a station or
+# merged pair near Jan 1 0h UT is decided by the same call in both builds and
+# so owned by exactly one year.
+_STATION_EDGE_ZONE_DAYS = 1.0
+
+
+def _station_search_ranges(start_jd: float, end_jd: float) -> list[tuple[float, float]]:
+    zone = _STATION_EDGE_ZONE_DAYS
+    if end_jd - start_jd <= 4.0 * zone:
+        return [(start_jd - zone, end_jd + zone)]
+    return [(start_jd - zone, start_jd + zone), (start_jd + zone, end_jd - zone),
+            (end_jd - zone, end_jd + zone)]
+
+
+def _merge_coincident_stations(rows: list[tuple[float, dict]]) -> list[dict]:
+    """(|speed|, row) pairs of one planet -> rows with no two of one code
+    closer than _STATION_MERGE_GAP_DAYS, keeping the best-refined root."""
+    kept: dict[str, list[tuple[float, dict]]] = {}
+    for speed, row in sorted(rows, key=lambda item: item[1]["jd"]):
+        same = kept.setdefault(row["code"], [])
+        if same and row["jd"] - same[-1][1]["jd"] < _STATION_MERGE_GAP_DAYS:
+            if speed < same[-1][0]:
+                same[-1] = (speed, row)
+            continue
+        same.append((speed, row))
+    return sorted((row for same in kept.values() for _speed, row in same), key=lambda row: row["jd"])
+
+
+# Point-family x role: longitude stations. supported: the planets, Chiron
+# and both apogees.
+# unsupported(body_has_no_longitude_stations): the Sun, the Moon and the mean
+# node always move one way (planetary_state.station_bracket's rule).
+# unsupported(node_wobble_not_station): the true node's direct spells are the
+# osculating orbit's half-monthly wobble, some 28 sign changes of its speed a
+# year, down to minutes apart (1970-2030 sampled at 0.002 d); they are not
+# stations of a moving body, and transit_fast's station scan does not
+# resolve them. The view derives none either (ephemeris-provisional).
+_NO_LONGITUDE_STATIONS = frozenset({astrology.SE_SUN, astrology.SE_MOON, *NODE_IDS})
+# Out of bounds: unsupported(ecliptic_point) for the Sun, which sets the
+# limit, and the nodes, which lie on the ecliptic (latitude 0) and so never
+# leave the Sun's declination range. Their declination curves, turns and
+# equator crossings stay supported: the declination of an ecliptic point.
+_NO_OUT_OF_BOUNDS = frozenset({astrology.SE_SUN, *NODE_IDS})
+
+
 def _longitude_stations(options, series_by_planet, planet_ids, start_jd, days) -> list[dict]:
     """graphephemwnd._build_station_snap_targets longitude branch
     (graphephemwnd.py:692-716)."""
     out: list[dict] = []
-    hit_map = _longitude_station_hit_map(options, series_by_planet, planet_ids, start_jd, start_jd + days)
+    end_jd = start_jd + days
+    hit_map = _longitude_station_hit_map(options, series_by_planet, planet_ids, start_jd, end_jd,
+                                         search_ranges=_station_search_ranges(start_jd, end_jd))
     for pid in planet_ids:
         if len(series_by_planet.get(pid, {}).get('longitude', ())) < 3:
             continue
+        rows = []
         for root_jd in hit_map.get(int(pid), ()):
             code = _longitude_station_code(options, pid, root_jd)
             if code is None:
+                continue
+            speed = _speed_lon(options, pid, root_jd)
+            rows.append((abs(speed) if speed is not None else math.inf,
+                         {"planet": int(pid), "jd": float(root_jd), "code": code}))
+        for row in _merge_coincident_stations(rows):
+            root_jd = row["jd"]
+            if not (start_jd <= root_jd <= end_jd):
                 continue
             lon = _lon_at_jd(options, pid, root_jd)
             date_txt = _format_date_jd(root_jd)
@@ -631,7 +885,7 @@ def _longitude_stations(options, series_by_planet, planet_ids, start_jd, days) -
                 "jd": float(root_jd),
                 "dayOffset": float(root_jd - start_jd),
                 "value": float(lon),
-                "code": code,
+                "code": row["code"],
                 "date": date_txt,
             })
     return out
@@ -641,8 +895,9 @@ def _longitude_stations(options, series_by_planet, planet_ids, start_jd, days) -
 # its own half-open month, so adjacent blocks never miss or repeat a seam event.
 # Longitude stations are not blocked: transit_fast accepts a station root
 # anywhere |speed| <= 1e-3 deg/day, which for the outer planets spans hours, so
-# the root (and occasional repeat hits) depends on the search bracket. They keep
-# one canonical bracket per calendar year (EphemerisService.stations).
+# the root depends on the search bracket (its repeat hits are merged by
+# _merge_coincident_stations). They keep one canonical bracket per calendar
+# year (EphemerisService.stations), split at the shared edge zones.
 _BLOCK_SEARCH_MARGIN_DAYS = 1.0
 
 
@@ -822,6 +1077,77 @@ def _syzygy_jd(estimate: float, target: float) -> float:
     return jd
 
 
+def _eclipse_kind_fields(eclipse, solar: bool) -> dict:
+    """The eclipse's type (total, annular, hybrid, partial, penumbral), its
+    magnitude at greatest eclipse (solar: the share of the Sun's diameter
+    covered; lunar: umbral) and the Moon's ecliptic latitude, which side it
+    passes: the plate draws the disc by them."""
+    kind = eclipses.eclipse_kind_token(eclipse).lower()
+    fields = {"eclipseKind": kind} if kind not in ("unknown", "none") else {}
+    state = (eclipses.solar_eclipse_depth if solar else eclipses.lunar_eclipse_depth)(eclipse.jdut)
+    magnitude = state.get("magnitude")
+    if isinstance(magnitude, (int, float)) and math.isfinite(magnitude):
+        fields["eclipseMagnitude"] = float(magnitude)
+    latitude = state.get("moon_latitude_deg")
+    if isinstance(latitude, (int, float)) and math.isfinite(latitude):
+        fields["moonLatitude"] = float(latitude)
+    return fields
+
+
+def _syzygy_event(options, kind: str, jd: float, eclipses_near) -> tuple[float, Optional[dict]]:
+    """(jd, lunation row) of the exact syzygy at ``jd``: the Moon's plotted
+    longitude and declination, and the eclipse fields when the engine finds
+    an eclipse of that kind within a day. One builder for the month marks
+    (_lunations) and the eclipse index (EphemerisService.eclipses), so both
+    hand the plate the same row."""
+    longitude = _lon_at_jd(options, astrology.SE_MOON, jd)
+    declination = _decl_at_jd(astrology.SE_MOON, jd)
+    if longitude is None or declination is None:
+        return jd, None
+    event = {
+        "kind": kind,
+        "jd": jd,
+        "longitude": longitude % 360.0,
+        "declination": declination,
+        "date": _format_date_jd(jd) or "",
+    }
+    solar = kind == "new"
+    eclipse = next(
+        (candidate for candidate in eclipses_near(jd)
+         if bool(candidate.is_solar) == solar and abs(float(candidate.jdut) - jd) < 1.0),
+        None,
+    )
+    if eclipse is not None:
+        event["eclipse"] = "solar" if solar else "lunar"
+        event["eclipseLabel"] = eclipses.eclipse_event_label(eclipse)
+        event.update(_eclipse_kind_fields(eclipse, solar))
+        event.update(_eclipse_saros_fields(eclipse))
+        event.update(_eclipse_path_fields(eclipse, solar))
+    return jd, event
+
+
+def _eclipse_path_fields(eclipse, solar: bool) -> dict:
+    """The engine retflag and whether the eclipse has a central path, as the
+    Eclipse list row decides it (tables_service has_path): the disc menu's
+    "Show eclipse path on map" opens the same astrocartography overlay."""
+    try:
+        retflag = int(getattr(eclipse, "retflag", 0))
+    except (TypeError, ValueError):
+        return {}
+    bold = int(getattr(eclipses, "SOLAR_BOLD_FLAGS", 0))
+    return {"eclipseRetflag": retflag, "eclipsePath": bool(solar and retflag & bold)}
+
+
+def _eclipse_saros_fields(eclipse) -> dict:
+    """The eclipse's Saros identity as the Eclipse list's row carries it
+    (tables_service: sarosSeries, sarosMember, eventJd = the engine event's
+    jdut): the plate's Saros series item binds the list with exactly these."""
+    parsed = eclipses.saros_series_member(getattr(eclipse, "saros", None))
+    if parsed is None:
+        return {}
+    return {"sarosSeries": parsed[0], "sarosMember": parsed[1], "eclipseJd": float(eclipse.jdut)}
+
+
 def _lunations(options, series, start_jd, days, memo: Optional[dict] = None,
                eclipses_near=None) -> list[dict]:
     """Exact geocentric new and full moons inside ``[start_jd, start_jd + days]``.
@@ -878,28 +1204,7 @@ def _lunations(options, series, start_jd, days, memo: Optional[dict] = None,
 
         def syzygy(index=index, kind=kind, target=target, gain=gain, reached=reached):
             estimate = float(start_jd) + index + (reached / gain if gain > 0 else 0.5)
-            jd = _syzygy_jd(estimate, target)
-            longitude = _lon_at_jd(options, astrology.SE_MOON, jd)
-            declination = _decl_at_jd(astrology.SE_MOON, jd)
-            if longitude is None or declination is None:
-                return jd, None
-            event = {
-                "kind": kind,
-                "jd": jd,
-                "longitude": longitude % 360.0,
-                "declination": declination,
-                "date": _format_date_jd(jd) or "",
-            }
-            solar = kind == "new"
-            eclipse = next(
-                (candidate for candidate in eclipses_near(jd)
-                 if bool(candidate.is_solar) == solar and abs(float(candidate.jdut) - jd) < 1.0),
-                None,
-            )
-            if eclipse is not None:
-                event["eclipse"] = "solar" if solar else "lunar"
-                event["eclipseLabel"] = eclipses.eclipse_event_label(eclipse)
-            return jd, event
+            return _syzygy_event(options, kind, _syzygy_jd(estimate, target), eclipses_near)
 
         jd, event = _memoized(memo, ('syzygy', kind, float(start_jd) + index), syzygy)
         if event is None or not (float(start_jd) <= jd <= end_jd):
@@ -914,8 +1219,15 @@ def _lunations(options, series, start_jd, days, memo: Optional[dict] = None,
 # either side and twice the pan margin ahead (about 25 years), and its marks
 # are built from these series after the curves were served.
 _BLOCK_CACHE_LIMIT = 480
+# Asteroid months (one body each): a few asteroids over the block window.
+_ASTEROID_BLOCK_CACHE_LIMIT = 4 * 480
 _MEMO_LIMIT = 20000
 _ECLIPSE_CHUNK_DAYS = 366.0
+# Engine eclipse chunks kept: the eclipse index of a ten-year camera's whole
+# window (about 25 years) plus the marks around it.
+_ECLIPSE_CHUNK_LIMIT = 64
+# The eclipse index serves at most this many years per request.
+MAX_ECLIPSE_YEARS = 50
 MAX_BLOCK_COUNT = 24
 # Daily samples read past each month edge, so a declination turn, equator
 # crossing or lunation whose bracket straddles the edge is found by both
@@ -994,9 +1306,17 @@ def _month_days(year: int, month: int) -> int:
 #     they need their own chooser before they can be offered as lines.
 #     unsupported(outer-ring family): the outer ring belongs to a comparison
 #     context; the sheet's lines are the radix's own points.
-#   transit curve (acting)  supported: every ephemeris curve except the Moon.
+#   transit curve (acting)  supported: every ephemeris curve except the Moon,
+#     the North Node and both apogees included.
 #     unsupported(Moon): on the 45° dial it crosses each natal line about
-#     twice a month; its contacts are read by eye, not marked.
+#     a hundred times a year; its contacts are read by eye, not marked.
+#     The same count decides the node and apogee: the nodes and the mean
+#     apogee cross a line about once a year, like the slow planets; the
+#     osculating apogee's monthly swing gives about sixteen (2026, 45° dial),
+#     of the order of the Sun's or Mercury's, far from the Moon's hundred, so
+#     it is marked like them (its curve is off until chosen).
+#     unsupported(South Node): the North Node + 180°, the same curve on
+#     every modulus but 360°; its contacts are the North Node's.
 #   planet contact (both curves acting, planet_contacts)  supported: every
 #     pair of ephemeris curves except the Moon's, for the same reason.
 # Display defaults (Show group) never remove a point from the payload.
@@ -1018,9 +1338,13 @@ def _radix_band_orb(options) -> float:
     return orb if math.isfinite(orb) and orb > 0 else 1.5
 
 
+# Natal lines shown first: the Aries list-filter standard for natal points
+# (searchcatalog.LIST_DEFAULT_POINT_IDS: the ten planets, Chiron, the North
+# Node, Asc and MC). Every midpoint and every other point stays available,
+# off until chosen.
 NATAL_DEFAULT_KEYS = frozenset({
     'sun', 'moon', 'mercury', 'venus', 'mars', 'jupiter', 'saturn', 'uranus',
-    'neptune', 'pluto', 'nnode', 'asc', 'mc', 'sun/moon', 'asc/mc',
+    'neptune', 'pluto', 'chiron', 'nnode', 'asc', 'mc',
 })
 # Crossings are found on the 15° step, the finest step any plate modulus
 # (360/90/45/30) needs, and kept when the aspect is a multiple of 45° or 30°;
@@ -1094,6 +1418,62 @@ def _crossing_rows(series, ref: float, start_jd: float, days: int) -> list[tuple
     return rows
 
 
+# --- converse transits --------------------------------------------------------
+#
+# The converse plate keeps the time axis running forward and draws, at each
+# date, the bodies at the date mirrored across the radix moment B
+# (engine.converse_transits.mirrored_jd: radix + d shows radix - d). Every
+# value the plate reads from a block (the curves, the marks, the stations, the
+# eclipse index) is the forward value at the mirrored moment, so hover
+# readouts, radix crossings and planet contacts (derived from the curves on
+# the frontend) all read converse positions. Marks keep their kind: a
+# longitude maximum (SR) or minimum (SD), a declination turn, an equator
+# crossing and a lunation are the same shape in either time direction. A sign
+# ingress's apparent motion reverses: its from/to signs swap and its
+# retrograde flag flips, as the drawn curve crosses the boundary. A mark's
+# ``date`` is its date on the plate's axis; an eclipse keeps its physical
+# ``eclipseJd`` (the Eclipse list's identity).
+# The request names B as the radix's own ``birthJd`` text from the natal
+# payload; the data key appends that exact text, so a converse series is its
+# own classified data identity (never mixed with the forward blocks).
+
+
+def _parse_converse(raw) -> Optional[tuple[float, str]]:
+    """(radix jd, exact text) of a ``converse`` query value; None when absent."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"converse radix jd is not finite: {text!r}")
+    return value, text
+
+
+def _jd_year_month(jd: float) -> tuple[int, int]:
+    year, month, _day, _hour = astrology.swe_revjul(float(jd), astrology.SE_GREG_CAL)
+    return int(year), int(month)
+
+
+def _mirror_event(event: dict, birth_jd: float, *, sign_event: bool = False) -> dict:
+    """One forward mark at its mirrored plate moment (see the block above)."""
+    jd = converse_transits.mirrored_jd(birth_jd, float(event['jd']))
+    out = {**event, 'jd': float(jd)}
+    if 'date' in out:
+        out['date'] = _format_date_jd(jd) or ''
+    if sign_event:
+        out['fromSign'], out['toSign'] = event['toSign'], event['fromSign']
+        out['retrograde'] = not bool(event['retrograde'])
+    return out
+
+
+def _mirror_owned(events, birth_jd: float, start_jd: float, end_jd: float, *, sign_event: bool = False) -> list[dict]:
+    """Forward marks mirrored onto the plate, those with start <= jd < end, ascending."""
+    mirrored = [_mirror_event(event, birth_jd, sign_event=sign_event) for event in events]
+    return sorted(_owned(mirrored, start_jd, end_jd), key=lambda event: event['jd'])
+
+
 class EphemerisService:
     """Month-block builder, its caches, and the per-radix view-state store.
 
@@ -1106,6 +1486,7 @@ class EphemerisService:
 
     def __init__(self) -> None:
         self._series_block_cache: dict[tuple, dict] = {}
+        self._asteroid_block_cache: dict[tuple, Optional[dict]] = {}
         self._series_inflight: dict[tuple, threading.Event] = {}
         self._sign_block_cache: dict[tuple, list[dict]] = {}
         self._event_block_cache: dict[tuple, tuple] = {}
@@ -1116,6 +1497,7 @@ class EphemerisService:
         self._oob_runs: dict[tuple, list[tuple]] = {}
         self._memos: dict[tuple, dict] = {}
         self._eclipse_chunks: dict[int, list] = {}
+        self._eclipse_index_cache: dict[tuple, list[dict]] = {}
         self._natal_point_cache: dict[tuple, dict] = {}
         self._natal_crossing_cache: dict[tuple, dict] = {}
         self._planet_contact_cache: dict[tuple, dict] = {}
@@ -1128,9 +1510,9 @@ class EphemerisService:
         options = chart_snapshot_service.options
         return (
             int(getattr(options, 'ayanamsha', 0)),
-            tuple(bool(v) for v in getattr(options, 'transcendental', ())),
-            bool(getattr(options, 'showchiron', True)),
-            bool(getattr(options, 'showapogee', True)),
+            # The node and apogee variants pick their curves; the show
+            # toggles never change the series (_curve_planet_ids).
+            bool(getattr(options, 'meannode', True)),
             bool(getattr(options, 'meanapogee', True)),
         )
 
@@ -1179,6 +1561,8 @@ class EphemerisService:
             _dignity_table_key(options),
             # Radix Orb bands: the midpoint orb.
             _radix_band_orb(options),
+            # The Asteroids drawer's rows (meta): the asteroid selection.
+            tuple(_curve_asteroid_ids(options)),
         )
 
     def payload_revision_key(self) -> str:
@@ -1190,16 +1574,18 @@ class EphemerisService:
         ).encode('utf-8')
         return 'ephemeris-v2:' + hashlib.sha256(encoded).hexdigest()
 
-    def data_key(self) -> str:
+    def data_key(self, converse: Optional[tuple[float, str]] = None) -> str:
         """Identity of every numeric and event value in blocks and stations:
-        the series options plus the language of event dates and labels."""
+        the series options plus the language of event dates and labels. A
+        converse series appends its radix jd text (_parse_converse)."""
         options = chart_snapshot_service.options
         encoded = json.dumps(
             [*self._data_options_key(), self._language_key(options)],
             ensure_ascii=True,
             separators=(',', ':'),
         ).encode('utf-8')
-        return 'ephemeris-data-v1:' + hashlib.sha256(encoded).hexdigest()
+        key = 'ephemeris-data-v1:' + hashlib.sha256(encoded).hexdigest()
+        return key if converse is None else f'{key}|converse:{converse[1]}'
 
     # --- caches ------------------------------------------------------------
 
@@ -1249,7 +1635,7 @@ class EphemerisService:
                     None, start - 1.0, start + _ECLIPSE_CHUNK_DAYS + 1.0)
             except Exception:
                 events = []
-            self._remember(self._eclipse_chunks, chunk, events, 24)
+            self._remember(self._eclipse_chunks, chunk, events, _ECLIPSE_CHUNK_LIMIT)
         return events
 
     # --- month blocks --------------------------------------------------------
@@ -1408,7 +1794,7 @@ class EphemerisService:
         limit = self._oob_limit(year, options)
         out = []
         for pid in planet_ids:
-            if pid == astrology.SE_SUN:
+            if pid in _NO_OUT_OF_BOUNDS:
                 continue
             decl = block[pid]['declination']
             last = len(decl) - 1
@@ -1479,13 +1865,82 @@ class EphemerisService:
         return self._remember(self._event_block_cache, key, ([int(pid) for pid in planet_ids], wire),
                               _BLOCK_CACHE_LIMIT)
 
+    # --- converse month blocks (see _parse_converse) ---------------------------
+
+    def _converse_series_block(self, year: int, month: int, options, birth_jd: float) -> dict:
+        """One plate month of converse daily samples: the sample at plate day
+        ``start + i`` is the forward sample at mirrored_jd(B, start + i), so
+        the month is the forward run from the mirrored last day, reversed."""
+        key = (*self._block_key(year, month), 'converse', float(birth_jd))
+        block = self._recall(self._series_block_cache, key)
+        if block is None:
+            days = _month_days(year, month)
+            first = converse_transits.mirrored_jd(birth_jd, _month_jd(year, month) + days - 1)
+            forward = _daily_samples(options, first, days)
+            block = self._remember(
+                self._series_block_cache, key,
+                {pid: {field: values[::-1] for field, values in fields.items()}
+                 for pid, fields in forward.items()},
+                _BLOCK_CACHE_LIMIT)
+        return block
+
+    def _converse_scale(self, start_jd: float, days: int, birth_jd: float, options) -> dict:
+        """The declination scale of the physical year the plate month mirrors."""
+        mid = converse_transits.mirrored_jd(birth_jd, float(start_jd) + days / 2)
+        return self._declination_scale(_jd_year_month(mid)[0], options)
+
+    def _forward_months(self, start_jd: float, end_jd: float, birth_jd: float) -> list[tuple[int, int]]:
+        """Forward calendar months covering the physical moments a plate range
+        [start, end) mirrors: (mirrored(end), mirrored(start)]."""
+        y, m = _jd_year_month(converse_transits.mirrored_jd(birth_jd, end_jd))
+        last = _jd_year_month(converse_transits.mirrored_jd(birth_jd, start_jd))
+        months = []
+        while (y, m) <= last:
+            months.append((y, m))
+            y, m = util.incrMonth(y, m)
+        return months
+
+    def _converse_event_block(self, year: int, month: int, options, birth_jd: float) -> tuple[list[int], dict]:
+        """(planet ids, wire block) for one plate month of the converse plate:
+        the forward months' marks mirrored onto it."""
+        key = (*self._block_key(year, month), self._language_key(options), 'converse', float(birth_jd))
+        cached = self._recall(self._event_block_cache, key)
+        if cached is not None:
+            return cached
+        start = _month_jd(year, month)
+        days = _month_days(year, month)
+        end = start + days
+        block = self._converse_series_block(year, month, options, birth_jd)
+        planet_ids = [pid for pid in PLANET_ORDER if pid in block]
+        forward = {"signEvents": [], "declinationStations": [], "lunations": [], "outOfBounds": []}
+        for y, m in self._forward_months(start, end, birth_jd):
+            self._series_block(y, m, options)
+            _ids, wire = self._event_block(y, m, options)
+            for field, rows in forward.items():
+                rows.extend(wire[field])
+        wire = {
+            "year": int(year),
+            "month": int(month),
+            "startJd": float(start),
+            "days": int(days),
+            "longitude": _encode_f64(itertools.chain.from_iterable(block[pid]['longitude'] for pid in planet_ids)),
+            "declination": _encode_f64(itertools.chain.from_iterable(block[pid]['declination'] for pid in planet_ids)),
+            "signEvents": _mirror_owned(forward["signEvents"], birth_jd, start, end, sign_event=True),
+            "declinationStations": _mirror_owned(forward["declinationStations"], birth_jd, start, end),
+            "lunations": _mirror_owned(forward["lunations"], birth_jd, start, end),
+            "outOfBounds": _mirror_owned(forward["outOfBounds"], birth_jd, start, end),
+            "declinationScale": self._converse_scale(start, days, birth_jd, options),
+        }
+        return self._remember(self._event_block_cache, key, ([int(pid) for pid in planet_ids], wire),
+                              _BLOCK_CACHE_LIMIT)
+
     # --- endpoints -------------------------------------------------------------
 
     def meta(self) -> dict:
         """Time-free presentation for the camera view (GET /api/ephemeris/meta)."""
         options = chart_snapshot_service.options
         bw = bool(getattr(options, 'bw', False))
-        enabled = set(int(pid) for pid in ephemcalc.EphemCalc.get_planet_ids(options))
+        enabled = set(int(pid) for pid in _curve_planet_ids(options))
         planets_payload = []
         for pid in PLANET_ORDER:
             if pid not in enabled:
@@ -1493,7 +1948,7 @@ class EphemerisService:
             key_name = PLANET_LABEL_KEYS.get(pid)
             planets_payload.append({
                 "id": int(pid),
-                "glyph": common.common.get_planet_glyph(pid),
+                "glyph": _curve_glyph(pid),
                 "label": mtexts.txts.get(key_name, key_name or str(pid)),
                 "color": _planet_colour_hex(options, pid, bw),
                 "defaultVisible": {
@@ -1501,8 +1956,23 @@ class EphemerisService:
                     "declination": _default_planet_visibility('declination', pid),
                 },
             })
+        # The asteroids: their own family and drawer, all off until picked.
+        # No bundled Morinus glyph, so the mark is the body's name (as the
+        # wheel's asteroid ring and the map's asteroid lines label them), in
+        # the plate's text colour.
+        asteroid_colour = "#000000" if bw else _hex(getattr(options, 'clrtexts', None), "#000000")
+        for body_id, name in _asteroid_catalog(options):
+            planets_payload.append({
+                "id": int(body_id),
+                "family": "asteroid",
+                "glyph": "",
+                "label": name,
+                "color": asteroid_colour,
+                "defaultVisible": {"longitude": False, "declination": False},
+            })
         signs = common.common.Signs1 if getattr(options, 'signs', True) else common.common.Signs2
-        dignity_by_sign = {str(planet["id"]): _dignity_by_sign(options, planet["id"]) for planet in planets_payload}
+        planet_rows = [planet for planet in planets_payload if planet.get("family") != "asteroid"]
+        dignity_by_sign = {str(planet["id"]): _dignity_by_sign(options, planet["id"]) for planet in planet_rows}
         return {
             "dataKey": self.data_key(),
             "styleRevision": self.payload_revision_key(),
@@ -1513,71 +1983,232 @@ class EphemerisService:
             "colors": _ephemeris_colors(options, bw),
             "dignityBySign": dignity_by_sign,
             "usePlanetColors": bool(getattr(options, 'useplanetcolors', False)),
-            "hoverGlyphColors": _hover_glyph_colors(options, [planet["id"] for planet in planets_payload], bw),
+            "hoverGlyphColors": _hover_glyph_colors(options, [planet["id"] for planet in planet_rows], bw),
             "zodiacLabel": _zodiac_label(options),
+            "chartNames": _chart_names(planet_rows),
         }
 
-    def series(self, year: int, month: int = 1, count: int = 1) -> dict:
+    def _asteroid_block(self, body_id: int, year: int, month: int, options,
+                        birth_jd: Optional[float] = None) -> Optional[dict]:
+        """One asteroid's month of daily samples, cached per body, month and
+        mirror (None, also cached, when its ephemeris does not cover the
+        month). With ``birth_jd`` it is the converse plate month, mirrored as
+        _converse_series_block mirrors the planets: the forward run from the
+        mirrored last day, reversed."""
+        key = (*self._block_key(year, month), int(body_id),
+               None if birth_jd is None else ('converse', float(birth_jd)))
+        with self._cache_lock:
+            if key in self._asteroid_block_cache:
+                value = self._asteroid_block_cache.pop(key)
+                self._asteroid_block_cache[key] = value
+                return value
+        days = _month_days(year, month)
+        if birth_jd is None:
+            value = _asteroid_samples(options, int(body_id), _month_jd(year, month), days)
+        else:
+            first = converse_transits.mirrored_jd(birth_jd, _month_jd(year, month) + days - 1)
+            forward = _asteroid_samples(options, int(body_id), first, days)
+            value = None if forward is None else {field: values[::-1] for field, values in forward.items()}
+        with self._cache_lock:
+            self._asteroid_block_cache[key] = value
+            while len(self._asteroid_block_cache) > _ASTEROID_BLOCK_CACHE_LIMIT:
+                self._asteroid_block_cache.pop(next(iter(self._asteroid_block_cache)))
+        return value
+
+    def _asteroid_rows(self, year: int, month: int, asteroid_ids, options,
+                       birth_jd: Optional[float] = None) -> dict:
+        """The asked asteroids' rows of one month, as block wire fields:
+        ``asteroidIds`` (the asked bodies that have a curve this month, in
+        the asked order) and their base64 Float64 ``asteroidLongitude`` /
+        ``asteroidDeclination``, body-major like the planets' rows. With
+        ``birth_jd`` the rows are the converse plate's (_asteroid_block)."""
+        rows = []
+        for body_id in asteroid_ids:
+            samples = self._asteroid_block(body_id, year, month, options, birth_jd)
+            if samples is not None:
+                rows.append((int(body_id), samples))
+        return {
+            "asteroidIds": [body_id for body_id, _samples in rows],
+            "asteroidLongitude": _encode_f64(itertools.chain.from_iterable(r['longitude'] for _b, r in rows)),
+            "asteroidDeclination": _encode_f64(itertools.chain.from_iterable(r['declination'] for _b, r in rows)),
+        }
+
+    @staticmethod
+    def _asked_asteroids(options, asteroids_param) -> list[int]:
+        """The asked asteroid ids that are curves today (comma string or
+        list), each once, in the asked order."""
+        if not asteroids_param:
+            return []
+        raw = asteroids_param.split(',') if isinstance(asteroids_param, str) else list(asteroids_param)
+        allowed = set(_curve_asteroid_ids(options))
+        out: list[int] = []
+        for value in raw:
+            body_id = EphemerisService._canonical_int(value)
+            if body_id in allowed and body_id not in out:
+                out.append(int(body_id))
+        return out
+
+    def series(self, year: int, month: int = 1, count: int = 1, asteroids=None, planets: bool = True,
+               converse=None) -> dict:
         """The curves alone: ``count`` consecutive calendar months of daily
         series from (year, month) (GET /api/ephemeris/series), about a
         quarter of a full block's cost. The camera steps on these; each
         month's marks follow from ``blocks(..., series=False)``. Wire: the
-        block fields ``year month startJd days longitude declination``."""
+        block fields ``year month startJd days longitude declination
+        declinationScale``; the year's scale rides with the curves so the
+        declination limbs (out-of-bounds range, sign bands) stay drawn while
+        the camera steps ahead of the marks. ``asteroids`` (ids, comma
+        separated) adds those asteroids' rows (``_asteroid_rows``);
+        ``planets=False`` serves the asteroid rows alone, for months whose
+        planet curves the client already holds. ``converse`` (the radix jd
+        text) serves the converse plate's curves, asteroid rows included
+        (_parse_converse)."""
         year = int(year)
         month = min(12, max(1, int(month)))
         count = min(MAX_BLOCK_COUNT, max(1, int(count)))
         options = chart_snapshot_service.options
+        asked = self._asked_asteroids(options, asteroids)
+        mirror = _parse_converse(converse)
+        birth_jd = None if mirror is None else mirror[0]
         out = []
         planet_ids: list[int] = []
         for y, m in _window_months(year, month, count):
-            block = self._series_block(y, m, options)
-            planet_ids = [pid for pid in PLANET_ORDER if pid in block]
-            out.append({
+            start, days = float(_month_jd(y, m)), int(_month_days(y, m))
+            wire: dict[str, Any] = {
                 "year": int(y),
                 "month": int(m),
-                "startJd": float(_month_jd(y, m)),
-                "days": int(_month_days(y, m)),
-                "longitude": _encode_f64(itertools.chain.from_iterable(block[pid]['longitude'] for pid in planet_ids)),
-                "declination": _encode_f64(itertools.chain.from_iterable(block[pid]['declination'] for pid in planet_ids)),
-            })
-        return {"dataKey": self.data_key(), "planetIds": [int(pid) for pid in planet_ids], "blocks": out}
+                "startJd": start,
+                "days": days,
+            }
+            if planets:
+                if birth_jd is None:
+                    block = self._series_block(y, m, options)
+                    scale = self._declination_scale(y, options)
+                else:
+                    block = self._converse_series_block(y, m, options, birth_jd)
+                    scale = self._converse_scale(start, days, birth_jd, options)
+                planet_ids = [pid for pid in PLANET_ORDER if pid in block]
+                wire["longitude"] = _encode_f64(itertools.chain.from_iterable(block[pid]['longitude'] for pid in planet_ids))
+                wire["declination"] = _encode_f64(itertools.chain.from_iterable(block[pid]['declination'] for pid in planet_ids))
+                wire["declinationScale"] = scale
+            if asked or not planets:
+                wire.update(self._asteroid_rows(y, m, asked, options, birth_jd))
+            out.append(wire)
+        return {"dataKey": self.data_key(mirror), "planetIds": [int(pid) for pid in planet_ids], "blocks": out}
 
-    def blocks(self, year: int, month: int = 1, count: int = 1, series: bool = True) -> dict:
+    def blocks(self, year: int, month: int = 1, count: int = 1, series: bool = True, asteroids=None,
+               converse=None) -> dict:
         """``count`` consecutive calendar months from (year, month)
         (GET /api/ephemeris/blocks). Every event sits in exactly one block:
         the one whose [startJd, startJd + days) holds its absolute jd.
         ``series=False`` serves the marks alone (no ``longitude`` /
-        ``declination``) for a client that already holds the curves."""
+        ``declination``) for a client that already holds the curves; with the
+        series, ``asteroids`` adds those asteroids' rows as ``series`` does.
+        The marks are the planets' alone (MAIN_ASTEROID_IDS matrix).
+        ``converse`` serves the converse plate (_parse_converse), its asteroid
+        rows mirrored like the planets'."""
         year = int(year)
         month = min(12, max(1, int(month)))
         count = min(MAX_BLOCK_COUNT, max(1, int(count)))
         options = chart_snapshot_service.options
+        mirror = _parse_converse(converse)
         months = _window_months(year, month, count)
-        # Series first, so the inner month edges read their neighbours' samples.
-        for y, m in months:
-            self._series_block(y, m, options)
-        built = [self._event_block(y, m, options) for y, m in months]
+        if mirror is None:
+            # Series first, so the inner month edges read their neighbours' samples.
+            for y, m in months:
+                self._series_block(y, m, options)
+            built = [self._event_block(y, m, options) for y, m in months]
+        else:
+            built = [self._converse_event_block(y, m, options, mirror[0]) for y, m in months]
         wires = [wire for _planet_ids, wire in built]
         if not series:
             wires = [{k: v for k, v in wire.items() if k not in ("longitude", "declination")} for wire in wires]
+        else:
+            asked = self._asked_asteroids(options, asteroids)
+            if asked:
+                birth_jd = None if mirror is None else mirror[0]
+                wires = [{**wire, **self._asteroid_rows(y, m, asked, options, birth_jd)}
+                         for wire, (y, m) in zip(wires, months)]
         return {
-            "dataKey": self.data_key(),
+            "dataKey": self.data_key(mirror),
             "planetIds": list(built[0][0]),
             "blocks": wires,
         }
 
-    def stations(self, year: int) -> dict:
+    def eclipses(self, year: int, count: int = 10, converse=None) -> dict:
+        """The eclipse index (GET /api/ephemeris/eclipses): every lunation
+        that is an eclipse in the ``count`` calendar years from 1 January
+        ``year``, each the very row its month's marks carry (kind, jd,
+        longitude, declination, date and the eclipse fields; _syzygy_event
+        through the shared refinement memo). A handful a year, cheap to
+        find, so the plate holds them for decades ahead of the marks."""
+        year = int(year)
+        count = min(MAX_ECLIPSE_YEARS, max(1, int(count)))
+        mirror = _parse_converse(converse)
+        if mirror is not None:
+            return self._converse_eclipses(year, count, mirror)
+        options = chart_snapshot_service.options
+        key = (*self._data_options_key(), self._language_key(options), year, count)
+        rows = self._recall(self._eclipse_index_cache, key)
+        if rows is None:
+            start = _month_jd(year, 1)
+            end = _month_jd(year + count, 1)
+            memo = self._refinement_memo()
+            found: dict[tuple, Any] = {}
+            chunk = math.floor((start - 1.0) / _ECLIPSE_CHUNK_DAYS)
+            while chunk * _ECLIPSE_CHUNK_DAYS <= end + 1.0:
+                for candidate in self._eclipses_near(chunk * _ECLIPSE_CHUNK_DAYS):
+                    found.setdefault((bool(candidate.is_solar), round(float(candidate.jdut), 3)), candidate)
+                chunk += 1
+            rows = []
+            for (solar, _jd), candidate in sorted(found.items(), key=lambda item: item[0][1]):
+                kind = "new" if solar else "full"
+                jd = _syzygy_jd(float(candidate.jdut), 0.0 if solar else 180.0)
+                # _lunations' memo key: the 00:00 UT sample bracketing the syzygy.
+                bracket = math.floor(jd - 0.5) + 0.5
+                jd, event = _memoized(
+                    memo, ('syzygy', kind, bracket),
+                    lambda kind=kind, jd=jd: _syzygy_event(options, kind, jd, self._eclipses_near))
+                if event is None or "eclipse" not in event or not (start <= jd < end):
+                    continue
+                rows.append({key_: value for key_, value in event.items() if key_ != 'dayOffset'})
+            rows = self._remember(self._eclipse_index_cache, key, rows, 32)
+        return {"dataKey": self.data_key(), "year": year, "count": count, "lunations": list(rows)}
+
+    def _converse_eclipses(self, year: int, count: int, mirror: tuple[float, str]) -> dict:
+        """The converse plate's eclipse index: the forward index rows of the
+        physical years the plate years mirror, mirrored onto the plate."""
+        start = _month_jd(year, 1)
+        end = _month_jd(year + count, 1)
+        first = _jd_year_month(converse_transits.mirrored_jd(mirror[0], end))[0]
+        last = _jd_year_month(converse_transits.mirrored_jd(mirror[0], start))[0]
+        rows: list[dict] = []
+        for chunk in range(first, last + 1, MAX_ECLIPSE_YEARS):
+            span = min(MAX_ECLIPSE_YEARS, last + 1 - chunk)
+            rows.extend(self.eclipses(chunk, span)["lunations"])
+        return {
+            "dataKey": self.data_key(mirror),
+            "year": year,
+            "count": count,
+            "lunations": _mirror_owned(rows, mirror[0], start, end),
+        }
+
+    def stations(self, year: int, converse=None) -> dict:
         """Longitude SR/SD stations of one calendar year (GET
         /api/ephemeris/stations): the January-anchored annual search, kept
         whole because transit_fast's station root depends on its bracket
         (ephemeris-speed.md). Owned half-open like the blocks."""
         year = int(year)
+        mirror = _parse_converse(converse)
+        if mirror is not None:
+            return self._converse_stations(year, mirror)
         options = chart_snapshot_service.options
         key = (*self._data_options_key(), self._language_key(options), year)
         stations = self._recall(self._station_year_cache, key)
         if stations is None:
             months = [self._series_block(year, m, options) for m in range(1, 13)]
-            planet_ids = [pid for pid in PLANET_ORDER if pid in months[0]]
+            planet_ids = [pid for pid in PLANET_ORDER
+                          if pid in months[0] and pid not in _NO_LONGITUDE_STATIONS]
             series = {
                 pid: {'longitude': list(itertools.chain.from_iterable(block[pid]['longitude'] for block in months))}
                 for pid in planet_ids
@@ -1591,6 +2222,23 @@ class EphemerisService:
                     start_jd, start_jd + days)
             stations = self._remember(self._station_year_cache, key, stations, 64)
         return {"dataKey": self.data_key(), "year": year, "longitude": stations}
+
+    def _converse_stations(self, year: int, mirror: tuple[float, str]) -> dict:
+        """The converse plate's longitude stations of one plate year: the
+        forward stations of the physical years it mirrors, mirrored onto it
+        (a longitude maximum stays SR, a minimum SD)."""
+        start = _month_jd(year, 1)
+        end = _month_jd(year + 1, 1)
+        first = _jd_year_month(converse_transits.mirrored_jd(mirror[0], end))[0]
+        last = _jd_year_month(converse_transits.mirrored_jd(mirror[0], start))[0]
+        rows: list[dict] = []
+        for physical_year in range(first, last + 1):
+            rows.extend(self.stations(physical_year)["longitude"])
+        return {
+            "dataKey": self.data_key(mirror),
+            "year": year,
+            "longitude": _mirror_owned(rows, mirror[0], start, end),
+        }
 
     # --- radix layer --------------------------------------------------------
 
@@ -1631,6 +2279,11 @@ class EphemerisService:
                 se_by_key[body_key] = int(body_id)
         for endpoint in export_chart_json.technique_aspect_endpoints(radix, radix.options):
             key = 'dsc' if str(endpoint['key']) == 'dc' else str(endpoint['key'])
+            # An untimed radix has no angle, Vertex or Lot lines (and so no
+            # Asc/MC midpoints below): omitted, never drawn from the cast guess.
+            family = key if endpoint['kind'] == 'angle' else str(endpoint['kind'])
+            if untimed_chart.point_unsupported_reason(radix, family) is not None:
+                continue
             try:
                 metadata = aspect_list_service._endpoint_metadata(radix, key, 'primary', options)
             except ValueError:
@@ -1682,6 +2335,8 @@ class EphemerisService:
             # Orb bands: one orb for every hard contact on the dial, the
             # options' midpoint orb (Hamburg School practice).
             "orb": _radix_band_orb(options),
+            # The radix moment (UT jd): the plate's Birth jump.
+            "birthJd": float(radix.time.jd),
         }
         return self._remember(self._natal_point_cache, cache_key, payload, 16)
 
@@ -1815,15 +2470,20 @@ class EphemerisService:
             int(getattr(p, 'altitude', 0)),
         )
 
-    # Per radix: where the plate looks and which natal lines it draws. Every
+    # Per radix: where the plate looks, which natal lines it draws and which
+    # event tags it hides. Every
     # other view field (modulus, colours, layers, planets, mode, mirrored) is
     # one preference shared by all charts, saved in settings.json.
-    RADIX_VIEW_FIELDS = ('camera', 'radix_points')
+    RADIX_VIEW_FIELDS = ('camera', 'radix_points', 'hidden_event_tags')
 
     @staticmethod
     def _global_view() -> dict:
         prefs = getattr(chart_snapshot_service.options, 'graphic_ephemeris_view', None)
         return dict(prefs) if isinstance(prefs, Mapping) else {}
+
+    def converse_transits_enabled(self) -> bool:
+        """The plate draws converse transits (a global view preference)."""
+        return self._global_view().get('converse_transits') is True
 
     def _store_global_view(self, prefs: dict) -> None:
         options = chart_snapshot_service.options
@@ -1986,12 +2646,76 @@ class EphemerisService:
         normalized['modulus'] = modulus if modulus in VIEW_MODULI else DEFAULT_VIEW_MODULUS
         ink_mode = state.get('ink_mode')
         normalized['ink_mode'] = ink_mode if ink_mode in VIEW_INK_MODES else DEFAULT_VIEW_INK_MODE
+        # Absent until picked (the view reads the default 'chart'); an
+        # invalid value is dropped, so it reads as the default too.
+        time_lord_colors = state.get('time_lord_colors')
+        if time_lord_colors in VIEW_TIME_LORD_COLORS:
+            normalized['time_lord_colors'] = time_lord_colors
+        # Same contract: absent until picked (the view reads the default 2).
+        zr_depth = cls._canonical_int(state.get('zr_depth'))
+        if zr_depth in VIEW_ZR_DEPTHS:
+            normalized['zr_depth'] = zr_depth
+        pd_orb_months = cls._canonical_int(state.get('pd_orb_months'))
+        if pd_orb_months in VIEW_PD_ORB_MONTHS:
+            normalized['pd_orb_months'] = pd_orb_months
+        pd_direction = state.get('pd_direction')
+        if pd_direction in VIEW_PD_DIRECTIONS:
+            normalized['pd_direction'] = pd_direction
+        pd_significators = state.get('pd_significators')
+        if pd_significators in VIEW_PD_SIGNIFICATORS:
+            normalized['pd_significators'] = pd_significators
+        time_lord_fill = cls._canonical_int(state.get('time_lord_fill'))
+        if time_lord_fill in VIEW_TIME_LORD_FILL:
+            normalized['time_lord_fill'] = time_lord_fill
+        time_lord_height = cls._canonical_float(state.get('time_lord_height'))
+        if time_lord_height is not None and VIEW_TIME_LORD_HEIGHT_MIN <= time_lord_height <= VIEW_TIME_LORD_HEIGHT_MAX:
+            row_size = round(time_lord_height, 1)
+            normalized['time_lord_height'] = int(row_size) if row_size.is_integer() else row_size
+        # The strip's height from its sash (step 1 of the 26 Nov 2026 model):
+        # a fraction of the pane, (0, 1] to 1e-6; absent = none stored (the
+        # strip starts as its lanes at time_lord_height, capped).
+        strip_height = cls._canonical_float(state.get('time_lord_strip_height'))
+        if strip_height is not None and 0.0 < strip_height <= 1.0:
+            stored_strip = round(strip_height, 6)
+            if stored_strip > 0.0:
+                normalized['time_lord_strip_height'] = stored_strip
+        time_lords_open = state.get('time_lords_open')
+        if isinstance(time_lords_open, (list, tuple)):
+            picked = {item for item in time_lords_open if isinstance(item, str)}
+            normalized['time_lords_open'] = [item for item in VIEW_TIME_LORD_TECHNIQUES if item in picked]
+        # Collapsed techniques (slivers at every row size): never also open.
+        time_lords_collapsed = state.get('time_lords_collapsed')
+        if isinstance(time_lords_collapsed, (list, tuple)):
+            picked = {item for item in time_lords_collapsed if isinstance(item, str)}
+            opened = set(normalized.get('time_lords_open', ()))
+            normalized['time_lords_collapsed'] = [
+                item for item in VIEW_TIME_LORD_TECHNIQUES if item in picked and item not in opened
+            ]
+        time_lord_depths = state.get('time_lord_depths')
+        if isinstance(time_lord_depths, Mapping):
+            depths: dict[str, int] = {}
+            for technique, deepest in VIEW_TIME_LORD_LEVELS.items():
+                depth = cls._canonical_int(time_lord_depths.get(technique)) if technique in time_lord_depths else None
+                if depth is not None and 1 <= depth <= deepest:
+                    depths[technique] = depth
+            normalized['time_lord_depths'] = depths
+        # The band's sash height as a share of the pane: 0 = as tall as its
+        # lanes (capped), 1 = timeline only; absent reads as 0.
+        band_share = cls._canonical_float(state.get('time_lord_band_share'))
+        if band_share is not None and 0.0 <= band_share <= 1.0:
+            normalized['time_lord_band_share'] = round(band_share, 4)
 
-        for field in ('show_grid', 'show_event_glyphs', 'show_lunations', 'mirrored',
+        # A retired field (show_event_glyphs, 2026-11-24) is simply not read.
+        for field in ('show_grid', 'show_ingresses', 'show_stations', 'show_lunations', 'mirrored',
                       'show_equator', 'show_oob_range', 'show_sign_bands',
                       'show_radix', 'show_fast_contacts', 'show_now_line',
                       'show_planet_contacts', 'hover_line_colors', 'show_radix_bands',
-                      'show_radix_reading_glyphs', 'color_radix_labels'):
+                      'show_radix_reading_glyphs', 'color_radix_labels',
+                      'color_radix_bands', 'show_chart_events', 'show_event_timeline',
+                      'show_zodiacal_releasing', 'show_profections', 'show_circumambulation',
+                      'show_vimshottari', 'show_decennials', 'show_firdaria',
+                      'time_lords_above', 'converse_transits',
+                      'circumambulation_bounds'):
             if field not in state:
                 continue
             value = cls._canonical_bool(state.get(field))
@@ -2008,6 +2732,13 @@ class EphemerisService:
                     by_point[raw_key] = visibility
             normalized['radix_points'] = dict(sorted(by_point.items()))
 
+        hidden_tags = state.get('hidden_event_tags')
+        if isinstance(hidden_tags, (list, tuple)):
+            # Event tags whose flags the plate hides (tag ids, ':untagged').
+            normalized['hidden_event_tags'] = sorted({
+                tag for tag in hidden_tags if isinstance(tag, str) and 0 < len(tag) <= 64
+            })[:256]
+
         visible = state.get('visible_planets')
         if isinstance(visible, Mapping):
             by_planet: dict[int, bool] = {}
@@ -2021,6 +2752,23 @@ class EphemerisService:
                 str(planet_id): by_planet[planet_id]
                 for planet_id in PLANET_ORDER
                 if planet_id in by_planet
+            }
+
+        # The Asteroids drawer's picks, its own field (absent = all off).
+        # Keyed by Swiss body id; a body outside today's selection keeps its
+        # pick for when it is enabled again, a planet id never enters.
+        visible_asteroids = state.get('visible_asteroids')
+        if isinstance(visible_asteroids, Mapping):
+            by_asteroid: dict[int, bool] = {}
+            planet_ids = set(PLANET_ORDER)
+            for raw_body_id, raw_visible in visible_asteroids.items():
+                body_id = cls._canonical_int(raw_body_id)
+                visibility = cls._canonical_bool(raw_visible)
+                if (body_id is not None and 0 < body_id <= astrology.SE_AST_OFFSET + 999999
+                        and body_id not in planet_ids and visibility is not None):
+                    by_asteroid[int(body_id)] = visibility
+            normalized['visible_asteroids'] = {
+                str(body_id): by_asteroid[body_id] for body_id in sorted(by_asteroid)
             }
 
         return normalized

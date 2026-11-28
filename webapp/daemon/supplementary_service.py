@@ -322,6 +322,9 @@ class SupplementaryService:
             "chart": result.chart,
             "display_datetime": result.display_datetime,
             "binding": result.binding,
+            # untimed_chart.unavailable_payload when the radix cannot have this
+            # chart (an untimed radix's profections); "chart" is then None.
+            "unavailable": getattr(result, "unavailable", None),
         }
 
     def build_chart(
@@ -597,7 +600,7 @@ class SupplementaryService:
         delta: int,
         retained: dict[str, Any],
     ) -> Optional[datetime.datetime]:
-        if unit not in ("week", "day", "hour", "minute", "second"):
+        if unit not in ("year", "month", "week", "day", "hour", "minute", "second"):
             return None
         clock_time = supplementary_adapter.retained_clock_time(
             retained,

@@ -36,11 +36,15 @@ def _normalize_readme_key(key: str) -> str:
     replacements = {
         "Alt/Option + A": "⌥ A",
         "Alt/Option + E": "⌥ E",
+        "Alt/Option + M": "⌥ M",
         "Shift + Alt/Option + Left / Shift + Alt/Option + Right": "⇧ + ⌥ + ← / →",
         "Shift, then Shift": "⇧ ⇧",
+        "Shift + Tab": "⇧ Tab",
         "Shift + Left / Shift + Right": "⇧ + ← / →",
         "Alt/Option + Left / Alt/Option + Right": "⌥ + ← / →",
         "Shift + Up / Shift + Down": "⇧ + ↑ / ↓",
+        "Alt/Option + Up / Alt/Option + Down": "⌥ + ↑ / ↓",
+        "Shift + Alt/Option + Up / Shift + Alt/Option + Down": "⇧ + ⌥ + ↑ / ↓",
         "Left / Right": "← / →",
         "Up / Down": "↑ / ↓",
     }
@@ -60,7 +64,8 @@ def test_public_readme_matches_in_app_help_shortcut_keys() -> None:
 def test_public_make_check_uses_its_prepared_virtual_environment() -> None:
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
 
-    assert "check: build-ext web-corpus web-runtime-resources web-legal web-check-deps" in makefile
+    assert "check: build-ext web-corpus web-tauri-test-resources web-legal web-check-deps" in makefile
     assert "web-check-deps: web-build-deps" in makefile
-    assert "$(WEB_PYTHON) -m pip install -r requirements-dev.txt" in makefile
+    assert "PIP_INSTALL = $(WEB_PYTHON) -m webapp.daemon.dev_runtime --requirements" in makefile
+    assert "$(PIP_INSTALL) -r requirements-dev.txt" in makefile
     assert "PYTHONPATH=$(SWEP_SRC) $(WEB_PYTHON) -m pytest" in makefile

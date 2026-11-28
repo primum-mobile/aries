@@ -2,19 +2,23 @@
 // Copyright (C) 2026 Max Lange
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useT } from '@/lib/i18n/i18n';
-import { useCallback, useRef, useState } from 'react';
-import { WHEEL_RING_ARCHETYPES, type WheelComposition } from '@/lib/chart/wheel-composition';
-import { createWheelCompositionWriter } from '@/lib/daemon/wheel-preset-sync';
+import { useCallback, useState } from 'react';
+import { WHEEL_RING_ARCHETYPES, type DisplayRing, type WheelComposition } from '@/lib/chart/wheel-composition';
+import { clearWheelRingChoice } from '@/lib/daemon/wheel-preset-sync';
 import { WheelPresetApiError } from '@/lib/daemon/wheel-presets-client';
 import type { WheelTypographyProfile } from '@/lib/chart/wheel-render-style';
 import { useChartStyleEditorStore } from '@/stores/chart-style-editor-store';
 import { WheelCompositionControls } from './wheel-composition-controls';
 
-/** Settings and the editor share the same composition writer and ring list.
- * Width gestures remain in the canonical editor geometry transaction. */
+/** The editor's ring list edits the theme's own rings in its document; the
+ * draft lane writes them. Width gestures remain in the editor's geometry
+ * transaction. */
 export function WheelCompositionInspector({profile}: {profile: WheelTypographyProfile}) {
   const t = useT();
-  const composition = useChartStyleEditorStore(state => state.wheelPresetState?.drafts[profile]?.composition);
+  // The theme's own rings; the user's chart choices are shown beside them.
+  const composition = useChartStyleEditorStore(state => state.wheelDesigns[profile]?.composition);
+  const setWheelComposition = useChartStyleEditorStore(state => state.setWheelComposition);
+  const ringChoices = useChartStyleEditorStore(state => state.wheelPresetState?.ringChoices?.[profile]);
   const ready = useChartStyleEditorStore(state => state.geometryProfile === profile && !state.geometryTransition);
   const values = useChartStyleEditorStore(state => state.semanticOverrides);
   const setOverride = useChartStyleEditorStore(state => state.setOverride);
@@ -24,20 +28,19 @@ export function WheelCompositionInspector({profile}: {profile: WheelTypographyPr
   const elements = useChartStyleEditorStore(state => state.sceneElements);
   const selectedElementId = useChartStyleEditorStore(state => state.selectedElement?.id);
   const selectElement = useChartStyleEditorStore(state => state.selectElement);
-  const [previews, setPreviews] = useState<Partial<Record<WheelTypographyProfile, WheelComposition | null>>>({});
   const [failure, setFailure] = useState<'error' | 'conflict' | null>(null);
-  const writers = useRef(new Map<WheelTypographyProfile, ReturnType<typeof createWheelCompositionWriter>>());
   const writeComposition = useCallback((next: WheelComposition) => {
-    if (!writers.current.has(profile)) writers.current.set(profile, createWheelCompositionWriter(profile,
-      preview => setPreviews(previous => ({...previous, [profile]: preview}))));
-    void writers.current.get(profile)!(next).then(() => setFailure(null)).catch(error => {
+    setWheelComposition(profile, next);
+  }, [profile, setWheelComposition]);
+  const resetRingChoice = useCallback((ring: DisplayRing) => {
+    void clearWheelRingChoice(profile, ring).then(() => setFailure(null)).catch(error => {
       setFailure(error instanceof WheelPresetApiError && error.status === 409 ? 'conflict' : 'error');
     });
   }, [profile]);
   if (!composition) return null;
   return <fieldset disabled={!ready}>
-    <WheelCompositionControls profile={profile} composition={previews[profile] ?? composition}
-      onChange={writeComposition}
+    <WheelCompositionControls profile={profile} composition={composition}
+      onChange={writeComposition} ringChoices={ringChoices} onResetRingChoice={resetRingChoice}
       selectedRingId={selectedElementId?.startsWith('wheel.composition.') ? selectedElementId.slice('wheel.composition.'.length) : undefined}
       onSelectRing={ring => {
         const element = elements.find(item => item.id === `wheel.composition.${ring.instanceId}`);

@@ -120,10 +120,13 @@ def main() -> int:
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 	parser.add_argument("--base-path", default="/webapp")
 	parser.add_argument("--skip-next", action="store_true", help="reuse the last frontend export")
+	parser.add_argument("--staged", action="store_true",
+	                    help="the caller just ran stage_engine.py (make web); do not stage it again")
 	args = parser.parse_args()
 	base_path = "/" + args.base_path.strip("/")
 
-	run([sys.executable, str(REPO / "scripts" / "wasm" / "stage_engine.py")])
+	if not args.staged:
+		run([sys.executable, str(REPO / "scripts" / "wasm" / "stage_engine.py")])
 	exported = FRONTEND / EXPORT_DIR if args.skip_next else export_frontend(base_path)
 	shutil.rmtree(SITE, ignore_errors=True)
 	shutil.copytree(exported, SITE, ignore=shutil.ignore_patterns("cache", "server", "types", "*.nft.json", "trace*",

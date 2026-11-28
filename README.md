@@ -31,11 +31,13 @@ official supported installers.
 | `Cmd/Ctrl + Alt + A` | Ascensional Transits |
 | `Alt/Option + A` | Ascensional view |
 | `Alt/Option + E` | Export poster |
+| `Alt/Option + M` | Square chart |
 | `Cmd/Ctrl + Shift + A` | Appearance |
 | `Cmd/Ctrl + Shift + E` | Chart Style Lab |
 | `Cmd/Ctrl + Shift + H` | Cycle house system |
 | `I` | Toggle Inspector |
 | `N` | Toggle notes |
+| `Cmd/Ctrl + J` | Toggle the Speculum pane |
 | `Shift`, then `Shift` | Open Spotlight |
 | `0`–`9` | Open Spotlight with that digit |
 | `T` | Transits |
@@ -46,6 +48,7 @@ official supported installers.
 | `D` | Primary Directions |
 | `C` | Circumambulations |
 | `E` | Eclipses |
+| `G` | Graphic Ephemeris |
 | `Z` | Zodiacal Releasing |
 | `Q` | Synodic Cycles |
 | `X` | Aspect List |
@@ -58,8 +61,11 @@ official supported installers.
 | `Shift + Alt/Option + Left` / `Shift + Alt/Option + Right` | Step by one second |
 | `Up` / `Down` | Contextual week or list navigation |
 | `Shift + Up` / `Shift + Down` | Previous / next lunar quarter |
+| `Alt/Option + Up` / `Alt/Option + Down` | Step by one month |
+| `Shift + Alt/Option + Up` / `Shift + Alt/Option + Down` | Step by one year |
 | `Space` | Reset to the document's initial chart |
 | `Tab` | Toggle comparison / biwheel view |
+| `Shift + Tab` | Toggle the dashboard on any chart that has one |
 | `Esc` | Close the active transient view or overlay |
 
 ## Features
@@ -126,7 +132,7 @@ The public command surface is:
 ```bash
 make          # show supported commands
 make run      # start the native development app
-make check    # run public static and backend checks
+make check    # run public frontend, native, and backend checks
 make package  # create an unlocked, unsigned local package
 ```
 

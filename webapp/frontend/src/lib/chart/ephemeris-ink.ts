@@ -81,6 +81,9 @@ export function ephemerisPlanetInk(
   style: EphemerisRenderStyle,
 ): string {
   const colors = style.colors;
+  // An asteroid takes the muted ink under tiers and planets (the wheel's
+  // asteroid labels are dim text); it has no dignity, so peregrine.
+  if (planet.family === "asteroid" && scene.inkMode !== "dignity") return colors.muted;
   if (scene.inkMode === "tiers") return isInnerTier(planet.id) ? colors.ink : colors.muted;
   if (scene.inkMode === "planets") {
     return legibleInk(colors.bodies[ephemerisPlanetColorIndex(planet.id)] || planet.color, style);

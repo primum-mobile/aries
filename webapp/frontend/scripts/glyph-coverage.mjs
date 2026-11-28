@@ -191,6 +191,9 @@ const LANGUAGE_FACES = {
 const PURPOSE_FACES = [
   { name: "AriesMorinus", file: "Morinus.ttf" },
   { name: "TraditionalMorinus", file: "TraditionalMorinus.ttf" },
+  { name: "AriesGlyphs NASA Planets", file: "glyphs/NASAPlanets.ttf" },
+  { name: "AriesGlyphs Hershey Planets", file: "glyphs/HersheyPlanets.ttf" },
+  { name: "AriesGlyphs Hershey Zodiac", file: "glyphs/HersheyZodiac.ttf" },
   { name: "AriesArabicAcademic", file: "NotoNaskhArabic-Regular.woff2" },
   { name: "AriesDignityFace", file: "AriesDignityFace.woff2" },
 ];
@@ -200,6 +203,7 @@ const PURPOSE_FACES = [
 const OPTIONAL_UI_FACES = [
   { name: "DotGothic16", file: "DotGothic16-Regular.ttf" },
   { name: "M PLUS 1 Code", file: "MPLUS1Code.woff2" },
+  { name: "Hershey Simplex", file: "HersheySimplex-Regular.woff2" },
 ];
 
 const coverageCache = new Map();

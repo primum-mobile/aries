@@ -7,6 +7,7 @@ import { TablePrecisionChoices, useTablePrecision } from "./table-precision-menu
 import { formatTableDegrees } from "@/lib/table/angle-precision";
 import * as React from "react";
 import { useRadixListRevision, useRetainedListOptionsRevision } from "./step-refresh";
+import { saveRectificationStep, useRectificationStep } from "./rectification-step";
 import { useRetainedListRequests } from "@/lib/table/use-retained-list-requests";
 import type { RetainedListRequest } from "@/lib/table/retained-list-requests";
 import { flushSync } from "react-dom";
@@ -75,6 +76,7 @@ import {
   rememberListPayload,
 } from "@/lib/table/payload-cache";
 import {
+  workspaceSetCircumambulationSignificator,
   fetchAnnualDirections,
   fetchCircumambulations,
   fetchDirections,
@@ -125,6 +127,7 @@ import { DirectedSignificatorsPanel } from "./pd-positions-view";
 import type { ChartRenderSnapshot } from "@/lib/chart/types";
 import { ListSegmentedControl } from "./list-controls";
 import { RetainedPaneVisibleContext } from "./touch-pane-chrome";
+import { registerPdListNavigator } from "@/lib/chart/pd-list-navigation";
 import { createRadixRevisionGate, type RadixRevisionGate } from "./radix-revision-gate";
 import {
   buildStableRowKeys,
@@ -155,6 +158,7 @@ import {
 import { buildAdHocTableExportDocument } from "./table-pdf-export";
 import { TextExportActions } from "./text-export-actions";
 import type { GenericTableCell } from "@/lib/daemon/client";
+import { SYMBOL_FONT_CSS } from "@/lib/chart/symbol-font";
 
 function directionPartsTextCell(
   parts: DirectionCellPart[] | null | undefined,
@@ -574,6 +578,43 @@ function PrimarySettingsDockLayout({
   );
 }
 
+/** The daemon's reason a Primary tab surface has no rows for this radix
+ * (`meta.unavailable`, e.g. birth time unknown: `primdirs.unsupported_reason`). */
+function directionsUnavailableReason(meta: { unavailable?: string } | null | undefined): string | null {
+  return meta?.unavailable || null;
+}
+
+/** A Primary tab surface whose technique is unavailable for this radix: its
+ * header and the reason, as the other technique views show theirs; never
+ * rows, a blank pane or a placeholder value. */
+function DirectionsUnavailableState({
+  title,
+  settingsControl,
+}: {
+  title: string;
+  settingsControl: React.ReactNode;
+}) {
+  const t = useT();
+  return (
+    <div className="relative flex h-full min-h-0 flex-col bg-background">
+      <div className={LIST_PANE_CLASSES.standardHeader}>
+        <div className={LIST_PANE_CLASSES.titleRow}>
+          <div className={LIST_PANE_CLASSES.titleGroup}>
+            <h2 className={LIST_PANE_CLASSES.title}>{title}</h2>
+          </div>
+          <div className="flex min-w-0 items-center gap-2">{settingsControl}</div>
+        </div>
+      </div>
+      <div
+        role="status"
+        className="flex flex-1 items-center justify-center p-6 text-center text-[length:var(--aries-font-size-base)] text-[color:var(--aries-text-muted)]"
+      >
+        {t("untimed.unavailable")}
+      </div>
+    </div>
+  );
+}
+
 function primaryFallbackGlyph(pointId: number, glyph?: string | null): string | null {
   if (glyph) return glyph;
   if (pointId >= 0 && pointId < PRIMARY_SETTINGS_PLANET_GLYPHS.length) {
@@ -931,7 +972,8 @@ function RectificationStepper({
   onError: (message: string) => void;
 }) {
   const t = useT();
-  const [stepSeconds, setStepSeconds] = React.useState(60);
+  // The shared, persisted step (also the Graphic Ephemeris Rect. menu's).
+  const stepSeconds = useRectificationStep();
   const [pending, setPending] = React.useState(false);
 
   const step = React.useCallback(
@@ -966,7 +1008,7 @@ function RectificationStepper({
           className="h-[var(--aries-control-height-compact)] w-[46px] rounded-[var(--aries-radius-sm)] border-0 bg-transparent px-[var(--aries-control-gap-compact)] text-[length:var(--aries-font-size-base)] tabular-nums text-foreground outline-none disabled:opacity-50"
           disabled={pending}
           value={stepSeconds}
-          onChange={(event) => setStepSeconds(Number(event.target.value) || 60)}
+          onChange={(event) => saveRectificationStep(Number(event.target.value))}
         >
           {RECTIFICATION_STEP_OPTIONS.map((option) => (
             <option key={option.seconds} value={option.seconds}>
@@ -2680,7 +2722,7 @@ function Glyph({
   return (
     <span
       className={className}
-      style={{ fontFamily: "'AriesMorinus'", color: semanticChartColor(colorRole, color) }}
+      style={{ fontFamily: SYMBOL_FONT_CSS, color: semanticChartColor(colorRole, color) }}
       aria-hidden
     >
       {ch}
@@ -3544,6 +3586,13 @@ function PrimaryDirectionsPanel({
     () => initialDirectionValue,
   );
   const [mode, setMode] = React.useState<Mode>(initialMode);
+  // On screen in radix mode, the list owns the arrow keys of its radix: they
+  // step the branch's PD time as on a PDs-in-Chart chart, not the natal chart.
+  const listVisible = React.useContext(RetainedPaneVisibleContext);
+  React.useEffect(() => {
+    if (!active || !listVisible || mode !== "radix") return undefined;
+    return registerPdListNavigator(documentId);
+  }, [active, documentId, listVisible, mode]);
   const [year, setYear] = React.useState<number | null>(null);
   const [payload, setPayload] = React.useState<DirectionsPayload | null>(() =>
     initialPayloadCacheKey == null
@@ -4185,6 +4234,27 @@ function PrimaryDirectionsPanel({
           </div>
         </div>
       </div>
+    );
+  }
+
+  // Off as a whole for this radix (birth time unknown): the same dock layout
+  // root, so the settings pane stays where it is across the swap.
+  if (payload && directionsUnavailableReason(payload.meta)) {
+    return (
+      <PrimarySettingsDockLayout
+        open={settingsOpen}
+        dock={settingsDock}
+        settings={settings}
+        globals={settingsGlobals}
+        planetGlyphs={settingsPlanetGlyphs}
+        onClose={() => onSettingsOpenChange(false)}
+        onPatch={onPatchSettings}
+      >
+        <DirectionsUnavailableState
+          title={payload.meta.title || t("dirview.primaryDirections")}
+          settingsControl={<PrimarySettingsControl open={settingsOpen} onOpenChange={onSettingsOpenChange} />}
+        />
+      </PrimarySettingsDockLayout>
     );
   }
 
@@ -6471,8 +6541,18 @@ function CircumambulationPanel({
   const [glyphColorRows, setGlyphColorRows] = React.useState(false);
   useSyncedDirectionGlyphColors(setGlyphColorRows);
   const [circumSignColors, setCircumSignColors] = React.useState<readonly string[]>(DEFAULT_SIGN_ELEMENT_COLORS);
+  // The significator is daemon truth on the owning radix, shared with the
+  // Graphic Ephemeris Circumambulation lane; a "Primary Directions to X"
+  // document opens on its own X.
+  const sharedSignificatorKey = useDaemonWorkspaceStore((s) => JSON.stringify(
+    s.documents.find((doc) => doc.documentId === documentId)?.circumambulationSignificator ?? null,
+  ));
+  const sharedSignificator = React.useMemo(
+    () => JSON.parse(sharedSignificatorKey) as DirectionCustomSignificator | null,
+    [sharedSignificatorKey],
+  );
   const [selectedSignificator, setSelectedSignificator] = React.useState<DirectionCustomSignificator | null>(
-    () => customSignificator ?? null,
+    () => customSignificator ?? sharedSignificator ?? null,
   );
   const reportTemporalLens = useTemporalConfluenceLensReporter();
   React.useEffect(() => {
@@ -6520,15 +6600,32 @@ function CircumambulationPanel({
     [documentId, focusDatetime, includeTemporal, maxAge, mode, optionsDataKey, promissorProfile, radixRefreshSeq, selectedSignificatorKey, source, sourceName, useExactOa, year],
   );
 
+  const sharedSignificatorRef = React.useRef(sharedSignificator);
+  React.useLayoutEffect(() => {
+    sharedSignificatorRef.current = sharedSignificator;
+  }, [sharedSignificator]);
   React.useEffect(() => {
     queueMicrotask(() => {
-      setSelectedSignificator(customSignificator ?? null);
+      setSelectedSignificator(customSignificator ?? sharedSignificatorRef.current ?? null);
       setSignificatorDrawerOpen(false);
       setTargetAgeRange(null);
       setTargetAgeSeek("exact");
       setAgeRangePageStart(0);
     });
   }, [initialCustomSignificatorKey, customSignificator]);
+  // A significator chosen on the ephemeris lane (or another view of this
+  // radix) becomes this list's choice.
+  const seenSharedSignificatorRef = React.useRef(sharedSignificatorKey);
+  React.useEffect(() => {
+    if (seenSharedSignificatorRef.current === sharedSignificatorKey) return;
+    seenSharedSignificatorRef.current = sharedSignificatorKey;
+    queueMicrotask(() => {
+      setSelectedSignificator(sharedSignificator);
+      setTargetAgeRange(null);
+      setTargetAgeSeek("exact");
+      setAgeRangePageStart(0);
+    });
+  }, [sharedSignificator, sharedSignificatorKey]);
 
   React.useEffect(() => {
     queueMicrotask(() => {
@@ -6715,7 +6812,9 @@ function CircumambulationPanel({
     setTargetAgeSeek("exact");
     setAgeRangePageStart(0);
     setMaxAge(150);
-  }, []);
+    void workspaceSetCircumambulationSignificator(documentId, sig)
+      .catch((err) => console.error("[circumambulation-significator]", err));
+  }, [documentId]);
   const circumColumnOrder = React.useMemo(
     () =>
       listKeyDisplayOrder(CIRCUM_COLUMN_KEYS, layoutPreset, {
@@ -6971,7 +7070,7 @@ function CircumambulationPanel({
     () => (
       <>
         <ContextMenuSub>
-          <ContextMenuSubTrigger>{t("dirview.circumambulation")}</ContextMenuSubTrigger>
+          <ContextMenuSubTrigger>{t("dirview.method")}</ContextMenuSubTrigger>
           <ContextMenuSubContent>
             <ContextMenuRadioGroup
               value={String(useExactOa)}
@@ -7126,6 +7225,25 @@ function CircumambulationPanel({
       : t("dirview.ascensionalTimes")
     : null;
   const circumMetadata = [payload?.meta.system, circumRateLabel].filter(Boolean).join(" · ");
+
+  if (payload && directionsUnavailableReason(payload.meta)) {
+    return (
+      <PrimarySettingsDockLayout
+        open={settingsOpen}
+        dock={settingsDock}
+        settings={settings}
+        globals={settingsGlobals}
+        planetGlyphs={settingsPlanetGlyphs}
+        onClose={() => onSettingsOpenChange(false)}
+        onPatch={onPatchSettings}
+      >
+        <DirectionsUnavailableState
+          title={payload.meta.title || t("dirview.circumambulations")}
+          settingsControl={<PrimarySettingsControl open={settingsOpen} onOpenChange={onSettingsOpenChange} />}
+        />
+      </PrimarySettingsDockLayout>
+    );
+  }
 
   return (
     <PrimarySettingsDockLayout

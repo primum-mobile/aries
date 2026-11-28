@@ -5,6 +5,7 @@
 
 "use client";
 
+import { ASTROLABE_NEXT_PROJECTION_EVENT } from "@/lib/view-menu-keys";
 import * as React from "react";
 import { readObservers, writeObservers, loadObserverHitMask, observerFootScreen, observerRay, observerGround, observerHit, type ObserverPosition, type ObserverFrame } from "./astrolabe-observers";
 import { resolveMinorDignityDecoration, triplicityColorRole } from "@/lib/chart/wheel-render-style";
@@ -49,7 +50,11 @@ import { astrolabeHouseLabelAnchor } from "@/lib/chart/astrolabe-house-labels";
 import { astrolabeCameraFromZoom, astrolabeZoomFromCamera } from "@/lib/chart/astrolabe-camera";
 import { registerAstrolabeDisplayCommands } from "@/lib/chart/astrolabe-display-commands.mjs";
 import {
+  registerAstrolabeChartStep,
   registerAstrolabeNavigator,
+  lastAstrolabeChartTime,
+  setAstrolabeChartTime,
+  type AstrolabeChartStep,
   type AstrolabeNavigationKey,
   type AstrolabeNavigationModifiers,
 } from "@/lib/chart/astrolabe-navigation.mjs";
@@ -68,11 +73,13 @@ import {
   markAstrolabePlanetGlyphSize,
   resolveAstrolabeRenderStyle,
   resolveAstrolabeStrokeWidths,
+  astrolabeGrabZoom,
   type AstrolabeRenderStyle,
 } from "@/lib/chart/astrolabe-render-style";
 import { morinusTextFontFromTokens } from "@/lib/chart/chart-fonts";
 import { awaitFonts } from "@/lib/chart/draw-chart";
 import { useStyleRevision } from "@/hooks/use-style-revision";
+import { millerPlateFrame, renderMillerAstrolabe } from "@/components/workshell/astrolabe-miller-render";
 import { renderPolarAzimuthal } from "@/components/workshell/astrolabe-polar-render";
 import { nextPdFocus, paintPdReprojection } from "./astrolabe-pd-reprojection";
 import {
@@ -86,12 +93,24 @@ import {
   clampAstrolabeZoom,
   drawGraduatedLimb,
   paintEarthInFront,
+  createLineBatch,
   drawVisibleRulerTick,
   drawReteArcSpan,
-  drawStarPointer,
+  drawStarPointers,
   drawAsterisms,
+  deferHoverTargets,
+  fixedLayerRun,
+  fixedLayerClip,
+  houseLinesKey,
+  rulerTickInView,
+  createAstrolabeRetained,
+  resolveAstrolabeHoverTargets,
+  type AstrolabeRetained,
+  type StarPointerPaint,
   starHoverTarget,
   findHoverTarget,
+  followHoverTarget,
+  angleInspector,
   divisionHoverTarget,
   createAstrolabeReteSurface,
   hitAstrolabeRete,
@@ -105,10 +124,16 @@ import {
   resolveCommonRingPlate,
   zoomAstrolabeAt,
   zoomLayout,
+  astrolabeBareSignGlyphSize,
   astrolabeZoomDetail,
   astrolabeZoomMetrics,
+  astrolabeLabelMemory,
+  localLabelBox,
+  drawAstrolabeCalmLabel,
+  type AstrolabeLabelBox,
   starPointerMetrics,
   starPointerInView,
+  strokeCircleInView,
   strokeVisibleCircle,
   traceDiscInBox,
   traceVisiblePolyline,
@@ -121,6 +146,7 @@ import {
 } from "@/components/workshell/astrolabe-canvas";
 import {
   executeWorkspaceContextMenuAction,
+  dragAstrolabeTime,
   fetchAstrolabe,
   fetchAstrolabeEarth,
   fetchHouseSystemMenu,
@@ -131,6 +157,7 @@ import {
   type AstrolabeCamera,
   type AstrolabeGeometry,
   type AstrolabeProjection,
+  type AstrolabeViewProjection,
   type AstrolabeZodiacDivision,
   type PolarAzimuthalEarth,
   type PolarAzimuthalGeometry,
@@ -149,16 +176,33 @@ import { useChartStyleEditorStore } from "@/stores/chart-style-editor-store";
 import { useThemeStore } from "@/stores/theme-store";
 import { Minus, Plus } from "lucide-react";
 import { useLocale, useT, useTFallback } from "@/lib/i18n/i18n";
+import { intlLocale } from "@/lib/i18n/locale-format";
+import { isUntimedUnavailable, UntimedUnavailableNotice } from "@/lib/untimed-unavailable";
 import { usesAppleShortcuts } from "@/lib/shortcut-display";
 import type { ChartRenderSnapshot } from "@/lib/chart/types";
 import { useWorkspaceStore, type HoverRegion } from "@/stores/workspace-store";
 import { useFrameLayoutStore } from "@/stores/frame-layout-store";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { ChartHoverFlag, type FlagAnchor } from "./chart-hover-flag";
-import { createResolvedSemanticChartColorResolver } from "@/lib/theme/semantic-color";
+import { createCachedSemanticChartColorResolver, createResolvedSemanticChartColorResolver, type SemanticChartColorResolver } from "@/lib/theme/semantic-color";
 import { paintAstrolabeCity, tokenRgb, type AstrolabeCityLayer, type CityPicture } from "./astrolabe-city";
-import { astrolabeSkyLayer, prepareAstrolabeSky, type AstrolabeSkyLive, type AstrolabeSkyTune } from "./astrolabe-sky";
+import {
+  astrolabeSkyLayer, prefetchAstrolabeSky, prepareAstrolabeSky, speculateAstrolabeSky,
+  type AstrolabeSkyLayer, type AstrolabeSkyLive, type AstrolabeSkyTune,
+} from "./astrolabe-sky";
 import { AstrolabeSkyTuner, readSkyTune, writeSkyTune } from "./astrolabe-sky-tuner";
+import { DevPanel } from "./dev-panel";
+import { resolveSymbolFont } from "@/lib/chart/symbol-font";
+import { perfNow, recordChartPerf, speedlogEnabled } from "@/lib/chart/perf";
+import { astrolabeFrameConfig, frameRecord } from "@/lib/graphics/frame-record";
+import { paintSections } from "@/lib/graphics/paint-sections";
+import { onFrameRehearsal } from "@/lib/graphics/rehearsal";
+import { createFrameScheduler, type FrameScheduler } from "@/lib/graphics/scheduler";
+import { createSkyWaitingFrames } from "./astrolabe-sky-queue";
+import { createAstrolabeStateOrder } from "./astrolabe-state-order";
+import { applyEpochParts, applyReteFacts, baseRingIds, factsStarEpoch, isReteFacts } from "./astrolabe-rete-facts";
+import { subscribeStepBurst, isStepBurstActive } from "@/lib/chart/step-burst";
+import { astrolabeRehearsal } from "./astrolabe-rehearsal";
 
 // ---------------------------------------------------------------------------
 // Planispheric astrolabe — the daemon-owned view-only surface (launcherKind
@@ -267,6 +311,7 @@ const DEFAULT_STAR_PICK: StarPick = { field: "catalogue", labels: "settings", ma
 
 const DEFAULT_VIEW_STATE: AstrolabeViewState = {
   deltaDeg: 0,
+  chartTime: false,
   ...DEFAULT_TOGGLES,
   earthOpacity: DEFAULT_EARTH_OPACITY,
   projection: "stereographic",
@@ -275,6 +320,86 @@ const DEFAULT_VIEW_STATE: AstrolabeViewState = {
   starLabels: DEFAULT_STAR_PICK.labels,
   markedStars: DEFAULT_STAR_PICK.marked,
 };
+
+/** The host's size exactly as the paint measures it (fractional CSS px).
+ * Zoom, clamp and camera conversions use the same numbers, so a wheel step's
+ * camera round trip cannot drift the plate sideways. */
+function paneSize(wrap: HTMLElement): [number, number] {
+  const rect = wrap.getBoundingClientRect();
+  return [rect.width, rect.height];
+}
+
+/** What the plate reads from CSS, kept until the style revision, projection
+ * or city tune changes. */
+type PlateStyleCache = {
+  resolve: unknown;
+  projection: AstrolabeViewProjection;
+  cityTuned: unknown;
+  value: {
+    renderStyle: AstrolabeRenderStyle;
+    ringFill: number;
+    resolveColor: SemanticChartColorResolver;
+    city: AstrolabeCityLayer | undefined;
+  };
+};
+
+/** One rete-drag answer's way to the screen (speed log only). */
+type ReteStepTiming = {
+  requestAt: number;
+  responseAt: number;
+  firstPaintAt: number | null;
+  /** MEASUREMENT ONLY: an arrow-key step (stepArc) rather than a drag. */
+  key?: { intentAt: number; steps: number; gapMs: number | null };
+  /** The daemon's own handler time for this answer (the rest of daemonMs is transport). */
+  handlerMs?: number;
+  /** MEASUREMENT ONLY: the handler's split (DAEMON_PARTS), a whole plate
+   * rather than facts, and the requests in flight when it was sent. */
+  handlerParts?: Record<string, number>;
+  whole?: boolean;
+  inFlight?: number;
+  /** MEASUREMENT ONLY: turning the last full plate by the step's facts (inside daemonMs). */
+  applyMs?: number;
+};
+
+/** MEASUREMENT ONLY: the daemon's handler split (server.py chart_astrolabe). */
+const DAEMON_PARTS = new Set(["lockMs", "setupMs", "buildMs", "gcMs", "geometryMs", "factsMs", "cpuMs"]);
+
+/** Split a rete step into its three costs for the speed log: the daemon
+ * answer, React's way to the paint effect, the wait for the new Sun's sky
+ * picture, the plate paint itself, and the step's interval since the last. */
+function recordReteStep(
+  timing: ReteStepTiming,
+  paintStartAt: number,
+  paintEndAt: number,
+  previousPaintAt: number | null,
+  projection: AstrolabeViewProjection,
+  atmospheric: boolean,
+) {
+  const firstPaintAt = timing.firstPaintAt ?? paintStartAt;
+  const interval = previousPaintAt != null ? paintEndAt - previousPaintAt : null;
+  const key = timing.key;
+  recordChartPerf("astrolabe-rete-step", {
+    ...(key ? {
+      input: "key",
+      intentMs: paintEndAt - key.intentAt,
+      keySteps: key.steps,
+      ...(key.gapMs != null && key.gapMs < 1000 ? { keyGapMs: key.gapMs } : {}),
+    } : {}),
+    plate: projection === "miller" ? "miller" : projection === "polarEquidistant" ? "polar" : "stereo",
+    sky: atmospheric,
+    daemonMs: timing.responseAt - timing.requestAt,
+    ...(timing.handlerMs != null ? { handlerMs: timing.handlerMs } : {}),
+    ...(timing.handlerParts ?? {}),
+    ...(timing.whole != null ? { wholePlate: timing.whole ? 1 : 0 } : {}),
+    ...(timing.inFlight != null ? { inFlight: timing.inFlight } : {}),
+    ...(timing.applyMs != null ? { applyMs: timing.applyMs } : {}),
+    reactMs: firstPaintAt - timing.responseAt,
+    skyWaitMs: paintStartAt - firstPaintAt,
+    paintMs: paintEndAt - paintStartAt,
+    stepMs: paintEndAt - timing.requestAt,
+    ...(interval != null && interval < 1000 ? { intervalMs: interval } : {}),
+  });
+}
 
 function astrolabeTitlebarTopBoundary(hostRect: DOMRect): number {
   const titlebar = document.querySelector<HTMLElement>(
@@ -416,6 +541,68 @@ function drawLine(
   strokeVisibleLine(draw, view, [mapPoint(layout, ln.x1, ln.y1), mapPoint(layout, ln.x2, ln.y2)], color, width, dash);
 }
 
+/** One radial zodiac graduation: outer end `a`, inner end `b` at radius `inner`. */
+type ZodiacTick = { a: [number, number]; b: [number, number]; inner: number; angle: number; width: number };
+
+/** Distance between segments ab and cd (non-crossing). */
+function segmentGap(a: readonly number[], b: readonly number[], c: readonly number[], d: readonly number[]): number {
+  const toSegment = (p: readonly number[], q: readonly number[], r: readonly number[]) => {
+    const dx = r[0] - q[0], dy = r[1] - q[1];
+    const length = dx * dx + dy * dy;
+    const u = length > 0 ? Math.max(0, Math.min(1, ((p[0] - q[0]) * dx + (p[1] - q[1]) * dy) / length)) : 0;
+    return Math.hypot(p[0] - q[0] - u * dx, p[1] - q[1] - u * dy);
+  };
+  return Math.min(toSegment(a, c, d), toSegment(b, c, d), toSegment(c, a, b), toSegment(d, a, b));
+}
+
+/** The zodiac graduations, with the pixels `drawVisibleRulerTick` gives them
+ * one by one. On the screen (`batch`: CSS-pixel snapping, no print tile) the
+ * ticks are stroked in their own order as groups, one path per width: a group
+ * ends where a tick comes within a pixel diagonal of the one before it, so
+ * no pixel is ever touched by two ticks of one group and every shared pixel
+ * is painted in the original order. Otherwise one by one. */
+function drawZodiacTicks(draw: CanvasDraw, view: ViewRect, ticks: ZodiacTick[], color: string, batch: boolean) {
+  if (!batch) {
+    for (const tick of ticks) drawVisibleRulerTick(draw, view, tick.a, tick.b, color, tick.width);
+    return;
+  }
+  const shown = ticks.filter((tick) => rulerTickInView(view, tick.a, tick.b, tick.width)).map((tick) => ({
+    a: [Math.round(tick.a[0]), Math.round(tick.a[1])], b: [Math.round(tick.b[0]), Math.round(tick.b[1])],
+    width: Math.max(0.25, tick.width),
+  }));
+  const close = (p: (typeof shown)[number], q: (typeof shown)[number]) => (
+    segmentGap(p.a, p.b, q.a, q.b) - (p.width + q.width) / 2 <= Math.SQRT2);
+  const ctx = draw.ctx;
+  let group: typeof shown = [];
+  const strokeGroup = () => {
+    for (const width of new Set(group.map((tick) => tick.width))) {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineCap = "butt";
+      ctx.lineJoin = "miter";
+      ctx.beginPath();
+      for (const tick of group) {
+        if (tick.width !== width) continue;
+        ctx.moveTo(tick.a[0], tick.a[1]);
+        ctx.lineTo(tick.b[0], tick.b[1]);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+    group = [];
+  };
+  shown.forEach((tick, index) => {
+    const previous = group[group.length - 1];
+    // The last tick also neighbours the first, which the first group holds.
+    if ((previous && close(previous, tick)) || (index > 0 && index === shown.length - 1 && close(tick, shown[0]))) {
+      strokeGroup();
+    }
+    group.push(tick);
+  });
+  strokeGroup();
+}
+
 /** Atmospheric plate fill: the daemon's flat sky fills the intersection of
  * the horizon circle and the Capricorn disk (the visible sky) and its ground
  * the rest; the two fills never overlap, so the translucent sky is never
@@ -462,6 +649,75 @@ function drawAtmosphericPlate(
   return physical;
 }
 
+/** Chart time: a request beginning while the pump's GET is on its way leaves
+ * that GET's moment unordered against its own; the GET is not shown. */
+/** Chart time: how far (days) the plate furniture's star epoch may lag the
+ * moment during a key-step burst or time drag before it is caught up then and
+ * not only at the burst's end. Five years of precession is ~250″, about 0.3 px
+ * on an 800 px stereographic plate (§11c). */
+const EPOCH_CATCH_UP_DAYS = 5 * 365.25;
+
+function supersedeCurrent(pending: ReadonlyArray<{ current?: boolean; superseded?: boolean }>) {
+  for (const entry of pending) if (entry.current) entry.superseded = true;
+}
+
+/** The Sun the daemon sends for one further identical step (chart-time key
+ * steps, `nextAtmospheric` on the merged plate); optional. */
+type NextAtmospheric = { sunAltitude: number; sunAzimuth?: number };
+
+/**
+ * The predicted next key step's sky, formed exactly as a frame forms its own
+ * (`astrolabeSkyLayer` of the plate's atmospheric payload and the tune) with
+ * `nextAtmospheric` in place of `atmospheric`, so a real step that reaches
+ * the predicted Sun asks for the same picture. Null with the sky off, the
+ * view hidden, outside a chart-time key step (a PD-time rete drag has no
+ * predictable next Sun) or without the field.
+ */
+export function astrolabeNextSkyLayer(
+  plate: object,
+  options: { atmospheric: boolean; chartStep: boolean; hidden: boolean; tune: AstrolabeSkyTune | null | undefined },
+): AstrolabeSkyLayer | null {
+  if (!options.atmospheric || !options.chartStep || options.hidden) return null;
+  const next = (plate as { nextAtmospheric?: NextAtmospheric | null }).nextAtmospheric;
+  return next && typeof next === "object" ? astrolabeSkyLayer(next, options.tune) : null;
+}
+
+/** The plate edge a frame's sky is made for (`rEdge` of `prepareAstrolabeSky`). */
+function skyEdge(plate: object): unknown {
+  const { projection, viewProjection, radii } = plate as { projection?: string; viewProjection?: string; radii?: { rim?: number; capricorn?: number } };
+  if (projection !== "polarEquidistant") return radii?.capricorn;
+  return viewProjection === "miller" ? 1 : radii?.rim;
+}
+
+/** Whether `previous`'s predicted next sky (`nextAtmospheric`) is the sky
+ * `plate`'s frame asks for: the same Sun and plate edge. */
+export function astrolabeSkyPredictionHeld(previous: object, plate: object): boolean {
+  const next = (previous as { nextAtmospheric?: NextAtmospheric | null }).nextAtmospheric;
+  const now = (plate as { atmospheric?: NextAtmospheric | null }).atmospheric;
+  return Boolean(next && now && next.sunAltitude === now.sunAltitude && next.sunAzimuth === now.sunAzimuth
+    && skyEdge(previous) === skyEdge(plate));
+}
+
+/**
+ * When a painted chart-time key step makes its predicted next sky: on a
+ * burst's first step, and after a step its predecessor predicted; never after
+ * a miss (a coalesced repeat, a moved rim or edge), until a step is predicted
+ * again or the burst ends (`reset`). The check costs nothing when no
+ * picture is asked, so speculation resumes once predictions hold.
+ */
+export function createSkySpeculationGate() {
+  let last: object | null = null;
+  return {
+    /** `plate` (a key step's) was painted: whether to make its predicted next sky. */
+    painted(plate: object): boolean {
+      const held = !last || astrolabeSkyPredictionHeld(last, plate);
+      last = plate;
+      return held;
+    },
+    reset() { last = null; },
+  };
+}
+
 /** Add the horizon disk (the sky) within the plate to the current path, exact
  * also for the near-straight horizon of a near-equatorial plate. */
 function traceStereographicHorizon(ctx: CanvasRenderingContext2D, layout: Layout, geo: AstrolabeGeometry) {
@@ -479,7 +735,9 @@ export function renderStereographicAstrolabe(
     gridTenDegrees?: boolean;
     starLabels?: StarLabelMode; pdFocus?: string | null; city?: AstrolabeCityLayer; observers?: AstrolabeCityLayer;
     earthInFront?: boolean; horizonLine?: boolean; meridianLine?: boolean; equatorLine?: boolean; earthOpacity?: number; eclipticStyle?: AstrolabeEclipticStyle;
-    skyTune?: AstrolabeSkyTune | null; skyLive?: AstrolabeSkyLive;
+    skyTune?: AstrolabeSkyTune | null; skyLive?: AstrolabeSkyLive; resolveColor?: SemanticChartColorResolver;
+    /** The screen paint's retained layers (fixed furniture, deferred hover targets). */
+    retained?: AstrolabeRetained;
   },
   cssW: number,
   cssH: number,
@@ -492,7 +750,8 @@ export function renderStereographicAstrolabe(
   reteSurface?: AstrolabeReteSurface,
 ): AstrolabeHoverTarget[] | null {
   const hoverTargets: AstrolabeHoverTarget[] = [];
-  const resolveColor = createResolvedSemanticChartColorResolver();
+  const sec = paintSections(); // MEASUREMENT ONLY (speed log)
+  const resolveColor = toggles.resolveColor ?? createResolvedSemanticChartColorResolver();
   const draw = new CanvasDraw(canvas);
   draw.setDefaultFont(style.typography.fontUi);
   const kept = [canvas.width, canvas.height];
@@ -502,7 +761,6 @@ export function renderStereographicAstrolabe(
     ? toggles.skyLive
     : toggles.skyLive && { repaint: toggles.skyLive.repaint };
   const colors = style.palette;
-  const dashes = style.strokes.dashes;
 
   // The limb (outermost engraved ring) sits on Aries' common chart ring, the
   // single Anglo wheel's outer zodiac ring; the plate scales as a whole.
@@ -544,8 +802,17 @@ export function renderStereographicAstrolabe(
     ...geo, lat: geo.plateLat ?? geo.lat, pole: geo.pole === "south" ? -1 : 1,
   }, rCap, typeRpx, skyLayer, skyLive);
   if (sky === "wait") return null;
+  sec.mark("setup-sky-prepare");
   draw.fillBackground(style.palette.background);
-  if (reteSurface) reteSurface.center = [layout.cx, layout.cy];
+  // Fixed furniture: drawn once per camera, pane, style and plate geometry.
+  const lazy = Boolean(toggles.retained);
+  const run = fixedLayerRun(toggles.retained, draw, { cssW, cssH, dpr, font: style.typography.fontUi },
+    ["stereographic", dpr ?? globalThis.devicePixelRatio, zoom.k, zoom.x, zoom.y, layout.cx, layout.cy, layout.scale, style, ringFill,
+      paintTopBoundary, toggles.atmospheric]);
+  if (reteSurface) {
+    reteSurface.center = [layout.cx, layout.cy];
+    reteSurface.grab = astrolabeGrabZoom(style, zoom.k);
+  }
   const zoomed = zoom.k > 1;
   const view = viewRect(cssW, cssH);
   const zoomStyle = style.zoom;
@@ -557,7 +824,8 @@ export function renderStereographicAstrolabe(
     return strength > 0 ? [{ contact, strength, anchor: contactAnchor(geo, contact) }] : [];
   });
 
-  const { fine: w1, medium: w2, main: wMain } = resolveAstrolabeStrokeWidths(style, size);
+  // Line weight and dash lengths grow gently with zoom, like the glyphs.
+  const { fine: w1, medium: w2, main: wMain, outline: sphereOutline, dashes } = resolveAstrolabeStrokeWidths(style, size, zoom.k);
   const schematicDash = <T extends readonly number[]>(dash: T): number[] | undefined => (
     toggles.atmospheric ? undefined : [...dash]
   );
@@ -565,6 +833,7 @@ export function renderStereographicAstrolabe(
   // === ATMOSPHERIC PLATE FILL (default) ===
   const paintSky = sky && ((ctx: CanvasRenderingContext2D) => sky.paint(ctx));
   const physicalSky = toggles.atmospheric && drawAtmosphericPlate(draw, layout, geo, style, paintSky ?? undefined);
+  sec.mark("sky-fill");
   // Design-tuner city on the plate's earth, under the lattice and rete. A
   // solid earth in front repaints it there; a lighter one is laid over this
   // same earth, so only what lies between the two fades, never the earth.
@@ -588,58 +857,69 @@ export function renderStereographicAstrolabe(
     if (toggles.hourLines) drawUnequalHours(draw, layout, view, geo, colors.hour, w1);
     draw.ctx.restore();
   }
+  sec.mark("plate-lattice");
   if (paintCity && !(toggles.earthInFront && earthOpacity >= 1)) paintCity(draw.ctx);
+  sec.mark("city");
 
   // Clip everything to the Capricorn disk so projected circles do not overflow.
-  draw.ctx.save();
-  draw.ctx.beginPath();
   const [capx, capy] = mapPoint(layout, geo.tympan.tropicCapricorn.cx, geo.tympan.tropicCapricorn.cy);
-  draw.ctx.arc(capx, capy, rCap * scale, 0, Math.PI * 2);
-  draw.ctx.clip();
+  const plateClip = fixedLayerClip(draw.ctx, (ctx) => {
+    ctx.beginPath();
+    ctx.arc(capx, capy, rCap * scale, 0, Math.PI * 2);
+    ctx.clip();
+  });
+  plateClip.enter();
 
-  if (toggles.asterisms) drawAsterisms(draw, layout, view, geo.asterisms, style, size, zoom.k, hoverTargets);
+  if (toggles.asterisms) drawAsterisms(draw, layout, view, geo.asterisms, style, size, zoom.k, hoverTargets, lazy);
 
   // === TYMPAN (fixed plate) ===
   const showHorizon = toggles.horizonLine !== false;
   // The equator toggle carries the Tropic of Cancer; Capricorn is the plate's rim.
   const showEquator = toggles.equatorLine !== false;
-  if (showEquator) {
-    drawCircle(draw, layout, view, geo.tympan.tropicCancer, colors.tropic, w1, schematicDash(dashes.tropic));
-    drawCircle(draw, layout, view, geo.tympan.equator, colors.equator, w1, schematicDash(dashes.equator));
-  }
+  const earthInFront = Boolean(toggles.earthInFront);
+  const tympan = geo.tympan;
+  const tympanInk = showEquator || toggles.regioHouses || toggles.meridianLine !== false || (!earthInFront && showHorizon);
+  if (tympanInk) run.fixed("tympan", [showEquator, Boolean(toggles.regioHouses), toggles.meridianLine !== false, earthInFront,
+    showHorizon, tympan.tropicCancer, tympan.equator, tympan.meridian, tympan.horizon, ...houseLinesKey(tympan.houseLines)], (d) => {
+    if (showEquator) {
+      drawCircle(d, layout, view, tympan.tropicCancer, colors.tropic, w1, schematicDash(dashes.tropic));
+      drawCircle(d, layout, view, tympan.equator, colors.equator, w1, schematicDash(dashes.equator));
+    }
 
-  // The selected system's own spatial/time boundaries, projected by the daemon.
-  if (toggles.regioHouses) {
-    for (const line of geo.tympan.houseLines) {
-      for (const path of line.paths) {
-        const [first, second, ...rest] = path;
-        if (!first || !second) continue;
-        strokeVisibleLine(draw, view, [
-          mapPoint(layout, first.x, first.y),
-          mapPoint(layout, second.x, second.y),
-          ...rest.map(({ x, y }) => mapPoint(layout, x, y)),
-        ], colors.regio, w1, schematicDash(dashes.regio));
-        if (inkRamp > 0) strokeVisibleLine(draw, view,
-          path.map(({ x, y }) => mapPoint(layout, x, y)),
-          colors.regioZoomed, w1, schematicDash(dashes.regio), inkRamp);
+    // The selected system's own spatial/time boundaries, projected by the daemon.
+    if (toggles.regioHouses) {
+      for (const line of tympan.houseLines) {
+        for (const path of line.paths) {
+          const [first, second, ...rest] = path;
+          if (!first || !second) continue;
+          strokeVisibleLine(d, view, [
+            mapPoint(layout, first.x, first.y),
+            mapPoint(layout, second.x, second.y),
+            ...rest.map(({ x, y }) => mapPoint(layout, x, y)),
+          ], colors.regio, w1, schematicDash(dashes.regio));
+          if (inkRamp > 0) strokeVisibleLine(d, view,
+            path.map(({ x, y }) => mapPoint(layout, x, y)),
+            colors.regioZoomed, w1, schematicDash(dashes.regio), inkRamp);
+        }
       }
     }
-  }
 
-  // Meridian through the NCP.
-  if (toggles.meridianLine !== false) {
-    drawLine(draw, layout, view, geo.tympan.meridian, colors.meridian, w1, schematicDash(dashes.meridian));
-  }
+    // Meridian through the NCP.
+    if (toggles.meridianLine !== false) {
+      drawLine(d, layout, view, tympan.meridian, colors.meridian, w1, schematicDash(dashes.meridian));
+    }
 
-  // Horizon — the prominent blue circle (with the earth in front, it is
-  // drawn once, over that earth).
-  const earthInFront = Boolean(toggles.earthInFront);
-  if (!earthInFront && showHorizon) drawCircle(draw, layout, view, geo.tympan.horizon, colors.horizon, wMain);
+    // Horizon — the prominent blue circle (with the earth in front, it is
+    // drawn once, over that earth).
+    if (!earthInFront && showHorizon) drawCircle(d, layout, view, tympan.horizon, colors.horizon, wMain);
+  });
+  run.flush(plateClip);
 
   for (const live of liveContacts) {
     if (live.anchor) paintContactCue(draw.ctx, layout, live.anchor, live.strength, colors.contact, w2, zoomStyle.contact);
   }
 
+  sec.mark("plate-lines");
   // === RETE (rotating: ecliptic + sign ticks / zodiac band + stars) ===
   const ecl = geo.rete.ecliptic;
   // With the zodiac ring off, the chosen ecliptic style (scale or divided band)
@@ -679,7 +959,12 @@ export function renderStereographicAstrolabe(
   const bare = !toggles.zodiacWheel;
   const bareTick = tickStep * style.layout.bareEclipticTickScale;
   const { size: numberSize, opacity: numberOpacity } = astrolabeZoomDetail(zoom.k);
-  const baseSignSize = typeRpx / style.typography.signFontDivisor * (bare ? style.layout.bareSignGlyphScale : 1);
+  const ringSignSize = typeRpx / style.typography.signFontDivisor;
+  // The bare ecliptic's small signs grow to the term glyph size by full zoom.
+  const baseSignSize = bare
+    ? astrolabeBareSignGlyphSize(ringSignSize * style.layout.bareSignGlyphScale,
+      fittedRadiusPx * style.layout.termBandScale * style.layout.divisionGlyphScale, zoom.k)
+    : ringSignSize;
   // Keep signs at least as large as the close-up numbers once they appear.
   const signGlyphSize = Math.max(baseSignSize, numberSize * zoomRamp(zoom.k, 1, 2));
   const bareGlyphR = outerR - (engraving ? engravingDepth + engravingGap : bareTick * 4) - signGlyphSize * 0.7;
@@ -707,6 +992,7 @@ export function renderStereographicAstrolabe(
       engraveEcliptic(draw.ctx, samples, engraving, tickStep, { fine: w1, medium: w2 }, colors.ecliptic,
         { from: 0, to: engravingDepth + tickStep * (engraving.kind === "scale" ? 0.5 : 0.8) });
     }
+    const ticks: ZodiacTick[] = [];
     for (const t of engraving ? [] : geo.zodiacBand.ticks) {
       const [tx, ty] = mapPoint(layout, t.x, t.y);
       let dx = tx - eclScrX;
@@ -718,18 +1004,20 @@ export function renderStereographicAstrolabe(
       const target = bare
         ? outerR - bareTick * (t.level === 30 ? 4 : t.level === 10 ? 3 : t.level === 5 ? 2 : 1)
         : t.level === 30 ? reteInnerR : t.level === 10 ? r10 : t.level === 5 ? r5 : r1;
-      const ww = t.level === 30 ? w2 : w1;
-      drawVisibleRulerTick(draw, view, [tx, ty],
-        [eclScrX + dx * target, eclScrY + dy * target], colors.ecliptic, ww);
+      ticks.push({ a: [tx, ty], b: [eclScrX + dx * target, eclScrY + dy * target], inner: target,
+        angle: Math.atan2(dy, dx), width: t.level === 30 ? w2 : w1 });
     }
+    drawZodiacTicks(draw, view, ticks, colors.ecliptic, lazy);
     // Closed boxes as on the chart wheel: the ring's inner edge, a boundary at
     // each division and its ruler glyph fitted to the box, growing with zoom.
     const ring = (
       entries: AstrolabeZodiacDivision[], ringOuter: number, ringInner: number, boundaryColor: string, kind: "term" | "decan",
     ) => {
-      draw.circle([eclScrX, eclScrY], ringInner, { outline: colors.termRing, width: w1 });
+      strokeCircleInView(draw, eclScrX, eclScrY, ringInner, view, colors.termRing, w1);
       const glyphR = (ringOuter + ringInner) / 2;
       const boxGlyph = (ringOuter - ringInner) * style.layout.divisionGlyphScale;
+      // On the screen the boundaries are stroked in groups (createLineBatch).
+      const boundaries = createLineBatch(draw, view, boundaryColor, w1, lazy);
       for (const entry of entries) {
         const [bx, by] = mapPoint(layout, entry.boundary.x, entry.boundary.y);
         const bd = Math.hypot(bx - eclScrX, by - eclScrY);
@@ -738,8 +1026,8 @@ export function renderStereographicAstrolabe(
         if ((entry.index > 0 || bare) && bd > 1e-6) {
           const ux = (bx - eclScrX) / bd;
           const uy = (by - eclScrY) / bd;
-          draw.line([[eclScrX + ux * ringOuter, eclScrY + uy * ringOuter],
-            [eclScrX + ux * ringInner, eclScrY + uy * ringInner]], { fill: boundaryColor, width: w1 });
+          boundaries.add([eclScrX + ux * ringOuter, eclScrY + uy * ringOuter],
+            [eclScrX + ux * ringInner, eclScrY + uy * ringInner]);
         }
         const [mx, my] = mapPoint(layout, entry.mid.x, entry.mid.y);
         const md = Math.hypot(mx - eclScrX, my - eclScrY);
@@ -749,21 +1037,27 @@ export function renderStereographicAstrolabe(
         const gx = eclScrX + (mx - eclScrX) / md * glyphR;
         const gy = eclScrY + (my - eclScrY) / md * glyphR;
         if (!pointInView(view, gx, gy, glyphSize)) continue;
+        boundaries.before(gx, gy, glyphSize);
         draw.text([gx, gy], entry.glyph, {
           font: style.typography.fontSymbols,
           size: glyphSize,
           fill: divisionGlyphColor(entry, divisions?.inheritPlanetColors, colors.subdivisionGlyph, resolveColor),
           align: "center",
           baseline: "middle",
+          // Rete text turns with time: unsnapped, so it glides (no 1 px steps).
+          pixelSnap: false,
         });
         hoverTargets.push(divisionHoverTarget(entry, kind, gx, gy, glyphSize,
           t(kind === "term" ? "astrolabe.terms" : "astrolabe.decans")));
       }
+      boundaries.flush();
     };
+    sec.mark("ecliptic-ruler");
     if (termRing && divisions) ring(divisions.terms, innerR, termInnerR, colors.termBoundary, "term");
     if (decanRing && divisions) ring(divisions.decans, termInnerR, reteInnerR, colors.decanBoundary, "decan");
   }
 
+  sec.mark("term-decan-rings");
   // Close-up labels mark sign starts and sit inside the
   // engraving, clear of the sign glyphs and the term/decan rings.
   const numberEdge = bare ? Math.min(reteContentR, bareGlyphR - signGlyphSize * 0.6) : reteContentR;
@@ -785,46 +1079,59 @@ export function renderStereographicAstrolabe(
         align: "center",
         baseline: "middle",
         opacity: numberOpacity,
+        pixelSnap: false,
       });
     }
   }
 
-  // Bright-star pointers (optional) — small dots on the rete.
-  if (toggles.stars) {
-    const starR = Math.max(style.markers.starRadiusMin, size / style.markers.starRadiusDivisor) * zoomMetrics.star;
-    const starLabelSize = (typeRpx / style.typography.circleLabelFontDivisor) * 0.8 * zoomMetrics.starLabel;
-    for (const st of geo.rete.stars) {
-      const [px, py] = mapPoint(layout, st.x, st.y);
-      const label = starLabelShown(toggles.starLabels, st.inSettings) ? st.name : "";
-      const metrics = starPointerMetrics(starR * 2.5, st.mag, starLabelSize, style);
-      if (!starPointerInView(view, px, py, metrics, label)) continue;
-      drawStarPointer(draw, px, py, starR * 2.5, st.mag, label, starLabelSize, style);
-      const target = starHoverTarget(st, px, py, metrics.radius);
-      hoverTargets.push(target);
-      if (label) {
-        const labelX = px + metrics.labelOffset;
-        const labelWidth = draw.textsize(label, { font: style.typography.fontUi, size: metrics.labelSize })[0];
-        hoverTargets.push({ ...target, x: labelX + labelWidth / 2, width: labelWidth, height: metrics.labelSize });
-      }
-    }
-  }
-  // Marked stars: always named and larger, independent of the star layer.
+  // Bright-star pointers (optional) — small dots on the rete — then the
+  // marked stars: always named and larger, independent of the star layer.
+  // Hover targets are built when the pointer asks (deferHoverTargets).
   {
     const starR = Math.max(style.markers.starRadiusMin, size / style.markers.starRadiusDivisor) * zoomMetrics.star;
+    const starLabelSize = (typeRpx / style.typography.circleLabelFontDivisor) * 0.8 * zoomMetrics.starLabel;
     const markedLabelSize = typeRpx / style.typography.circleLabelFontDivisor * zoomMetrics.starLabel;
-    for (const st of geo.rete.markedStars ?? []) {
-      const [px, py] = mapPoint(layout, st.x, st.y);
-      const metrics = starPointerMetrics(starR * 4, st.mag, markedLabelSize, style, true);
-      if (!starPointerInView(view, px, py, metrics, st.name)) continue;
-      drawStarPointer(draw, px, py, starR * 4, st.mag, st.name, markedLabelSize, style, true);
-      const target = starHoverTarget(st, px, py, metrics.radius);
-      hoverTargets.push(target);
-      const labelX = px + metrics.labelOffset;
-      const labelWidth = draw.textsize(st.name, { font: style.typography.fontUi, size: metrics.labelSize })[0];
-      hoverTargets.push({ ...target, x: labelX + labelWidth / 2, width: labelWidth, height: metrics.labelSize });
-    }
+    type Shown = (star: AstrolabeGeometry["rete"]["stars"][number], px: number, py: number, label: string,
+      metrics: ReturnType<typeof starPointerMetrics>) => void;
+    const fieldStars = (each: Shown) => {
+      if (!toggles.stars) return;
+      for (const st of geo.rete.stars) {
+        const [px, py] = mapPoint(layout, st.x, st.y);
+        const label = starLabelShown(toggles.starLabels, st.inSettings) ? st.name : "";
+        const metrics = starPointerMetrics(starR * 2.5, st.mag, starLabelSize, style);
+        if (starPointerInView(view, px, py, metrics, label)) each(st, px, py, label, metrics);
+      }
+    };
+    const markedStars = (each: Shown) => {
+      for (const st of geo.rete.markedStars ?? []) {
+        const [px, py] = mapPoint(layout, st.x, st.y);
+        const metrics = starPointerMetrics(starR * 4, st.mag, markedLabelSize, style, true);
+        if (starPointerInView(view, px, py, metrics, st.name)) each(st, px, py, st.name, metrics);
+      }
+    };
+    const targetsOf = (stars: (each: Shown) => void) => () => {
+      const targets: AstrolabeHoverTarget[] = [];
+      stars((st, px, py, label, metrics) => {
+        const target = starHoverTarget(st, px, py, metrics.radius);
+        targets.push(target);
+        if (!label) return;
+        const labelX = px + metrics.labelOffset;
+        const labelWidth = draw.textsize(label, { font: style.typography.fontUi, size: metrics.labelSize })[0];
+        targets.push({ ...target, x: labelX + labelWidth / 2, width: labelWidth, height: metrics.labelSize });
+      });
+      return targets;
+    };
+    const pointers: StarPointerPaint[] = [];
+    fieldStars((st, px, py, label) => pointers.push({ x: px, y: py, baseRadius: starR * 2.5, mag: st.mag, name: label,
+      labelSize: starLabelSize }));
+    markedStars((st, px, py) => pointers.push({ x: px, y: py, baseRadius: starR * 4, mag: st.mag, name: st.name,
+      labelSize: markedLabelSize, forceGlyph: true }));
+    drawStarPointers(draw, pointers, style);
+    deferHoverTargets(hoverTargets, lazy, targetsOf(fieldStars));
+    deferHoverTargets(hoverTargets, lazy, targetsOf(markedStars));
   }
 
+  sec.mark("stars-numbers");
   draw.ctx.restore(); // end Capricorn clip
 
   // === SIGN GLYPHS — placed just inside the zodiac band, per-sign colour ===
@@ -852,10 +1159,12 @@ export function renderStereographicAstrolabe(
         fill: resolveColor(g.colorRole, g.color) ?? g.color,
         align: "center",
         baseline: "middle",
+        pixelSnap: false,
       });
     }
   }
 
+  sec.mark("sign-glyphs");
   // === BODIES — sphere at true RA/Dec, dotted connector to ecliptic foot,
   // Morinus glyph label (astrolabechart.py:911-982). ===
   // wx: sphere_r = chart_r/PLANET_SPHERE_DIV(160), fntPlanets = chart_r/PLANET_GLYPH_DIV(16),
@@ -893,7 +1202,7 @@ export function renderStereographicAstrolabe(
       || appearance?.showTermGlyphs || appearance?.showFaceGlyphs)) return;
     const ink = draw.textbounds(body.glyph, { font: style.typography.fontSymbols, size: glyphSize });
     return resolveMinorDignityDecoration(body,
-      { ...ink, x: Math.round(bounds.x) + ink.x, y: Math.round(bounds.y) + ink.y }, glyphSize,
+      { ...ink, x: bounds.x + ink.x, y: bounds.y + ink.y }, glyphSize,
       { font: style.typography.fontUi,
         dignityColor: resolveColor("--morinus-dignity-domicil", color) ?? color,
         triplicityColor: resolveColor(triplicityColorRole(body.primaryTriplicityElement,
@@ -939,6 +1248,7 @@ export function renderStereographicAstrolabe(
     }
   };
   const items: Item[] = [];
+  const sideMemory = astrolabeLabelMemory(canvas);
   for (const { body: b, color, hover } of bodies) {
     const [sx, sy] = mapPoint(layout, b.sphere.x, b.sphere.y);
     if (Math.hypot(sx - layout.cx, sy - layout.cy) > rCap * scale * style.layout.bodyCullScale) continue;
@@ -954,61 +1264,122 @@ export function renderStereographicAstrolabe(
     const uy = radialDistance > 1e-6 ? (sy - layout.cy) / radialDistance : 0;
     const labelDistance = labelPad + Math.max(tw, th) * 0.45;
     const labelHalfDiagonal = Math.hypot(tw, th) / 2;
+    // Hysteresis: a label turned inward near the limb goes back outward only
+    // with clear room, so a body at the threshold does not flip it each step.
+    const sideId = `body-side:${b.id}`;
+    const wasInward = sideMemory.get(sideId) === -1;
     const outwardCrossesLimb = (
       radialDistance + labelDistance + labelHalfDiagonal
-      > chartRpx - limbClearance
+      > chartRpx - limbClearance - (wasInward ? th * style.collision.stickyScale : 0)
     );
     const labelDirection = outwardCrossesLimb ? -1 : 1;
-    let labelCx = sx + ux * labelDistance * labelDirection;
-    let labelCy = sy + uy * labelDistance * labelDirection;
-    // A body on a lit line moves its glyph off the line, away from its foot.
-    const bodyAnchor = strongestContact(liveContacts, b.id, "body")?.anchor;
-    if (bodyAnchor) {
-      let nx = -bodyAnchor.ty;
-      let ny = bodyAnchor.tx;
-      if (nx * (ex - sx) + ny * (ey - sy) > 0) {
-        nx = -nx;
-        ny = -ny;
-      }
-      labelCx = sx + nx * labelDistance * 1.3;
-      labelCy = sy + ny * labelDistance * 1.3;
-    }
-    const item: Item = {
+    sideMemory.set(sideId, labelDirection);
+    const labelCx = sx + ux * labelDistance * labelDirection;
+    const labelCy = sy + uy * labelDistance * labelDirection;
+    items.push({
       gx: labelCx - tw / 2, gy: labelCy - th / 2, sx, sy, ex, ey,
       body: b, color, tw, th, glyphW, glyphH, hoverTarget,
-    };
-    clampBodyLabel(item);
-    items.push(item);
+    });
   }
-  const pushMargin = items.length ? items[0].th * style.collision.marginScale : 0;
-  for (let iter = 0; iter < style.collision.iterations; iter++) {
-    let moved = false;
-    for (let i = 0; i < items.length; i++) {
-      for (let j = i + 1; j < items.length; j++) {
-        const si = items[i];
-        const sj = items[j];
-        const ox = Math.min(si.gx + si.tw, sj.gx + sj.tw) - Math.max(si.gx, sj.gx);
-        const oy = Math.min(si.gy + si.th, sj.gy + sj.th) - Math.max(si.gy, sj.gy);
-        if (ox > -pushMargin && oy > -pushMargin) {
-          let dy = sj.gy - si.gy;
-          if (Math.abs(dy) < style.collision.minDelta) dy = style.collision.tieDelta;
-          const push = ((si.th + sj.th) / 2 + pushMargin) * style.collision.pushScale;
-          if (dy > 0) {
-            si.gy -= push * style.collision.moveScale;
-            sj.gy += push * style.collision.moveScale;
-          } else {
-            si.gy += push * style.collision.moveScale;
-            sj.gy -= push * style.collision.moveScale;
-          }
-          clampBodyLabel(si);
-          clampBodyLabel(sj);
-          moved = true;
-        }
-      }
-    }
-    if (!moved) break;
+  // Radial label by default; on a real collision the label takes the nearest
+  // free slot and keeps it from frame to frame (astrolabe-canvas.ts). Only
+  // bodies and their labels are obstacles: a body crossing an angle or a lit
+  // line keeps its label where it was.
+  const labelMemory = astrolabeLabelMemory(canvas);
+  const labelViewport = zoomed
+    ? { x: -1e7, y: -1e7, width: 2e7, height: 2e7 }
+    : { x: viewportClearance, y: bodyLabelTop,
+      width: Math.max(0, cssW - viewportClearance * 2), height: Math.max(0, bodyLabelBottom - bodyLabelTop) };
+  const placed: AstrolabeLabelBox[] = [];
+  for (const item of items) {
+    const obstacles = placed.concat(items.flatMap((other) => other === item ? []
+      : [{ x: other.sx - sphereR, y: other.sy - sphereR, width: sphereR * 2, height: sphereR * 2 }]));
+    const box = localLabelBox(item.sx, item.sy, item.tw, item.th, labelPad, labelViewport, obstacles,
+      item.th * style.collision.marginScale, { memory: labelMemory, id: `body:${item.body.id}`,
+        hold: item.th * style.collision.stickyScale, preferred: [item.gx, item.gy] });
+    item.gx = box.x;
+    item.gy = box.y;
+    clampBodyLabel(item);
+    placed.push({ x: item.gx, y: item.gy, width: item.tw, height: item.th });
   }
 
+  // Angle and circle labels keep one fixed offset each, paint under the
+  // bodies and fade where a body or its glyph covers them
+  // (astrolabeCalmLabelAlpha); the MC/IC stay beside the meridian.
+  const labelFade = style.collision.labelFade;
+  const bodyObstacles: AstrolabeLabelBox[] = placed.concat(items.map((item) => {
+    const r = item.body.isSun ? sphereR * style.markers.sunSphereScale : sphereR;
+    return { x: item.sx - r, y: item.sy - r, width: r * 2, height: r * 2 };
+  }));
+  // === ANGLES — Asc/Dsc lines across the rete where the ecliptic meets the
+  // horizon, perpendicular to it and drawn exactly like the meridian, so the
+  // rising degree, term and decan read along them; MC/IC labels sit inside
+  // the ecliptic circle beside the meridian. The daemon supplies the directed
+  // angles of the turned rete. ===
+  const houseNumberGrow = zoomMetrics.houseNumber;
+  const angleBaseSize = typeRpx / style.typography.circleLabelFontDivisor;
+  const angleTickHalf = angleBaseSize * zoomStyle.angle.tickScale;
+  const angleLabelSize = angleBaseSize * zoomStyle.angle.labelScale * houseNumberGrow;
+  // Asc/Dsc lie on the horizon: with the earth in front, they are drawn
+  // once, over it.
+  const horizonAngles: Array<() => void> = [];
+  for (const angle of geo.angles ?? []) {
+    const [ax, ay] = mapPoint(layout, angle.x, angle.y);
+    const dx = ax - eclScrX;
+    const dy = ay - eclScrY;
+    const d = Math.hypot(dx, dy);
+    if (d < 1e-6) continue;
+    const ux = dx / d;
+    const uy = dy / d;
+    const onHorizon = angle.id === "angle:asc" || angle.id === "angle:dsc";
+    if (onHorizon) {
+      const inner = reteContentR - angleTickHalf;
+      const outer = outerR + angleTickHalf;
+      const labelR = angleTickHalf + angleLabelSize * 0.8;
+      const paint = () => {
+        draw.line([
+          [eclScrX + ux * inner, eclScrY + uy * inner],
+          [eclScrX + ux * outer, eclScrY + uy * outer],
+        ], { fill: colors.meridian, width: w1, dash: schematicDash(dashes.meridian), pixelSnap: false });
+        drawAstrolabeCalmLabel(draw, [ax + ux * labelR, ay + uy * labelR],
+          angle.label, { size: angleLabelSize, fill: colors.meridian, align: "center", baseline: "middle", pixelSnap: false },
+          bodyObstacles, labelFade);
+      };
+      if (earthInFront) horizonAngles.push(paint);
+      else paint();
+    } else {
+      // Inside the ecliptic circle, under the zodiac band, beside the meridian.
+      const labelR = reteContentR - angleLabelSize * 0.9;
+      drawAstrolabeCalmLabel(draw, [eclScrX + ux * labelR + angleLabelSize * 0.35, eclScrY + uy * labelR],
+        angle.label, { size: angleLabelSize, fill: colors.meridian, align: "left", baseline: "middle", pixelSnap: false },
+        bodyObstacles, labelFade);
+    }
+    hoverTargets.push({ x: ax, y: ay, name: angle.name, position: angle.position,
+      inspector: angleInspector(angle.id, geo.delta) });
+  }
+
+  // === CIRCLE TEXT LABELS (Equator / Horizon / Ecliptic) ===
+  // wx fntLabel = chart_r / LABEL_TEXT_DIV(36) (astrolabechart.py:69,181).
+  const labelSize = typeRpx / style.typography.circleLabelFontDivisor;
+  type CircleLabel = [string, { x: number; y: number }, string];
+  const horizonLabel: CircleLabel = [t("astrolabe.horizon"), geo.circleLabels.horizon, colors.horizon];
+  const labels: CircleLabel[] = [
+    ...(showEquator ? [[t("astrolabe.equator"), geo.circleLabels.equator, colors.equatorLabel] as CircleLabel] : []),
+    ...(showHorizon ? [horizonLabel] : []),
+    [t("astrolabe.ecliptic"), geo.circleLabels.ecliptic, colors.ecliptic],
+  ];
+  const circleLabel = ([txt, anchor, color]: CircleLabel) => {
+    const [lx, ly] = mapPoint(layout, anchor.x, anchor.y);
+    drawAstrolabeCalmLabel(draw, [
+      lx + style.layout.circleLabelOffsetX,
+      ly + style.layout.circleLabelOffsetY,
+    ], txt, { size: labelSize, fill: color, align: "left", baseline: "top",
+      // The ecliptic's label turns with the rete; the tympan's stay crisp.
+      pixelSnap: anchor === geo.circleLabels.ecliptic ? false : undefined }, bodyObstacles, labelFade);
+  };
+  for (const label of labels) if (!earthInFront || label !== horizonLabel) circleLabel(label);
+
+  sec.mark("angles");
   // Ecliptic-degree foot: a small dot on the ecliptic line at each body's
   // longitude, so a zodiacal contact with a cusp line reads apart from the
   // body's own.
@@ -1042,29 +1413,33 @@ export function renderStereographicAstrolabe(
     const diskPx = (b.diskRadius ?? 0) * scale;
     if (diskPx > zoomStyle.disk.threshold * r) {
       const diskColor = b.isSun ? colors.sunFill : it.color;
-      draw.circle([it.sx, it.sy], diskPx, { fill: diskColor, opacity: zoomStyle.disk.fillOpacity });
+      draw.circle([it.sx, it.sy], diskPx, { fill: diskColor, opacity: zoomStyle.disk.fillOpacity, pixelSnap: false });
       draw.circle([it.sx, it.sy], diskPx, {
         outline: diskColor,
         width: w1,
         opacity: zoomStyle.disk.outlineOpacity,
+        pixelSnap: false,
       });
     }
     if (b.isSun) {
       draw.circle([it.sx, it.sy], r, {
         fill: colors.sunFill,
         outline: colors.ecliptic,
-        width: style.strokes.sphereOutlineWidth,
+        width: sphereOutline,
+        pixelSnap: false,
       });
     } else if (b.above) {
       draw.circle([it.sx, it.sy], r, {
         fill: it.color,
         outline: it.color,
-        width: style.strokes.sphereOutlineWidth,
+        width: sphereOutline,
+        pixelSnap: false,
       });
     } else {
       draw.circle([it.sx, it.sy], r, {
         outline: it.color,
-        width: style.strokes.sphereOutlineWidth,
+        width: sphereOutline,
+        pixelSnap: false,
       });
     }
     const outline = bodyDecoration(b, { x: it.gx, y: it.gy, w: it.glyphW, h: it.glyphH }, it.color);
@@ -1075,82 +1450,19 @@ export function renderStereographicAstrolabe(
       markers: outline?.markers,
       align: "left",
       baseline: "top",
+      // Sphere, connector and glyph share one unsnapped point and move together.
+      pixelSnap: false,
     });
     if (it.hoverTarget.name) hoverTargets.push({ ...it.hoverTarget,
       x: it.gx + it.tw / 2, y: it.gy + it.th / 2, width: it.tw, height: it.th });
   }
 
-  // === ANGLES — Asc/Dsc lines across the rete where the ecliptic meets the
-  // horizon, perpendicular to it and drawn exactly like the meridian, so the
-  // rising degree, term and decan read along them; MC/IC labels sit inside
-  // the ecliptic circle beside the meridian. The daemon supplies the directed
-  // angles of the turned rete. ===
-  const houseNumberGrow = zoomMetrics.houseNumber;
-  const angleBaseSize = typeRpx / style.typography.circleLabelFontDivisor;
-  const angleTickHalf = angleBaseSize * zoomStyle.angle.tickScale;
-  const angleLabelSize = angleBaseSize * zoomStyle.angle.labelScale * houseNumberGrow;
-  // Asc/Dsc lie on the horizon: with the earth in front, they are drawn
-  // once, over it.
-  const horizonAngles: Array<() => void> = [];
-  for (const angle of geo.angles ?? []) {
-    const [ax, ay] = mapPoint(layout, angle.x, angle.y);
-    const dx = ax - eclScrX;
-    const dy = ay - eclScrY;
-    const d = Math.hypot(dx, dy);
-    if (d < 1e-6) continue;
-    const ux = dx / d;
-    const uy = dy / d;
-    const onHorizon = angle.id === "angle:asc" || angle.id === "angle:dsc";
-    if (onHorizon) {
-      const inner = reteContentR - angleTickHalf;
-      const outer = outerR + angleTickHalf;
-      const labelR = angleTickHalf + angleLabelSize * 0.8;
-      const paint = () => {
-        draw.line([
-          [eclScrX + ux * inner, eclScrY + uy * inner],
-          [eclScrX + ux * outer, eclScrY + uy * outer],
-        ], { fill: colors.meridian, width: w1, dash: schematicDash(dashes.meridian), pixelSnap: false });
-        draw.text([ax + ux * labelR, ay + uy * labelR],
-          angle.label, { size: angleLabelSize, fill: colors.meridian, align: "center", baseline: "middle" });
-      };
-      if (earthInFront) horizonAngles.push(paint);
-      else paint();
-    } else {
-      // Inside the ecliptic circle, under the zodiac band, beside the meridian.
-      const labelR = reteContentR - angleLabelSize * 0.9;
-      draw.text([eclScrX + ux * labelR + angleLabelSize * 0.35, eclScrY + uy * labelR],
-        angle.label, { size: angleLabelSize, fill: colors.meridian, align: "left", baseline: "middle" });
-    }
-    hoverTargets.push({ x: ax, y: ay, name: angle.name, position: angle.position });
-  }
-
-  // === CIRCLE TEXT LABELS (Equator / Horizon / Ecliptic) ===
-  // wx fntLabel = chart_r / LABEL_TEXT_DIV(36) (astrolabechart.py:69,181).
-  const labelSize = typeRpx / style.typography.circleLabelFontDivisor;
-  type CircleLabel = [string, { x: number; y: number }, string];
-  const horizonLabel: CircleLabel = [t("astrolabe.horizon"), geo.circleLabels.horizon, colors.horizon];
-  const labels: CircleLabel[] = [
-    ...(showEquator ? [[t("astrolabe.equator"), geo.circleLabels.equator, colors.equatorLabel] as CircleLabel] : []),
-    ...(showHorizon ? [horizonLabel] : []),
-    [t("astrolabe.ecliptic"), geo.circleLabels.ecliptic, colors.ecliptic],
-  ];
-  const circleLabel = ([txt, anchor, color]: CircleLabel) => {
-    const [lx, ly] = mapPoint(layout, anchor.x, anchor.y);
-    draw.text([
-      lx + style.layout.circleLabelOffsetX,
-      ly + style.layout.circleLabelOffsetY,
-    ], txt, {
-      size: labelSize,
-      fill: color,
-      align: "left",
-      baseline: "top",
-    });
-  };
-  for (const label of labels) if (!earthInFront || label !== horizonLabel) circleLabel(label);
+  sec.mark("bodies");
 
   // Tiny numbers on the fixed plate, with the house lines' own ink strength.
-  // Zoomed, they grow and stick to a visible stretch of their own line.
-  if (toggles.regioHouses) {
+  // Zoomed, they grow and stick to a visible stretch of their own line (near
+  // the turning ecliptic, so they are then drawn live, not retained).
+  const houseNumbers = (d: CanvasDraw) => {
     const houseSize = labelSize * 0.7 * houseNumberGrow;
     const inset = 18;
     const visible = (x: number, y: number) => (
@@ -1160,10 +1472,10 @@ export function renderStereographicAstrolabe(
     );
     const houseInk = (house: number, x: number, y: number, align: CanvasTextAlign, baseline: CanvasTextBaseline) => {
       const options = { size: houseSize, align, baseline };
-      draw.text([x, y], String(house), { ...options, fill: colors.regio });
-      if (inkRamp > 0) draw.text([x, y], String(house), { ...options, fill: colors.regioZoomed, opacity: inkRamp });
+      d.text([x, y], String(house), { ...options, fill: colors.regio });
+      if (inkRamp > 0) d.text([x, y], String(house), { ...options, fill: colors.regioZoomed, opacity: inkRamp });
     };
-    for (const line of geo.tympan.houseLines) {
+    for (const line of tympan.houseLines) {
       const anchor = astrolabeHouseLabelAnchor(line.paths, rCap);
       if (!anchor) continue;
       const [x, y] = mapPoint(layout, anchor.x, anchor.y);
@@ -1177,28 +1489,37 @@ export function renderStereographicAstrolabe(
       );
       if (sticky) houseInk(line.house, sticky[0], sticky[1], "center", "middle");
     }
+  };
+  if (toggles.regioHouses) {
+    if (zoom.k < zoomStyle.rampStart) run.fixed("house-numbers", [rCap, ...houseLinesKey(tympan.houseLines)], houseNumbers);
+    else houseNumbers(draw);
   }
 
+  sec.mark("circle-house-labels");
   // === EARTH IN FRONT (optional): the ground and the picture standing on it
   // cover everything below the horizon so far; the horizon, its label and the
   // Asc/Dsc on it stay on top, the limb and cardinals follow. ===
   if (earthInFront) {
+    run.flush();
     if (reteSurface && earthOpacity >= 1) {
       const [hcx, hcy] = mapPoint(layout, geo.tympan.horizon.cx, geo.tympan.horizon.cy);
       const discR = rCap * scale, horizonR = geo.tympan.horizon.r * layout.scale;
       reteSurface.ground = (x, y) => Math.hypot(x - capx, y - capy) <= discR && Math.hypot(x - hcx, y - hcy) > horizonR;
     }
+    // MEASUREMENT ONLY (speed log): the earth's parts, each its own section.
+    const timed = (before: string, after: string, paint: (ctx: CanvasRenderingContext2D) => void) => (
+      (ctx: CanvasRenderingContext2D) => { sec.mark(before); paint(ctx); sec.mark(after); });
     paintEarthInFront(draw.ctx, { cx: capx, cy: capy, r: rCap * scale },
       (ctx) => traceStereographicHorizon(ctx, layout, geo),
       {
         background: colors.background,
         ground: toggles.atmospheric ? geo.atmospheric.ground : undefined,
         groundOpacity: style.effects.atmosphericFillOpacity,
-        paintGround: physicalSky && paintSky ? (ctx) => void paintSky(ctx) : undefined,
+        paintGround: physicalSky && paintSky ? timed("earth-front-fill", "earth-front-sky", (ctx) => void paintSky(ctx)) : undefined,
       },
       earthOpacity,
-      paintCity,
-      eraseCityHoles);
+      paintCity && timed("earth-front-between", "earth-front-city", paintCity),
+      eraseCityHoles && timed("earth-front-between", "earth-front-holes", eraseCityHoles));
     draw.ctx.save();
     draw.ctx.beginPath();
     draw.ctx.arc(capx, capy, rCap * scale, 0, Math.PI * 2);
@@ -1209,6 +1530,7 @@ export function renderStereographicAstrolabe(
     for (const paint of horizonAngles) paint();
   }
 
+  sec.mark("earth-front");
   // === CARDINAL LABELS (equator side top, pole side bottom, E left, W right):
   // S at the top of a northern plate, N at the top of a southern one ===
   // wx places these on the CAPRICORN boundary, centred on the NCP — NOT on the
@@ -1228,42 +1550,52 @@ export function renderStereographicAstrolabe(
     [t("astrolabe.cardinalE"), ncx - limbOuterR - capPad, ncy],
     [t("astrolabe.cardinalW"), ncx + limbOuterR + capPad, ncy],
   ];
-  for (const [lbl, x, y] of cardinals) {
-    draw.text([x, y], lbl, {
-      size: cardinalSize,
-      fill: colors.cardinal,
-      align: "center",
-      baseline: "middle",
-    });
-  }
+  run.fixed("frame", [top, bottom, t("astrolabe.cardinalE"), t("astrolabe.cardinalW")], (d) => {
+    for (const [lbl, x, y] of cardinals) {
+      d.text([x, y], lbl, {
+        size: cardinalSize,
+        fill: colors.cardinal,
+        align: "center",
+        baseline: "middle",
+      });
+    }
 
-  // The mater/limb is the visual frame: a solid boundary, inner rule, and
-  // fixed one-degree scale. Schematic mode retains its dotted construction
-  // treatment; the default atmospheric presentation reads as engraved metal.
-  drawGraduatedLimb(
-    draw,
-    layout.cx,
-    layout.cy,
-    chartRpx,
-    tickStep,
-    colors.capricorn,
-    w1,
-    w2,
-    wMain,
-    schematicDash(dashes.capricorn),
-  );
+    // The mater/limb is the visual frame: a solid boundary, inner rule, and
+    // fixed one-degree scale. Schematic mode retains its dotted construction
+    // treatment; the default atmospheric presentation reads as engraved metal.
+    drawGraduatedLimb(
+      d,
+      layout.cx,
+      layout.cy,
+      chartRpx,
+      tickStep,
+      colors.capricorn,
+      w1,
+      w2,
+      wMain,
+      schematicDash(dashes.capricorn),
+      view,
+    );
+  });
+  sec.mark("cardinals-limb");
+  if (toggles.pdReprojection) run.flush();
   if (toggles.pdReprojection) paintPdReprojection(draw, geo, layout, view, style, sphereR, w1, hoverTargets,
     reteSurface, t, resolveColor, zoom.k, toggles.pdFocus ?? null, glyphSize);
-  draw.circle([layout.cx, layout.cy], Math.max(style.markers.sphereRadiusMin, wMain * 1.5), {
+  run.fixed("centre", [], (d) => d.circle([layout.cx, layout.cy], Math.max(style.markers.sphereRadiusMin, wMain * 1.5), {
     fill: colors.background,
     outline: colors.capricorn,
     width: w1,
-  });
+  }));
+  run.done();
 
-  drawReteArcSpan(draw, layout.cx, layout.cy, chartRpx, tickStep, geo.infoLabel.deltaDeg, geo.infoLabel.arc,
-    labelSize, colors.meridian, w2);
+  if (geo.infoLabel) {
+    drawReteArcSpan(draw, layout.cx, layout.cy, chartRpx, tickStep, geo.infoLabel.deltaDeg, geo.infoLabel.arc,
+      labelSize, colors.meridian, w2);
+  }
   if (toggles.observers) paintAstrolabeCity(draw.ctx, layout, geo.projection,
     { ...geo, lat: geo.plateLat ?? geo.lat, pole: geo.pole === "south" ? -1 : 1 }, rCap, typeRpx, toggles.observers);
+  sec.mark("pd-arc-span");
+  sec.done();
   return hoverTargets;
 }
 
@@ -1341,19 +1673,33 @@ export function AstrolabeView({
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
   const hoverTargetsRef = React.useRef<AstrolabeHoverTarget[]>([]);
   const reteSurfaceRef = React.useRef<AstrolabeReteSurface>(createAstrolabeReteSurface());
+  // The screen paint's retained fixed layers; exports and posters draw fresh.
+  const retainedRef = React.useRef<AstrolabeRetained | null>(null);
   // Paint closures in creation order, and the newest one that painted: an older
   // frame whose sky arrives late never paints over a newer one.
   const paintSeqRef = React.useRef(0);
   const paintedSeqRef = React.useRef(0);
+  const styledRef = React.useRef<PlateStyleCache | null>(null);
   const [hover, setHover] = React.useState<AstrolabeHover | null>(null);
+  // The last plate that re-anchored hovering (a new plate under a resting pointer).
+  const hoverAnchorPlateRef = React.useRef<object | null>(null);
   const hoveredTargetRef = React.useRef<AstrolabeHoverTarget | null>(null);
+  React.useEffect(trackPointerMotion, []);
   const hoverTokenRef = React.useRef(0);
   const setHoveredRegion = useWorkspaceStore((state) => state.setHoveredRegion);
   const setInspectorActiveRegion = useWorkspaceStore((state) => state.setInspectorActiveRegion);
   const inspectorOpen = useFrameLayoutStore((state) => state.inspectorOpen);
   const mobileLayout = useMobileLayout();
   const pinOnClick = inspectorOpen || mobileLayout;
-  const [geo, setGeo] = React.useState<AstrolabeGeometry | PolarAzimuthalGeometry | null>(null);
+  const [fetchedGeo, setGeo] = React.useState<AstrolabeGeometry | PolarAzimuthalGeometry | null>(null);
+  // Untimed chart: the daemon sends the unavailable payload, never a rete.
+  const unavailable = isUntimedUnavailable(fetchedGeo);
+  const geo = unavailable ? null : fetchedGeo;
+  // The plate on screen, for gestures that start from its moment.
+  const shownGeoRef = React.useRef(geo);
+  React.useLayoutEffect(() => {
+    shownGeoRef.current = geo;
+  }, [geo]);
   // Wheel-style PD significator focus: session-only view state per document,
   // dropped when the canonical rows no longer name that significator.
   const [pdFocusState, setPdFocusState] = React.useState<{ documentId?: string; key: string } | null>(null);
@@ -1361,8 +1707,12 @@ export function AstrolabeView({
   const pdFocus = pdFocusKey && geo?.pdReprojection?.significators?.some((item) => item.key === pdFocusKey)
     ? pdFocusKey : null;
   const [earth, setEarth] = React.useState<PolarAzimuthalEarth | null>(null);
-  const [projection, setProjection] = React.useState<AstrolabeProjection>(DEFAULT_VIEW_STATE.projection);
-  const projectionRef = React.useRef<AstrolabeProjection>(DEFAULT_VIEW_STATE.projection);
+  const [projection, setProjection] = React.useState<AstrolabeViewProjection>(DEFAULT_VIEW_STATE.projection);
+  const projectionRef = React.useRef<AstrolabeViewProjection>(DEFAULT_VIEW_STATE.projection);
+  // Time: false turns the rete by primary directions; true draws the source
+  // chart at its own moment, its keys stepping that chart's cursor.
+  const [chartTime, setChartTime] = React.useState(lastAstrolabeChartTime);
+  const chartTimeRef = React.useRef(chartTime);
   const [starPick, setStarPick] = React.useState<StarPick>(DEFAULT_STAR_PICK);
   const starPickRef = React.useRef<StarPick>(DEFAULT_STAR_PICK);
   const [error, setError] = React.useState<string | null>(null);
@@ -1378,11 +1728,11 @@ export function AstrolabeView({
   const togglesRef = React.useRef<LayerToggles>(DEFAULT_TOGGLES);
   // Local paint is immediate; settled cameras are saved with per-radix state.
   const zoomRef = React.useRef<AstrolabeZoom>(ASTROLABE_ZOOM_IDENTITY);
-  const camerasRef = React.useRef<Partial<Record<AstrolabeProjection, AstrolabeCamera>>>({});
-  const paintedProjectionRef = React.useRef<AstrolabeProjection>(DEFAULT_VIEW_STATE.projection);
-  const cameraEditsRef = React.useRef(new Set<AstrolabeProjection>());
+  const camerasRef = React.useRef<Partial<Record<AstrolabeViewProjection, AstrolabeCamera>>>({});
+  const paintedProjectionRef = React.useRef<AstrolabeViewProjection>(DEFAULT_VIEW_STATE.projection);
+  const cameraEditsRef = React.useRef(new Set<AstrolabeViewProjection>());
   const zoomWasEditedRef = React.useRef(false);
-  const viewEditsRef = React.useRef(new Set<"projection" | "layers" | "stars" | "delta">());
+  const viewEditsRef = React.useRef(new Set<"projection" | "chartTime" | "layers" | "stars" | "delta">());
   const viewStateReadyRef = React.useRef(!documentId);
   const [viewStateReady] = React.useState(() => {
     let resolve!: () => void;
@@ -1392,8 +1742,13 @@ export function AstrolabeView({
   const pendingPersistRef = React.useRef(false);
   const cameraPersistTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const zoomGestureActiveRef = React.useRef(false);
+  // Chart time: a rete drag turns time (one turn = one sidereal day) from the
+  // Astrolabe's own cursor when it began; the daemon moves that cursor.
+  const timeDragRef = React.useRef<{ anchor: number[]; minutesPerDegree: number; turned: boolean } | null>(null);
+  const [timeDragMinutes, setTimeDragMinutes] = React.useState(0);
+  const timeDragMinutesRef = React.useRef(0);
   const dragRef = React.useRef<{ startX: number; startY: number; startDelta: number; center: [number, number];
-    lastAngle: number; lastPoint: [number, number]; turn: number; pointerId: number; moved: boolean } | null>(null);
+    retePoint?: AstrolabeReteSurface["retePoint"]; lastAngle: number; lastPoint: [number, number]; turn: number; pointerId: number; moved: boolean } | null>(null);
   const dragFrameRef = React.useRef<number | null>(null);
   const panRef = React.useRef<{ startX: number; startY: number; zoom: AstrolabeZoom; pointerId: number; moved: boolean } | null>(null);
   // Repaints the viewport-culled plate at the current zoom on the next frame.
@@ -1437,7 +1792,7 @@ export function AstrolabeView({
   }));
   // Rides the display toggles so a tuner change repaints like any layer toggle.
   // The stereographic background is a view setting in every build; the polar
-  // plate's Monte map stays a design-tuner layer.
+  // plate's picture stays a design-tuner layer.
   const cityTuned = React.useMemo<CityTunes>(() => (
     DESIGN_TUNERS_ENABLED
       ? cityTunes
@@ -1478,21 +1833,32 @@ export function AstrolabeView({
       ? change.seq
       : 0;
   });
+  // Chart time: a step of its own cursor (or the source chart handing it a new
+  // moment) turns the retained plate by
+  // the step's facts; any other change of the chart (houses, options, place)
+  // asks for a whole plate.
+  const sessionChangeIsStep = useDaemonWorkspaceStore((state) => state.lastSessionChange?.changeReason === "step");
   // The polar plate ships its altitude/azimuth lattice only when shown.
-  const polarPlate = projection === "polarEquidistant";
-  const lattice = polarPlate && (toggles.almucantars || toggles.azimuths);
-  const fullSphere = polarPlate && toggles.fullSphere;
+  const geometryProjection = projection === "miller" ? "polarEquidistant" : projection;
+  const polarPlate = geometryProjection === "polarEquidistant";
+  const panorama = projection === "miller";
+  const lattice = polarPlate && !panorama && (toggles.almucantars || toggles.azimuths);
+  const fullSphere = polarPlate && (panorama || toggles.fullSphere);
+  // A viewport keeps the last coherent projection until the corresponding
+  // daemon payload comes in, including a switch between the two polar frames.
+  const displayProjection: AstrolabeViewProjection = geo?.projection === "polarEquidistant"
+    ? geo.viewProjection ?? geo.projection : geo?.projection ?? geometryProjection;
   const asterisms = toggles.asterisms;
   const pdOverlay = toggles.pdReprojection;
   // The star field and marked stars travel with the request; star names are
   // display-only and repaint the retained geometry.
   const starField = starPick.field;
   const markedStars = starPick.marked;
-  const geometryRevision = `${sessionRefreshSeq}:${projection}:${lattice ? 1 : 0}:${fullSphere ? 1 : 0}`
-    + `:${asterisms ? 1 : 0}:${starField}:${markedStars.join(",")}:${pdOverlay ? 1 : 0}:${pdFocus ?? ""}`;
+  const plateRevision = `${geometryProjection}:${lattice ? 1 : 0}:${fullSphere ? 1 : 0}:${panorama ? 1 : 0}`
+    + `:${asterisms ? 1 : 0}:${starField}:${markedStars.join(",")}:${pdOverlay ? 1 : 0}:${pdFocus ?? ""}:${chartTime ? 1 : 0}`;
+  const geometryRevision = `${sessionRefreshSeq}:${plateRevision}`;
   const chartTextFont = morinusTextFontFromTokens(theme?.appTokens);
-  const chartSymbolFont =
-    theme?.appTokens?.["--aries-font-symbols"]?.trim() || '"AriesMorinus"';
+  const chartSymbolFont = resolveSymbolFont(theme?.appTokens);
   const chartFontKey = `${chartTextFont}\u0000${chartSymbolFont}`;
   const fontsReady = fontsReadyFor === chartFontKey;
 
@@ -1514,6 +1880,7 @@ export function AstrolabeView({
     const snapshot = (layers = togglesRef.current, arc = deltaRef.current): AstrolabeViewState => ({
       cameras: { ...camerasRef.current },
       deltaDeg: arc,
+      chartTime: chartTimeRef.current,
       ...layers,
       earthOpacity: earthOpacityRef.current,
       eclipticStyle: eclipticStyleRef.current,
@@ -1530,7 +1897,11 @@ export function AstrolabeView({
     } else {
       state = snapshot(nextToggles, nextDelta);
     }
-    void storeAstrolabeViewState(documentId, state)
+    const storeAt = speedlogEnabled() ? perfNow() : 0;
+    const write = storeAstrolabeViewState(documentId, state);
+    // MEASUREMENT ONLY: saves queue one behind another per document.
+    if (storeAt) void write.then(() => recordChartPerf("astrolabe-view-state-store", { ms: perfNow() - storeAt }), () => {});
+    void write
       .catch((err) => {
         console.error("[astrolabe-view-state]", err);
       });
@@ -1569,6 +1940,10 @@ export function AstrolabeView({
           projectionRef.current = state.projection;
           if (mounted) setProjection(state.projection);
         }
+        if (!edited.has("chartTime")) {
+          chartTimeRef.current = state.chartTime === true;
+          if (mounted) setChartTime(chartTimeRef.current);
+        }
         if (!edited.has("stars")) {
           const nextStars: StarPick = {
             field: state.starField ?? DEFAULT_STAR_PICK.field,
@@ -1588,7 +1963,7 @@ export function AstrolabeView({
           cameras[projection] = camerasRef.current[projection];
         }
         if (zoomWasEditedRef.current) {
-          for (const plate of ["stereographic", "polarEquidistant"] as const) {
+          for (const plate of ["stereographic", "polarEquidistant", "miller"] as const) {
             const camera = cameras[plate];
             if (camera) cameras[plate] = { ...camera, k: zoomRef.current.k };
           }
@@ -1636,68 +2011,459 @@ export function AstrolabeView({
     };
   }, [documentId, persistViewState]);
 
-  // Geometry fetch: one request in flight; completion consumes the latest intent.
+  // Geometry fetch (pumpFetch below); completion consumes the latest intent.
   // Drag input is frame-coalesced below, without quantising the requested arc.
   // Aborting/restarting each request would starve paint during continuous input.
   const inflightRef = React.useRef(false);
   const wantDeltaRef = React.useRef(0);
+  // What the pump is asked for: the arc (PD time), the own cursor's step
+  // (chart time) or a time drag's minute; answered once each.
+  const wantKeyRef = React.useRef("");
+  const doneKeyRef = React.useRef<string | null>(null);
+  const wantDragRef = React.useRef<{ anchor: number[]; minutes: number } | null>(null);
+  // Chart time: the last source-chart change that was not a cursor step.
+  const structuralSeqRef = React.useRef(0);
   const wantRevisionRef = React.useRef(geometryRevision);
   const wantQueryRef = React.useRef({
-    projection, lattice, fullSphere, asterisms, starField, marked: markedStars, pdOverlay, pdFocus,
+    projection: geometryProjection, lattice, fullSphere, panorama, asterisms, starField, marked: markedStars, pdOverlay, pdFocus,
+    chartTime,
   });
   const doneDeltaRef = React.useRef<number | null>(null);
   const doneRevisionRef = React.useRef<string | null>(null);
+  // Speed log only: when each rete-drag answer was asked for and arrived, read
+  // back when it is painted (recordReteStep).
+  const reteTimingRef = React.useRef(new WeakMap<object, ReteStepTiming>());
+  const lastRetePaintRef = React.useRef<number | null>(null);
+  // MEASUREMENT ONLY: arrow-key steps since the last rete request (stepArc).
+  const keyStepRef = React.useRef<{ intentAt: number; steps: number; gapMs: number | null } | null>(null);
+  const lastKeyStepAtRef = React.useRef<number | null>(null);
+
+  // The last full payload and what it was asked with: a rete step on the same
+  // plate and query fetches only the new arc's facts and turns this one.
+  const reteBaseRef = React.useRef<{ geo: AstrolabeGeometry | PolarAzimuthalGeometry; revision: string; query: string } | null>(null);
+
+  // Rete steps are pipelined: up to two step requests in flight, their answers
+  // applied in order, so the next arc's facts are on the way while the last
+  // one is answered (each answer is the whole coherent plate of its own arc).
+  // A whole plate (first answer, new revision or query) goes alone: the steps
+  // after it turn its geometry.
+  type PendingAnswer = {
+    d: number;
+    key: string;
+    drag: { anchor: number[]; minutes: number } | null;
+    revision: string;
+    query: string;
+    base: { geo: AstrolabeGeometry | PolarAzimuthalGeometry; revision: string; query: string } | null;
+    stepOnly: boolean;
+    requestAt: number;
+    keyStep: { intentAt: number; steps: number; gapMs: number | null } | null;
+    /** MEASUREMENT ONLY: requests already in flight when this one was sent. */
+    inFlight: number;
+    generation: number;
+    settled: boolean;
+    answer?: AstrolabeGeometry | PolarAzimuthalGeometry;
+    error?: unknown;
+    /** Chart time: a key step of the Astrolabe's own cursor, asked and answered by its
+     * navigate-key trip (home-client), not by this pump. */
+    chartStep?: boolean;
+    /** That step answered nothing to paint (refused, superseded or failed). */
+    cancelled?: boolean;
+    /** The moment the step reached, as `documentId|displayDatetime`. */
+    reached?: string;
+    /** Step echoes (session.changed) this entry was taken to answer. */
+    echoes?: string[];
+    /** Chart time, the pump's own GET: it answers the daemon's moment when the
+     * daemon handles it, not a moment it names, so its place among other
+     * requests is known only while none runs beside it. */
+    current?: boolean;
+    /** Another chart-time request began while it was on its way: its moment may
+     * be older or newer than that one's, so it is not shown (that one is). */
+    superseded?: boolean;
+  };
+  const pendingRef = React.useRef<PendingAnswer[]>([]);
+  // The newest older plate whose sky picture is made while a newer plate's
+  // still waits: the frame paints it (sky and rete of one step) rather than
+  // keep waiting, so a burst of answers faster than pictures still moves.
+  const waitingFramesRef = React.useRef(createSkyWaitingFrames());
+  // Each plate's paint, so a step's prefetched picture can paint that step
+  // even when no frame of it ran yet (the scheduler painted a newer one).
+  const platePaintsRef = React.useRef(new WeakMap<object, { seq: number; paint: () => boolean }>());
+  // Plates answered by a chart-time key step and not painted yet.
+  const chartStepPlatesRef = React.useRef(new WeakSet<object>());
+  // Whether a painted key step makes its predicted next sky (only where the
+  // prediction holds).
+  const skyGateRef = React.useRef(createSkySpeculationGate());
+  const fetchGenerationRef = React.useRef(0);
+  // The pump as of the last render, for answers that settle after it changed.
+  const pumpRef = React.useRef<() => void>(() => {});
+  // The sky as the paint will ask for it (atmospheric plate, tune), so a rete
+  // step's sky can be started when its facts arrive.
+  const skyPrefetchRef = React.useRef<{ atmospheric: boolean; tune: AstrolabeSkyTune | null }>({ atmospheric: false, tune: null });
+  // Chart time: the moments this view's own key steps reached and painted
+  // (`documentId|displayDatetime`, newest last). Their session.changed echoes
+  // carry nothing new for the plate and are not asked again.
+  const stepMomentsRef = React.useRef<string[]>([]);
+  // Chart time: the plate last painted from the queue, and the furniture's
+  // catch-up (ensureEpochParts below), one request at a time beside the queue.
+  const shownRef = React.useRef<AstrolabeGeometry | PolarAzimuthalGeometry | null>(null);
+  const epochFetchRef = React.useRef(false);
+  // The moment's epoch the last catch-up was asked for (during a burst, the
+  // next is asked only EPOCH_CATCH_UP_DAYS further on).
+  const epochAskedRef = React.useRef<number | null>(null);
+  const ensureEpochPartsRef = React.useRef<() => void>(() => {});
+  // The order of the plates accepted and painted: a paint never shows a plate
+  // older than the newest painted, whichever path asks (astrolabe-state-order).
+  const stateOrderRef = React.useRef(createAstrolabeStateOrder());
+
+  // Settled answers in request order: each is a whole coherent plate.
+  const consumePending = React.useCallback(() => {
+    const pending = pendingRef.current;
+    // The newest rete step shown by this batch: its sky is started at once.
+    let stepShown: AstrolabeGeometry | PolarAzimuthalGeometry | null = null;
+    while (pending.length && pending[0].settled) {
+      const entry = pending.shift()!;
+      if (entry.generation !== fetchGenerationRef.current) continue;
+      // Nothing to paint: the pump asks again for whatever is still wanted.
+      // A superseded GET's moment is unordered against the request that began
+      // beside it, which is shown in its stead.
+      if (entry.cancelled || entry.superseded) continue;
+      if (entry.error !== undefined) {
+        console.error("[astrolabe]", entry.error);
+        setError(String((entry.error as Error).message ?? entry.error));
+        // Asked and answered with a failure: the pump asks again only for
+        // another arc, session or query, never the same request in a loop.
+        doneDeltaRef.current = entry.d;
+        doneKeyRef.current = entry.key;
+        doneRevisionRef.current = entry.revision;
+        continue;
+      }
+      const answer = entry.answer!;
+      let g: AstrolabeGeometry | PolarAzimuthalGeometry;
+      const applyAt = entry.requestAt ? perfNow() : 0;
+      if (isReteFacts(answer)) {
+        // The base as it is now: its furniture may have caught up since the
+        // step was asked (same plate and query, so its facts still fit).
+        const current = reteBaseRef.current;
+        const base = entry.base && current && current.revision === entry.base.revision
+          && current.query === entry.base.query ? current : entry.base;
+        const turned = base ? applyReteFacts(base.geo, answer) : null;
+        if (!turned) {
+          // The facts do not fit the base (items changed): ask for the whole plate.
+          reteBaseRef.current = null;
+          // A key step's moment was asked outside the pump: the pump asks again.
+          if (entry.chartStep) doneKeyRef.current = null;
+          continue;
+        }
+        // A step onto another star epoch keeps the base's furniture; it
+        // catches up beside the queue (ensureEpochParts).
+        g = turned;
+      } else {
+        g = answer;
+        reteBaseRef.current = { geo: answer, revision: entry.revision, query: entry.query };
+      }
+      if (entry.requestAt && (dragRef.current?.moved || entry.keyStep)) {
+        const handlerMs = (answer as { handlerMs?: unknown }).handlerMs;
+        const parts = (answer as { handlerParts?: Record<string, unknown> }).handlerParts;
+        const handlerParts = parts && Object.fromEntries(Object.entries(parts)
+          .filter(([key, value]) => DAEMON_PARTS.has(key) && typeof value === "number")) as Record<string, number>;
+        reteTimingRef.current.set(g, {
+          requestAt: entry.requestAt, responseAt: perfNow(), firstPaintAt: null,
+          ...(entry.keyStep ? { key: entry.keyStep } : {}),
+          ...(typeof handlerMs === "number" ? { handlerMs } : {}),
+          ...(handlerParts ? { handlerParts } : {}),
+          whole: !isReteFacts(answer),
+          inFlight: entry.inFlight,
+          applyMs: perfNow() - applyAt,
+        });
+      }
+      doneDeltaRef.current = entry.d;
+      doneKeyRef.current = entry.key;
+      doneRevisionRef.current = entry.revision;
+      if (entry.reached) {
+        const moments = stepMomentsRef.current;
+        moments.push(entry.reached);
+        if (moments.length > 8) moments.shift();
+        // An echo taken for this step that names another moment (a change
+        // from elsewhere): the plate asks for the chart's current moment.
+        if (entry.echoes?.some((echo) => !moments.includes(echo))) doneKeyRef.current = null;
+      }
+      if (entry.revision !== wantRevisionRef.current) continue;
+      stepShown = isReteFacts(answer) ? g : null;
+      // Chart-time key steps only: their next step is predictable (same unit
+      // and direction), so its sky may be made once this one is painted.
+      if (entry.chartStep) chartStepPlatesRef.current.add(g);
+      stateOrderRef.current.accept(g);
+      shownRef.current = g;
+      setGeo(g);
+      setError(null);
+    }
+    ensureEpochPartsRef.current();
+    const sky = skyPrefetchRef.current;
+    if (stepShown && sky.atmospheric) {
+      const skyProjection = stepShown.projection === "polarEquidistant"
+        ? stepShown.viewProjection ?? stepShown.projection : stepShown.projection;
+      const plate = stepShown;
+      prefetchAstrolabeSky(skyProjection, astrolabeSkyLayer(stepShown.atmospheric, sky.tune), () => {
+        const own = platePaintsRef.current.get(plate);
+        if (own) waitingFramesRef.current.ready(own.seq, own.paint);
+        requestFrameRef.current?.();
+      });
+    }
+    inflightRef.current = pending.length > 0;
+  }, []);
 
   const pumpFetch = React.useCallback(() => {
-    if (inflightRef.current) return;
+    const pending = pendingRef.current;
+    const consume = consumePending;
+    while (pending.length < 2) {
+      const d = wantDeltaRef.current;
+      const key = wantKeyRef.current;
+      const drag = wantDragRef.current;
+      const revision = wantRevisionRef.current;
+      const last = pending[pending.length - 1];
+      const askedKey = last ? last.key : doneKeyRef.current;
+      const askedRevision = last ? last.revision : doneRevisionRef.current;
+      if (askedKey === key && askedRevision === revision) break;
+      const query = JSON.stringify(wantQueryRef.current);
+      const base = reteBaseRef.current;
+      const stepOnly = Boolean(base && base.revision === revision && base.query === query
+        && base.geo.projection === wantQueryRef.current.projection);
+      // A whole plate goes alone, and steps wait for a whole plate on its way.
+      if ((!stepOnly && pending.length) || pending.some((p) => !p.stepOnly)) break;
+      // Chart time: a GET answers whatever moment the daemon holds when it is
+      // handled, so it goes alone, never beside a step, a drag frame or another
+      // GET, whose answers it could overtake (painted in request order, an
+      // older moment after a newer one).
+      const current = Boolean(wantQueryRef.current.chartTime && !drag);
+      if (current && pending.length) break;
+      const keyStep = keyStepRef.current;
+      keyStepRef.current = null;
+      const entry: PendingAnswer = {
+        d, key, drag, revision, query, base, stepOnly, keyStep, inFlight: pending.length,
+        requestAt: speedlogEnabled() ? perfNow() : 0,
+        generation: fetchGenerationRef.current,
+        settled: false,
+        ...(current ? { current } : {}),
+      };
+      supersedeCurrent(pending);
+      pending.push(entry);
+      const { pdOverlay: _pdOverlay, pdFocus: _pdFocus, chartTime: _chartTime, ...plateQuery } = wantQueryRef.current;
+      // Chart time: the epoch of the base's furniture (a step never brings any).
+      const baseStarEpoch = stepOnly ? base?.geo.starEpoch : undefined;
+      // The ring objects the base holds, so those staying ship moving fields only.
+      const baseRing = stepOnly && base ? baseRingIds(base.geo) : undefined;
+      // A time drag frame moves the Astrolabe's own cursor and answers with
+      // that moment's plate in one round trip.
+      const request = drag && documentId
+        ? dragAstrolabeTime(sourceName, {
+          documentId, anchor: drag.anchor, minutes: drag.minutes, source, ...plateQuery, reteFacts: stepOnly,
+          baseStarEpoch, baseRing,
+        })
+        : fetchAstrolabe(sourceName, {
+          delta: d,
+          source,
+          documentId,
+          ...wantQueryRef.current,
+          reteFacts: stepOnly,
+          baseStarEpoch, baseRing,
+        });
+      void request.then((answer) => { entry.answer = answer; }, (err: unknown) => { entry.error = err ?? "error"; })
+        .finally(() => {
+          entry.settled = true;
+          consume();
+          pumpRef.current();
+        });
+    }
+    inflightRef.current = pending.length > 0;
+  }, [consumePending, sourceName, source, documentId]);
+  React.useLayoutEffect(() => {
+    pumpRef.current = pumpFetch;
+  }, [pumpFetch]);
+
+  // Chart time: a step onto another 30-day star epoch keeps the plate's
+  // furniture (stars, zodiac, tropics, hour lines; ~50 arcseconds a year of
+  // drift). It catches up here, off the step path: one epochParts request at
+  // a time, outside the step queue, for the moment the daemon holds then. Its
+  // answer is put into the base and the plate on screen when it is still
+  // their furniture's next (no whole plate since) and brings it closer to the
+  // moment shown; then the next one is asked while the furniture is behind.
+  //
+  // While a key-step burst or a time drag runs, the furniture stays as it is
+  // (it lags ~0.06 px a year of stepping): its catch-up waits for the burst's
+  // completion edge, so a week burst, crossing an epoch every fourth step,
+  // does not fetch and merge 70-140 KB of furniture and rebuild the fixed
+  // layers several times a second. Only furniture more than
+  // EPOCH_CATCH_UP_DAYS from the moment is caught up during the burst, once
+  // per such distance from the last catch-up asked (so one that went
+  // nowhere is not asked again at once).
+  const ensureEpochParts = React.useCallback(() => {
+    if (epochFetchRef.current || !chartTimeRef.current) return;
+    const base = reteBaseRef.current;
+    const shown = shownRef.current;
+    if (!base || !shown || shown.factsStarEpoch === undefined || shown.starEpoch !== base.geo.starEpoch) return;
+    // A whole plate on its way brings its own furniture.
+    if (pendingRef.current.some((entry) => !entry.stepOnly)) return;
+    const moment = shown.factsStarEpoch;
+    if (isStepBurstActive() || timeDragRef.current) {
+      const asked = epochAskedRef.current;
+      if (shown.starEpoch === undefined || Math.abs(moment - shown.starEpoch) <= EPOCH_CATCH_UP_DAYS
+        || (asked !== null && Math.abs(moment - asked) <= EPOCH_CATCH_UP_DAYS)) return;
+    }
+    epochAskedRef.current = moment;
+    const generation = fetchGenerationRef.current;
+    epochFetchRef.current = true;
+    // Asked again only when something moved since (never the same request in
+    // a loop): this answer went in, or another moment is on screen.
+    let again = false;
+    void fetchAstrolabe(sourceName, {
+      source, documentId, ...wantQueryRef.current, reteFacts: true, epochParts: true,
+      baseStarEpoch: base.geo.starEpoch,
+    }).then((answer) => {
+      if (generation !== fetchGenerationRef.current || !isReteFacts(answer) || reteBaseRef.current !== base) return;
+      const now = shownRef.current;
+      again = now !== shown;
+      const epoch = answer.facts.starEpoch;
+      const moment = now ? factsStarEpoch(now) : undefined;
+      if (!now || typeof epoch !== "number" || moment === undefined || now.starEpoch === undefined) return;
+      // Never back to furniture farther from the moment on screen.
+      if (Math.abs(epoch - moment) >= Math.abs(now.starEpoch - moment)) return;
+      const nextBase = applyEpochParts(base.geo, answer);
+      const nextShown = now === base.geo ? nextBase : applyEpochParts(now, answer);
+      // The plate on screen with more furniture: only onto the newest accepted one.
+      if (!nextBase || !nextShown || !stateOrderRef.current.inherit(nextShown, now)) return;
+      reteBaseRef.current = { ...base, geo: nextBase };
+      shownRef.current = nextShown;
+      again = true;
+      if (base.revision === wantRevisionRef.current) setGeo(nextShown);
+    }, (err: unknown) => {
+      // The next step asks again.
+      console.error("[astrolabe]", err);
+    }).finally(() => {
+      epochFetchRef.current = false;
+      if (again) ensureEpochPartsRef.current();
+    });
+  }, [documentId, source, sourceName]);
+  React.useLayoutEffect(() => {
+    ensureEpochPartsRef.current = ensureEpochParts;
+  }, [ensureEpochParts]);
+  // A step burst's completion edge: the resting plate's furniture catches up.
+  React.useEffect(() => subscribeStepBurst(() => {
+    if (isStepBurstActive()) return;
+    ensureEpochPartsRef.current();
+    // The next burst may step another unit or way: its first step speculates.
+    skyGateRef.current.reset();
+  }), []);
+
+  // Chart time: a key step of the Astrolabe's own cursor asks for this plate in its
+  // navigate-key trip. The entry joins the pump's queue, so answers still
+  // apply in request order and the pump does not ask for the same moment.
+  const beginChartStep = React.useCallback((): AstrolabeChartStep | null => {
+    if (!chartTimeRef.current || !documentId) return null;
+    const pending = pendingRef.current;
+    const revision = wantRevisionRef.current;
+    const queryState = wantQueryRef.current;
+    const query = JSON.stringify(queryState);
+    const base = reteBaseRef.current;
+    const stepOnly = Boolean(base && base.revision === revision && base.query === query
+      && base.geo.projection === queryState.projection);
+    const entry: PendingAnswer = {
+      d: wantDeltaRef.current, key: wantKeyRef.current, drag: null, revision, query, base, stepOnly,
+      keyStep: null, inFlight: pending.length, requestAt: speedlogEnabled() ? perfNow() : 0,
+      generation: fetchGenerationRef.current, settled: false, chartStep: true,
+    };
+    supersedeCurrent(pending);
+    pending.push(entry);
     inflightRef.current = true;
-    void (async () => {
-      try {
-        while (
-          doneDeltaRef.current !== wantDeltaRef.current ||
-          doneRevisionRef.current !== wantRevisionRef.current
-        ) {
-          const d = wantDeltaRef.current;
-          const revision = wantRevisionRef.current;
-          const g = await fetchAstrolabe(sourceName, {
-            delta: d,
-            source,
-            documentId,
-            ...wantQueryRef.current,
-          });
-          doneDeltaRef.current = d;
-          doneRevisionRef.current = revision;
-          if (revision !== wantRevisionRef.current) continue;
-          setGeo(g);
-          setError(null);
+    return {
+      // fetchAstrolabe's query for this plate; the daemon supplies chart time.
+      query: {
+        documentId, name: sourceName, source, projection: queryState.projection, lattice: queryState.lattice,
+        fullSphere: queryState.fullSphere, panorama: queryState.panorama, asterisms: queryState.asterisms,
+        starField: queryState.starField, marked: queryState.marked.length ? queryState.marked.join(",") : undefined,
+        pdOverlay: queryState.pdOverlay, pdFocus: queryState.pdFocus, reteFacts: stepOnly,
+        // The epoch of the base's furniture (astrolabe-rete-facts.ts).
+        ...(stepOnly && base?.geo.starEpoch !== undefined ? { baseStarEpoch: base.geo.starEpoch } : {}),
+        ...(stepOnly && base ? { baseRing: baseRingIds(base.geo) } : {}),
+      },
+      settle: (plate, reached) => {
+        if (entry.settled) return;
+        entry.settled = true;
+        if (plate && reached) {
+          entry.answer = plate;
+          entry.reached = `${reached.documentId}|${reached.displayDatetime}`;
+        } else {
+          entry.cancelled = true;
         }
-      } catch (err) {
-        console.error("[astrolabe]", err);
-        setError(String((err as Error).message ?? err));
-      } finally {
-        inflightRef.current = false;
-      }
-    })();
-  }, [sourceName, source, documentId]);
+        consumePending();
+        pumpRef.current();
+      },
+    };
+  }, [consumePending, documentId, source, sourceName]);
+  React.useEffect(
+    () => (documentId ? registerAstrolabeChartStep(documentId, beginChartStep) : undefined),
+    [beginChartStep, documentId],
+  );
 
   // New source → invalidate the fetched-arc cache so the next pump refetches
   // even if the arc value is unchanged (mutating a ref, not setState).
   React.useEffect(() => {
     doneDeltaRef.current = null;
+    doneKeyRef.current = null;
     doneRevisionRef.current = null;
+    reteBaseRef.current = null;
+    shownRef.current = null;
+    epochAskedRef.current = null;
+    // Answers still on their way belong to the old source.
+    fetchGenerationRef.current += 1;
+    pendingRef.current = [];
   }, [sourceName, source, documentId]);
+
+  // Chart time: the session.changed echo of this view's own key step names a
+  // moment its navigate-key trip answers (or answered): that answer stands for
+  // the echo, so the plate is not asked a second time for the same cursor.
+  const adoptStepEcho = React.useCallback((key: string) => {
+    const change = useDaemonWorkspaceStore.getState().lastSessionChange;
+    if (change?.changeReason !== "step" || !change.docId || change.displayDatetime === undefined) return;
+    const echo = `${change.docId}|${change.displayDatetime}`;
+    const pending = pendingRef.current;
+    const last = pending[pending.length - 1];
+    if (last?.chartStep && !last.cancelled && last.key === wantKeyRef.current
+      && (!last.settled || last.reached === echo)) {
+      last.key = key;
+      if (!last.settled) (last.echoes ??= []).push(echo);
+    } else if (!pending.length && doneKeyRef.current === wantKeyRef.current && stepMomentsRef.current.includes(echo)) {
+      doneKeyRef.current = key;
+    }
+  }, []);
 
   // Arc or session changed → retain the current plate while the daemon supplies
   // the latest geometry. Style-only changes repaint the retained geometry below.
   React.useEffect(() => {
     wantDeltaRef.current = delta;
-    wantRevisionRef.current = geometryRevision;
+    if (chartTime) {
+      // A time drag's own frames step the chart: their session changes are
+      // answered by the drag, never read as a new plate.
+      const drag = timeDragRef.current;
+      if (!sessionChangeIsStep && !drag) structuralSeqRef.current = sessionRefreshSeq;
+      wantRevisionRef.current = `${structuralSeqRef.current}:${plateRevision}`;
+      // Until the rete has turned a minute, the plate on screen is the answer.
+      const turned = Boolean(drag?.turned);
+      wantDragRef.current = turned && drag ? { anchor: drag.anchor, minutes: timeDragMinutes } : null;
+      const key = turned ? `m:${timeDragMinutes}` : `s:${sessionRefreshSeq}`;
+      if (!turned && sessionChangeIsStep && key !== wantKeyRef.current) adoptStepEcho(key);
+      wantKeyRef.current = key;
+    } else {
+      wantRevisionRef.current = geometryRevision;
+      wantDragRef.current = null;
+      wantKeyRef.current = `d:${delta}`;
+    }
     wantQueryRef.current = {
-      projection, lattice, fullSphere, asterisms, starField, marked: markedStars, pdOverlay, pdFocus,
+      projection: geometryProjection, lattice, fullSphere, panorama, asterisms, starField, marked: markedStars, pdOverlay, pdFocus,
+      chartTime,
     };
     pumpFetch();
-  }, [asterisms, delta, fullSphere, geometryRevision, lattice, markedStars, pdFocus, pdOverlay, projection, pumpFetch,
-    starField]);
+  }, [adoptStepEcho, asterisms, chartTime, delta, fullSphere, geometryRevision, geometryProjection, lattice, markedStars, panorama,
+    pdFocus, pdOverlay, plateRevision, pumpFetch, sessionChangeIsStep, sessionRefreshSeq, starField, timeDragMinutes]);
 
   // Corner overlays size from the same viewport as the wheel's corners.
   React.useLayoutEffect(() => {
@@ -1721,6 +2487,8 @@ export function AstrolabeView({
   React.useEffect(() => useAstrolabeStore.subscribe((state, previous) => {
     const request = state.arcRequest;
     if (!request || request === previous.arcRequest || request.documentId !== documentId) return;
+    // In chart time the Astrolabe's own cursor is the moment; no arc to turn.
+    if (chartTimeRef.current) return;
     const next = Math.max(0, request.arc);
     viewEditsRef.current.add("delta");
     deltaRef.current = next;
@@ -1728,11 +2496,12 @@ export function AstrolabeView({
     if (!request.persisted) persistViewState(togglesRef.current, next);
   }), [documentId, persistViewState]);
 
-  // Titlebar: real (signified) date and age of the arc, like PD-in-Chart.
+  // Titlebar: real (signified) date and age of the arc, like PD-in-Chart; in
+  // chart time the date of the Astrolabe's own cursor.
   const setTitleSuffix = useAstrolabeStore((s) => s.setTitleSuffix);
-  const titleSuffix = geo
+  const titleSuffix = geo?.symbolicTime
     ? `${geo.symbolicTime.signifiedDateText} · ${geo.symbolicTime.ageText}`
-    : null;
+    : geo?.chartDateText ?? null;
   React.useEffect(() => {
     if (!documentId) return;
     setTitleSuffix(documentId, titleSuffix);
@@ -1748,6 +2517,9 @@ export function AstrolabeView({
     }),
     [observersOn, cityTuned, earthOpacity, eclipticStyle, pdFocus, skyTuned, starPick.labels, toggles],
   );
+  React.useLayoutEffect(() => {
+    skyPrefetchRef.current = { atmospheric: paintToggles.atmospheric, tune: paintToggles.skyTune };
+  }, [paintToggles]);
 
   // Draw on geometry / size / font / toggle change. One resolved style feeds
   // the visible paint and the export.
@@ -1767,6 +2539,20 @@ export function AstrolabeView({
       setHoveredRegion(null);
     }
   }, [inspectorDocumentId, setHoveredRegion]);
+  // A repaint (a time step under a resting pointer) carries the hover to the
+  // same object's new place, as the wheel does; the flag keeps its token, so it
+  // stays up and its stepped payload arrives as a live surface.
+  const followInspectorHover = React.useCallback((painted: AstrolabeHoverTarget[]) => {
+    const hovered = hoveredTargetRef.current;
+    if (!hovered) return;
+    const next = followHoverTarget(painted, hovered);
+    if (!next) {
+      clearInspectorHover();
+      return;
+    }
+    hoveredTargetRef.current = next;
+    setHover((current) => (current && current.target !== next ? { ...current, target: next } : current));
+  }, [clearInspectorHover]);
   React.useEffect(() => () => {
     if (useWorkspaceStore.getState().hoveredRegion?.viewDocumentId === inspectorDocumentId) {
       setHoveredRegion(null);
@@ -1783,34 +2569,71 @@ export function AstrolabeView({
     return () => observer.disconnect();
   }, []);
 
-  React.useEffect(() => {
+  // One paint per display frame, many requests merged (lib/graphics/scheduler):
+  // a new answer, a camera move, a resize or a sky picture made all ask for
+  // a frame, and the frame paints the newest plate then. A layout effect asks,
+  // so the frame that shows React's commit (corners, title) paints the canvas.
+  const frameRef = React.useRef<(() => boolean) | null>(null);
+  const frameSchedulerRef = React.useRef<FrameScheduler | null>(null);
+  React.useEffect(() => () => frameSchedulerRef.current?.cancel(), []);
+  React.useLayoutEffect(() => {
     const wrap = wrapRef.current;
     const canvas = canvasRef.current;
     if (!wrap || !canvas || !geo || !fontsReady) return;
+    const scheduler = (frameSchedulerRef.current ??= createFrameScheduler(
+      () => waitingFramesRef.current.run(frameRef.current, () => paintedSeqRef.current)));
 
     const seq = ++paintSeqRef.current;
-    const paint = () => {
-      if (seq < paintedSeqRef.current) return;
+    let timing = reteTimingRef.current.get(geo);
+    const paint = (): boolean => {
+      // Never a plate older than the newest painted, whichever path asks.
+      if (seq < paintedSeqRef.current || !stateOrderRef.current.mayPaint(geo)) return false;
       const rect = wrap.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const renderStyle = resolvePaintStyle(wrap);
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      const callAt = timing ? perfNow() : 0;
+      const frameStartedAt = frameRecord.paintStart();
+      if (timing && timing.firstPaintAt == null) timing.firstPaintAt = callAt;
+      // Style, ring fill, colours and the city picture's inks are read from CSS
+      // once per style revision and kept across new daemon answers (each rete
+      // step): theme, style-editor and tuner changes all change
+      // resolvePaintStyle (paintRevision); projection and city tune are keyed.
+      const cached = styledRef.current;
+      const styled = cached && cached.resolve === resolvePaintStyle && cached.projection === displayProjection
+        && cached.cityTuned === paintToggles.cityTuned
+        ? cached.value
+        : (styledRef.current = {
+          resolve: resolvePaintStyle,
+          projection: displayProjection,
+          cityTuned: paintToggles.cityTuned,
+          value: {
+            renderStyle: resolvePaintStyle(wrap),
+            ringFill: readCommonRingFill(wrap),
+            resolveColor: createCachedSemanticChartColorResolver(),
+            city: cityLayerFor(wrap, paintToggles.cityTuned, displayProjection, () => requestFrameRef.current?.()),
+          },
+        }).value;
+      const { renderStyle, ringFill, resolveColor, city } = styled;
       const topBoundary = astrolabeTitlebarTopBoundary(rect);
-      const ringFill = readCommonRingFill(wrap);
-      const camera = camerasRef.current[geo.projection];
-      const zoom = camera
+      const camera = camerasRef.current[displayProjection];
+      const savedZoom = camera
         ? astrolabeZoomFromCamera(camera, rect.width, rect.height)
-        : clampAstrolabeZoom(zoomRef.current, rect.width, rect.height);
+        : zoomRef.current;
+      const zoomBounds = displayProjection === "miller"
+        ? millerPlateFrame(rect.width, rect.height, renderStyle, ringFill, topBoundary) : undefined;
+      const zoom = clampAstrolabeZoom(savedZoom, rect.width, rect.height, zoomBounds);
       const previousK = zoomRef.current.k;
       zoomRef.current = zoom;
-      camerasRef.current[geo.projection] = astrolabeCameraFromZoom(zoom, rect.width, rect.height);
+      camerasRef.current[displayProjection] = astrolabeCameraFromZoom(zoom, rect.width, rect.height);
       if (previousK !== zoom.k) for (const listener of zoomListenersRef.current) listener();
       const reteSurface = createAstrolabeReteSurface();
-      const city = cityLayerFor(wrap, paintToggles.cityTuned, geo.projection, () => requestFrameRef.current?.());
-      const observers = paintToggles.observersOn ? observerLayerFor(wrap, paintToggles.cityTuned, geo.projection,
+      const observers = paintToggles.observersOn ? observerLayerFor(wrap, paintToggles.cityTuned, displayProjection,
         observerPositions.current, () => requestFrameRef.current?.(), frame => { observerFrame.current = frame; }) : undefined;
-      const cityToggles = { ...paintToggles, ...(city ? { city } : {}), observers, skyLive };
+      retainedRef.current ??= createAstrolabeRetained();
+      const cityToggles = {
+        ...paintToggles, ...(city ? { city } : {}), observers, skyLive, resolveColor, retained: retainedRef.current,
+      };
       const painted = geo.projection === "polarEquidistant"
-        ? renderPolarAzimuthal(
+        ? (displayProjection === "miller" ? renderMillerAstrolabe : renderPolarAzimuthal)(
           canvas,
           geo,
           earth,
@@ -1831,26 +2654,59 @@ export function AstrolabeView({
         );
       // The GPU is still making this frame's sky: the canvas keeps the
       // previous frame, and this paint runs again once the sky is made.
-      if (!painted) return;
+      if (!painted) return false;
+      frameRecord.paintEnd("astrolabe", frameStartedAt);
+      if (timing) {
+        recordReteStep(timing, callAt, perfNow(), lastRetePaintRef.current, displayProjection, paintToggles.atmospheric);
+        lastRetePaintRef.current = perfNow();
+        reteTimingRef.current.delete(geo);
+        timing = undefined;
+      }
       paintedSeqRef.current = seq;
-      paintedProjectionRef.current = geo.projection;
+      stateOrderRef.current.painted(geo);
+      paintedProjectionRef.current = displayProjection;
       hoverTargetsRef.current = painted;
       reteSurfaceRef.current = reteSurface;
-      clearInspectorHover();
+      followInspectorHover(painted);
+      // A new plate (a step, a drag frame) changed what lies under a resting pointer.
+      if (hoverAnchorPlateRef.current !== geo) {
+        if (hoverAnchorPlateRef.current) anchorHover();
+        hoverAnchorPlateRef.current = geo;
+      }
+      if (chartStepPlatesRef.current.delete(geo) && skyGateRef.current.painted(geo)) speculateNextSky(geo);
+      return true;
     };
-    let resizeFrame = 0;
-    const schedulePaint = () => {
-      window.cancelAnimationFrame(resizeFrame);
-      resizeFrame = window.requestAnimationFrame(paint);
+    // A key step's picture is made and painted: the predicted next step's
+    // picture is asked after this frame is presented (a task after the
+    // animation frame), so its GPU work never sits ahead of this frame's.
+    const speculateNextSky = (plate: AstrolabeGeometry | PolarAzimuthalGeometry) => {
+      const options = { atmospheric: paintToggles.atmospheric, chartStep: chartTimeRef.current, tune: paintToggles.skyTune };
+      if (!astrolabeNextSkyLayer(plate, { ...options, hidden: document.visibilityState === "hidden" })) return;
+      setTimeout(() => {
+        // A newer plate on screen asks for its own.
+        if (shownRef.current !== plate) return;
+        const layer = astrolabeNextSkyLayer(plate, { ...options, hidden: document.visibilityState === "hidden" });
+        const skyProjection = plate.projection === "polarEquidistant" ? plate.viewProjection ?? plate.projection : plate.projection;
+        if (layer) speculateAstrolabeSky(skyProjection, layer);
+      }, 0);
     };
-    const skyLive: AstrolabeSkyLive = { wait: paint, repaint: schedulePaint };
-    paint();
-    requestFrameRef.current = schedulePaint;
+    // This plate's picture is made: the next frame paints the newest plate if
+    // its picture is ready too, else this one with its own picture.
+    const skyReady = () => {
+      waitingFramesRef.current.ready(seq, paint);
+      scheduler.request();
+    };
+    const skyLive: AstrolabeSkyLive = { wait: skyReady, repaint: scheduler.request };
+    platePaintsRef.current.set(geo, { seq, paint });
+    frameRef.current = paint;
+    // The very next display frame: an answer that arrives with no frame pending waits for no other.
+    scheduler.request();
+    requestFrameRef.current = scheduler.request;
     return () => {
-      window.cancelAnimationFrame(resizeFrame);
-      if (requestFrameRef.current === schedulePaint) requestFrameRef.current = null;
+      if (frameRef.current === paint) frameRef.current = null;
+      if (requestFrameRef.current === scheduler.request) requestFrameRef.current = null;
     };
-  }, [geo, earth, fontsReady, paintToggles, t, resolvePaintStyle, clearInspectorHover]);
+  }, [geo, earth, displayProjection, fontsReady, paintToggles, t, resolvePaintStyle, followInspectorHover]);
 
   // The world layer is fixed to the polar plate's horizon frame, so it only
   // changes with the chart's longitude: fetch it once per place and retain it.
@@ -1871,21 +2727,38 @@ export function AstrolabeView({
     return () => controller.abort();
   }, [documentId, earth, earthWanted, polarLon, source, sourceName]);
 
+  // Export and poster read the current plate and settings by ref, so a time
+  // step does not register them again; each export still paints everything
+  // fresh at its own size (no retained screen layers).
+  const exportStateRef = React.useRef({
+    geo, earth, displayProjection, paintToggles, resolvePaintStyle, styleRevision, t, theme,
+  });
+  React.useLayoutEffect(() => {
+    exportStateRef.current = { geo, earth, displayProjection, paintToggles, resolvePaintStyle, styleRevision, t, theme };
+  }, [displayProjection, earth, geo, paintToggles, resolvePaintStyle, styleRevision, t, theme]);
+  const hasGeo = Boolean(geo);
+
   // Export renders its own square plate at the wheel's PNG size, with the
   // chart corners painted in, instead of letterboxing the wide visible canvas.
   React.useEffect(() => {
     const wrap = wrapRef.current;
-    if (!documentId || !geo || !wrap) return;
+    if (!documentId || !hasGeo || !wrap) return;
     return registerChartExportRenderer(documentId, async (request) => {
+      const { geo, earth, displayProjection, paintToggles, resolvePaintStyle, styleRevision, t, theme } = exportStateRef.current;
+      if (!geo) throw new Error("astrolabe geometry is not ready");
       const renderStyle = resolvePaintStyle(wrap);
       const ringFill = readCommonRingFill(wrap);
-      const city = cityLayerFor(wrap, paintToggles.cityTuned, geo.projection);
-      const observers = paintToggles.observersOn ? observerLayerFor(wrap, paintToggles.cityTuned, geo.projection, observerPositions.current) : undefined;
+      const city = cityLayerFor(wrap, paintToggles.cityTuned, displayProjection);
+      const observers = paintToggles.observersOn ? observerLayerFor(wrap, paintToggles.cityTuned, displayProjection, observerPositions.current) : undefined;
+      // The picture must be decoded before the one export paint, as the
+      // poster path does; otherwise the first export has no city.
+      if (city) await loadAstrolabeCityPictures(city);
       if (observers) await loadAstrolabeCityPictures(observers);
       const cityToggles = { ...paintToggles, city, observers };
       return renderAstrolabeExport(request, geo, (canvas, width, height, dpr) => {
         if (geo.projection === "polarEquidistant") {
-          renderPolarAzimuthal(canvas, geo, earth, cityToggles, width, height, renderStyle, t, ringFill, 0, dpr);
+          const painter = displayProjection === "miller" ? renderMillerAstrolabe : renderPolarAzimuthal;
+          painter(canvas, geo, earth, cityToggles, width, height, renderStyle, t, ringFill, 0, dpr);
         } else {
           renderStereographicAstrolabe(canvas, geo, cityToggles, width, height, renderStyle, t, ringFill, 0, dpr);
         }
@@ -1893,7 +2766,7 @@ export function AstrolabeView({
         theme, styleRevision, geo.information.wheelTheme, { width, height },
       ));
     });
-  }, [documentId, earth, geo, paintToggles, resolvePaintStyle, styleRevision, t, theme]);
+  }, [documentId, hasGeo]);
 
   // Poster export (⌥E from any chart surface, poster-export-host.tsx): while
   // this astrolabe is on screen the poster paints its live plate, exactly as
@@ -1901,21 +2774,22 @@ export function AstrolabeView({
   const registerLivePoster = usePosterExportStore((state) => state.registerLive);
   const preparePosterPlate = React.useCallback(async (): Promise<PreparedPosterPlate> => {
     const wrap = wrapRef.current;
+    const { geo, earth, displayProjection, paintToggles, resolvePaintStyle, styleRevision, t, theme } = exportStateRef.current;
     if (!geo || !wrap) throw new Error("astrolabe geometry is not ready");
     return prepareAstrolabePlate({
-      geo, earth, toggles: paintToggles, host: wrap, renderStyle: resolvePaintStyle(wrap),
+      geo, earth, projection: displayProjection, toggles: paintToggles, host: wrap, renderStyle: resolvePaintStyle(wrap),
       theme, styleRevision, t, observerPositions: observerPositions.current,
     });
-  }, [earth, geo, paintToggles, resolvePaintStyle, styleRevision, t, theme]);
+  }, []);
   React.useEffect(() => {
-    if (!documentId || !geo) return;
+    if (!documentId || !hasGeo) return;
     return registerLivePoster({
       documentId,
       chartDocumentId: inspectorDocumentId,
       chart: inspectorChart,
       preparePlate: preparePosterPlate,
     });
-  }, [documentId, geo, inspectorChart, inspectorDocumentId, preparePosterPlate, registerLivePoster]);
+  }, [documentId, hasGeo, inspectorChart, inspectorDocumentId, preparePosterPlate, registerLivePoster]);
 
   const toggle = React.useCallback((key: keyof LayerToggles) => {
     viewEditsRef.current.add("layers");
@@ -1929,11 +2803,12 @@ export function AstrolabeView({
   React.useEffect(() => {
     if (!documentId) return;
     return registerAstrolabeDisplayCommands(documentId, (command) => {
-      if (command === "toggle-houses" && projectionRef.current === "stereographic") {
+      if (command === "toggle-houses" && projectionRef.current !== "polarEquidistant") {
         toggle("regioHouses");
       }
       // A/M are reserved for the future aspect layer in both projections.
-      // Polar H is reserved until that projection has house-line display.
+      // Polar H is reserved until that projection has house-line display;
+      // the stereographic and Miller plates draw the house lines.
     });
   }, [documentId, toggle]);
 
@@ -1984,18 +2859,18 @@ export function AstrolabeView({
   // settled viewport is saved, without recalculation or geometry requests. ===
   const applyZoom = React.useCallback((next: AstrolabeZoom) => {
     const wrap = wrapRef.current;
-    const clamped = wrap ? clampAstrolabeZoom(next, wrap.clientWidth, wrap.clientHeight) : next;
+    const clamped = wrap ? clampAstrolabeZoom(next, ...paneSize(wrap), reteSurfaceRef.current.viewport) : next;
     const previous = zoomRef.current;
     if (previous.k === clamped.k && previous.x === clamped.x && previous.y === clamped.y) return;
     zoomRef.current = clamped;
     const projection = paintedProjectionRef.current;
     if (wrap) {
-      camerasRef.current[projection] = astrolabeCameraFromZoom(clamped, wrap.clientWidth, wrap.clientHeight);
+      camerasRef.current[projection] = astrolabeCameraFromZoom(clamped, ...paneSize(wrap));
       cameraEditsRef.current.add(projection);
     }
     if (previous.k !== clamped.k) {
       zoomWasEditedRef.current = true;
-      for (const plate of ["stereographic", "polarEquidistant"] as const) {
+      for (const plate of ["stereographic", "polarEquidistant", "miller"] as const) {
         const camera = camerasRef.current[plate];
         if (camera) camerasRef.current[plate] = { ...camera, k: clamped.k };
       }
@@ -2008,9 +2883,11 @@ export function AstrolabeView({
   const zoomBy = React.useCallback((factor: number, px?: number, py?: number) => {
     const wrap = wrapRef.current;
     if (!wrap) return;
-    const w = wrap.clientWidth;
-    const h = wrap.clientHeight;
-    applyZoom(zoomAstrolabeAt(zoomRef.current, factor, px ?? w / 2, py ?? h / 2, w, h));
+    const [w, h] = paneSize(wrap);
+    const bounds = reteSurfaceRef.current.viewport;
+    const x = bounds ? Math.max(bounds.x0, Math.min(bounds.x1, px ?? (bounds.x0 + bounds.x1) / 2)) : px ?? w / 2;
+    const y = bounds ? Math.max(bounds.y0, Math.min(bounds.y1, py ?? (bounds.y0 + bounds.y1) / 2)) : py ?? h / 2;
+    applyZoom(zoomAstrolabeAt(zoomRef.current, factor, x, y, w, h, bounds));
   }, [applyZoom]);
   const resetZoom = React.useCallback(() => applyZoom(ASTROLABE_ZOOM_IDENTITY), [applyZoom]);
 
@@ -2025,6 +2902,16 @@ export function AstrolabeView({
       const rect = wrap.getBoundingClientRect();
       return [clientX - rect.left, clientY - rect.top];
     };
+    // Only input that moved the camera has a frame to wait for: at the zoom
+    // limits it has none, and its latency would run to the next settle frame.
+    const recordZoomInput = (timeStamp: number, before: AstrolabeZoom) => {
+      if (zoomRef.current === before) return;
+      if (frameRecord.enabled()) {
+        frameRecord.begin("astrolabe", astrolabeFrameConfig("zoom", paintedProjectionRef.current, zoomRef.current.k,
+          togglesRef.current, Boolean(styledRef.current?.value.city)));
+      }
+      frameRecord.input(timeStamp);
+    };
     const onWheel = (e: WheelEvent) => {
       const unit = e.deltaMode === 1 ? WHEEL_LINE_PX : e.deltaMode === 2 ? wrap.clientHeight : 1;
       e.preventDefault();
@@ -2032,7 +2919,9 @@ export function AstrolabeView({
       // WebKit turns a Shift + mouse wheel into horizontal scroll.
       const delta = e.deltaY === 0 ? e.deltaX : e.deltaY;
       const dy = Math.max(-WHEEL_ZOOM_DELTA_MAX, Math.min(WHEEL_ZOOM_DELTA_MAX, delta * unit));
+      const before = zoomRef.current;
       zoomBy(Math.exp(-dy * WHEEL_ZOOM_RATE), ...local(e.clientX, e.clientY));
+      recordZoomInput(e.timeStamp, before);
     };
     type GestureEventLike = Event & { scale: number; clientX: number; clientY: number };
     const onGestureStart = (e: Event) => {
@@ -2045,10 +2934,13 @@ export function AstrolabeView({
       e.preventDefault();
       const gesture = e as GestureEventLike;
       if (!Number.isFinite(gesture.scale) || gesture.scale <= 0) return;
+      const before = zoomRef.current;
       zoomBy(gestureStartK * gesture.scale / zoomRef.current.k, ...local(gesture.clientX, gesture.clientY));
+      recordZoomInput(e.timeStamp, before);
     };
     const onGestureEnd = (e: Event) => {
       e.preventDefault();
+      frameRecord.end();
       gestureActive = false;
       zoomGestureActiveRef.current = false;
       finishCameraGesture();
@@ -2065,12 +2957,12 @@ export function AstrolabeView({
     };
   }, [finishCameraGesture, zoomBy]);
 
-  const selectProjection = React.useCallback((next: AstrolabeProjection) => {
+  const selectProjection = React.useCallback((next: AstrolabeViewProjection) => {
     if (next === projectionRef.current) return;
     viewEditsRef.current.add("projection");
     const wrap = wrapRef.current;
     const current = wrap
-      ? astrolabeCameraFromZoom(zoomRef.current, wrap.clientWidth, wrap.clientHeight)
+      ? astrolabeCameraFromZoom(zoomRef.current, ...paneSize(wrap))
       : { k: zoomRef.current.k, centerX: 0.5, centerY: 0.5 };
     const remembered = camerasRef.current[next] ?? current;
     camerasRef.current[next] = { ...remembered, k: current.k };
@@ -2100,6 +2992,13 @@ export function AstrolabeView({
     if (inspector.kind === "term" || inspector.kind === "decan") {
       return { ...inspector, viewDocumentId: inspectorDocumentId };
     }
+    if (inspector.kind === "angle") {
+      // The wheel's angle region: the daemon builds the flag from the chart's
+      // own angle (its id); the longitude is the chart's, as the wheel's.
+      const longitude = inspectorChart?.primaryChart.angles[inspector.angleId];
+      return longitude != null ? { kind: "angle", angleId: inspector.angleId, longitude,
+        viewDocumentId: inspectorDocumentId } : null;
+    }
     const planet = inspectorChart?.primaryChart.planets.find((item) => item.seId === inspector.seId);
     return planet ? { kind: "planet", planetId: planet.id, seId: planet.seId,
       longitude: planet.longitude, latitude: planet.latitude, speed: planet.speed,
@@ -2118,7 +3017,9 @@ export function AstrolabeView({
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-    const target = findHoverTarget(hoverTargetsRef.current, x, y, HOVER_RADIUS_PX);
+    const bounds = reteSurfaceRef.current.viewport;
+    const target = !bounds || pointInView(bounds, x, y)
+      ? findHoverTarget(resolveAstrolabeHoverTargets(hoverTargetsRef.current), x, y, HOVER_RADIUS_PX) : null;
     const region = target ? regionForTarget(target) : null;
     if (hoveredTargetRef.current === target) return region;
     hoveredTargetRef.current = target;
@@ -2137,6 +3038,8 @@ export function AstrolabeView({
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
       const x = e.clientX - rect.left, y = e.clientY - rect.top;
+      const surface = reteSurfaceRef.current;
+      if (surface.viewport && !pointInView(surface.viewport, x, y)) return;
       const frame = observerFrame.current;
       const ray = frame && observersEnabled.current && observerRay(x, y, frame);
       if (ray && e.button === 0 && !panModifier) {
@@ -2153,8 +3056,16 @@ export function AstrolabeView({
           return;
         }
       }
-      const surface = reteSurfaceRef.current;
-      const pan = e.button === 1 || panModifier || !hitAstrolabeRete(surface, x, y);
+      // Chart time turns time with the rete; without the moment it pans.
+      const shown = shownGeoRef.current;
+      const timeAnchor = chartTimeRef.current ? shown?.cursorDatetime : undefined;
+      const minutesPerDegree = (shown as { minutesPerDegree?: number } | null)?.minutesPerDegree;
+      const pan = e.button === 1 || panModifier || !hitAstrolabeRete(surface, x, y)
+        || (chartTimeRef.current && !(timeAnchor && minutesPerDegree));
+      if (frameRecord.enabled()) {
+        frameRecord.begin("astrolabe", astrolabeFrameConfig(pan ? "pan" : "rete", paintedProjectionRef.current, zoom.k,
+          togglesRef.current, Boolean(styledRef.current?.value.city)));
+      }
       try {
         canvas.setPointerCapture(e.pointerId);
       } catch {
@@ -2166,13 +3077,20 @@ export function AstrolabeView({
         canvas.style.cursor = "grabbing";
         return;
       }
+      const point = surface.retePoint?.(x, y) ?? [x - surface.center[0], y - surface.center[1]];
+      if (chartTimeRef.current && timeAnchor && minutesPerDegree) {
+        timeDragRef.current = { anchor: [...timeAnchor], minutesPerDegree, turned: false };
+        timeDragMinutesRef.current = 0;
+        setTimeDragMinutes(0);
+      }
       dragRef.current = {
         startX: e.clientX,
         startY: e.clientY,
         startDelta: deltaRef.current,
         center: [...surface.center],
-        lastAngle: Math.atan2(y - surface.center[1], x - surface.center[0]),
-        lastPoint: [x - surface.center[0], y - surface.center[1]],
+        retePoint: surface.retePoint,
+        lastAngle: Math.atan2(point[1], point[0]),
+        lastPoint: point,
         turn: 0,
         pointerId: e.pointerId,
         moved: false,
@@ -2203,6 +3121,7 @@ export function AstrolabeView({
       if (e.pointerId !== pan.pointerId) return;
       if (!pan.moved && Math.hypot(e.clientX - pan.startX, e.clientY - pan.startY) < 3) return;
       pan.moved = true;
+      frameRecord.input(e.timeStamp);
       applyZoom({
         k: pan.zoom.k,
         x: pan.zoom.x + e.clientX - pan.startX,
@@ -2213,6 +3132,8 @@ export function AstrolabeView({
     const ds = dragRef.current;
     if (!ds) {
       e.currentTarget.style.cursor = "grab";
+      // The one gate every hover opening passes: no hit test without real travel.
+      if (!hoverGateOpen(e)) return;
       const frame = observerFrame.current;
       if (frame && observersEnabled.current) {
         const rect = e.currentTarget.getBoundingClientRect();
@@ -2230,7 +3151,8 @@ export function AstrolabeView({
     ds.moved = true;
     if (hoveredTargetRef.current) clearInspectorHover();
     const rect = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX - rect.left - ds.center[0], y = e.clientY - rect.top - ds.center[1];
+    const localX = e.clientX - rect.left, localY = e.clientY - rect.top;
+    const [x, y] = ds.retePoint?.(localX, localY) ?? [localX - ds.center[0], localY - ds.center[1]];
     const angle = Math.atan2(y, x);
     // A straight drag through the pole is radial, with no stable angular
     // continuation. Re-anchor after it instead of jumping the arc by 180°.
@@ -2244,9 +3166,26 @@ export function AstrolabeView({
     }
     ds.turn += astrolabeReteTurn(ds.lastAngle, angle);
     ds.lastAngle = angle;
+    const timeDrag = timeDragRef.current;
+    if (timeDrag) {
+      // Chart time: the rete's turn is time, to the minute, both ways.
+      const minutes = Math.round(ds.turn * timeDrag.minutesPerDegree);
+      if (minutes === timeDragMinutesRef.current) return;
+      frameRecord.input(e.timeStamp);
+      timeDragRef.current = { ...timeDrag, turned: true };
+      timeDragMinutesRef.current = minutes;
+      if (dragFrameRef.current == null) {
+        dragFrameRef.current = window.requestAnimationFrame(() => {
+          dragFrameRef.current = null;
+          setTimeDragMinutes(timeDragMinutesRef.current);
+        });
+      }
+      return;
+    }
     const next = ds.startDelta + ds.turn;
     const clamped = Math.max(0, next);
     if (clamped === deltaRef.current) return;
+    frameRecord.input(e.timeStamp);
     viewEditsRef.current.add("delta");
     deltaRef.current = clamped;
     // Bound work by presentation cadence, not by angular jumps that grow with
@@ -2272,13 +3211,22 @@ export function AstrolabeView({
     const gesture = pan ?? drag;
     if (!gesture || e.pointerId !== gesture.pointerId) return;
     if (e.type === "pointerup") onPointerMove(e);
+    frameRecord.end();
     const canvas = canvasRef.current;
     if (canvas?.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
     if (pan) {
       panRef.current = null;
       finishCameraGesture();
     }
-    if (drag?.moved) {
+    if (drag && timeDragRef.current) {
+      // The last frame's minute was sent; the next plate follows the chart.
+      if (dragFrameRef.current != null) window.cancelAnimationFrame(dragFrameRef.current);
+      dragFrameRef.current = null;
+      timeDragRef.current = null;
+      setTimeDragMinutes(timeDragMinutesRef.current);
+      // The drag's end, like a step burst's: the resting plate's furniture catches up.
+      ensureEpochPartsRef.current();
+    } else if (drag?.moved) {
       if (dragFrameRef.current != null) window.cancelAnimationFrame(dragFrameRef.current);
       dragFrameRef.current = null;
       setDelta(deltaRef.current);
@@ -2301,10 +3249,55 @@ export function AstrolabeView({
     }
   }, [documentId, finishCameraGesture, onPointerMove, persistViewState, pinOnClick, setInspectorActiveRegion, updateHover]);
 
+  // === GESTURE REHEARSAL — `make frame-rehearsal` plays its fixed script
+  // here (astrolabe-rehearsal.ts) through the view's own handlers and commands.
+  React.useEffect(() => onFrameRehearsal("astrolabe", () => {
+    const wrap = wrapRef.current;
+    const canvas = canvasRef.current;
+    if (!wrap || !canvas || !wrap.isConnected || paintedSeqRef.current === 0) return null;
+    if (document.visibilityState !== "visible" || wrap.getBoundingClientRect().width <= 0) return null;
+    return astrolabeRehearsal({
+      wrap,
+      canvas,
+      zoomK: () => zoomRef.current.k,
+      reteSurface: () => reteSurfaceRef.current,
+      settled: () => paintedSeqRef.current === paintSeqRef.current && !inflightRef.current
+        && paintedProjectionRef.current === projectionRef.current,
+      setProjection: selectProjection,
+      setAtmospheric: (on) => {
+        if (togglesRef.current.atmospheric !== on) toggle("atmospheric");
+      },
+      arc: () => deltaRef.current,
+      zoomTo: (k, at) => {
+        const [w, h] = paneSize(wrap);
+        applyZoom(zoomAstrolabeAt(ASTROLABE_ZOOM_IDENTITY, k, at?.[0] ?? w / 2, at?.[1] ?? h / 2, w, h));
+      },
+      save: () => {
+        const saved = {
+          projection: projectionRef.current,
+          atmospheric: togglesRef.current.atmospheric,
+          cameras: { ...camerasRef.current },
+          delta: deltaRef.current,
+        };
+        return () => {
+          selectProjection(saved.projection);
+          if (togglesRef.current.atmospheric !== saved.atmospheric) toggle("atmospheric");
+          // The paint takes each plate's zoom from its camera.
+          camerasRef.current = { ...saved.cameras };
+          deltaRef.current = saved.delta;
+          setDelta(saved.delta);
+          persistViewState();
+          requestFrameRef.current?.();
+        };
+      },
+    });
+  }), [applyZoom, persistViewState, selectProjection, toggle]);
+
   // === ARC STEPPING — shared by the plate's keys and the chart navbar. ===
   const stepArc = React.useCallback(
     (key: AstrolabeNavigationKey, modifiers: AstrolabeNavigationModifiers): boolean => {
-      if (!geo) return false;
+      // Chart time: the keys go on to the Astrolabe's own cursor (home-client).
+      if (!geo || chartTimeRef.current) return false;
       const ypd = geo.yearsPerDegree > 0 ? geo.yearsPerDegree : 1;
       const snap = geo.pd.snapArcs;
       let next = deltaRef.current;
@@ -2330,30 +3323,71 @@ export function AstrolabeView({
       } else {
         next = 0;
       }
+      if (speedlogEnabled()) {
+        // MEASUREMENT ONLY: key cadence, coalescing and gesture frames. A held
+        // key has no release here, so the frame record closes it on idle.
+        const at = perfNow();
+        const last = lastKeyStepAtRef.current;
+        lastKeyStepAtRef.current = at;
+        const pending = keyStepRef.current;
+        keyStepRef.current = pending
+          ? { ...pending, steps: pending.steps + 1 }
+          : { intentAt: at, steps: 1, gapMs: last != null ? at - last : null };
+        if (frameRecord.enabled()) {
+          frameRecord.begin("astrolabe", astrolabeFrameConfig("key", paintedProjectionRef.current, zoomRef.current.k,
+            togglesRef.current, Boolean(styledRef.current?.value.city)));
+          frameRecord.input(at);
+        }
+      }
       viewEditsRef.current.add("delta");
       deltaRef.current = next;
       setDelta(next);
-      persistViewState(togglesRef.current, next);
+      // Saved once the keys go idle (200 ms), as a drag saves on release: a
+      // save per repeat re-derived the PD branch, broadcast it and refetched
+      // its followers on every step. Unmount flushes a pending save.
+      scheduleCameraPersist();
       return true;
     },
-    [geo, persistViewState],
+    [geo, scheduleCameraPersist],
   );
   React.useEffect(
     () => (documentId ? registerAstrolabeNavigator(documentId, stepArc) : undefined),
     [documentId, stepArc],
   );
+  React.useEffect(
+    () => (documentId ? setAstrolabeChartTime(documentId, chartTime) : undefined),
+    [chartTime, documentId],
+  );
+  const selectChartTime = React.useCallback((next: boolean) => {
+    if (next === chartTimeRef.current) return;
+    viewEditsRef.current.add("chartTime");
+    chartTimeRef.current = next;
+    setChartTime(next);
+    persistViewState();
+  }, [persistViewState]);
 
   // === KEYBOARD STEPPING — mirrors _AstrolabeStepper.handle_navigation_key
   // (morin.py:19335-19394): ←/→ step time (1yr / Shift 1mo / Alt 1wk) via the
   // active PD key, ↑/↓ jump to the prev/next PD event, Space resets to 0°. ===
+  // View > Tab names this step ("Next projection") and raises it from the menu.
+  React.useEffect(() => {
+    const next = (event: Event) => {
+      if ((event as CustomEvent<{ documentId?: string }>).detail?.documentId !== documentId) return;
+      const order = ASTROLABE_PROJECTION_CHOICES.map(([value]) => value);
+      selectProjection(order[(order.indexOf(projectionRef.current) + 1) % order.length]);
+    };
+    window.addEventListener(ASTROLABE_NEXT_PROJECTION_EVENT, next);
+    return () => window.removeEventListener(ASTROLABE_NEXT_PROJECTION_EVENT, next);
+  }, [documentId, selectProjection]);
   const onKeyDown = React.useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
       const zoomKey = e.key === "+" || e.key === "=" ? 1
         : e.key === "-" || e.key === "_" || e.key === "\u2212" ? -1
           : e.key === "0" ? 0 : null;
-      // Tab flips between the stereographic and polar plates.
+      // Tab steps through the plates: stereographic, polar, Miller, and round.
       if (e.key === "Tab" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
-        selectProjection(projectionRef.current === "polarEquidistant" ? "stereographic" : "polarEquidistant");
+        const order = ASTROLABE_PROJECTION_CHOICES.map(([value]) => value);
+        selectProjection(order[(order.indexOf(projectionRef.current) + 1) % order.length]);
         e.preventDefault();
         e.stopPropagation();
         return;
@@ -2371,6 +3405,7 @@ export function AstrolabeView({
             : e.key === "ArrowDown" ? "down"
               : e.key === " " || e.code === "Space" ? "space" : null;
       if (!key || !stepArc(key, { shift: e.shiftKey, alt: e.altKey })) return;
+      anchorHover(true);
       e.preventDefault();
       e.stopPropagation();
     },
@@ -2421,10 +3456,10 @@ export function AstrolabeView({
                   </label>}
                   hostRef={wrapRef}
                   onChange={() => setStarTuneSeq((n) => n + 1)}
-                  city={cityTunes[geo?.projection ?? projection]}
-                  projection={geo?.projection ?? projection}
+                  city={cityTunes[displayProjection === "miller" ? "stereographic" : displayProjection]}
+                  projection={displayProjection === "miller" ? "stereographic" : displayProjection}
                   onCityChange={(next) => {
-                    const plate = geo?.projection ?? projection;
+                    const plate = displayProjection === "miller" ? "stereographic" : displayProjection;
                     setCityTunes((current) => ({ ...current, [plate]: next }));
                     writeCityTune(plate, next);
                   }}
@@ -2446,6 +3481,8 @@ export function AstrolabeView({
                 <div className="absolute inset-0 flex items-center justify-center text-[length:var(--aries-font-size-base)] text-destructive">
                   {t("astrolabe.failed", { error })}
                 </div>
+              ) : unavailable ? (
+                <UntimedUnavailableNotice className="absolute inset-0" />
               ) : !geo ? (
                 <div className="absolute inset-0 flex items-center justify-center text-[length:var(--aries-font-size-base)] text-muted-foreground">
                   {t("astrolabe.loading")}
@@ -2459,6 +3496,8 @@ export function AstrolabeView({
           onToggle={toggle}
           projection={projection}
           onProjection={selectProjection}
+          chartTime={chartTime}
+          onChartTime={selectChartTime}
           starPick={starPick}
           onStarPick={changeStarPick}
           earthOpacity={earthOpacity}
@@ -2574,12 +3613,17 @@ function applyStarTunerOverrides(host: HTMLElement | null): boolean {
 // City on the plate's earth (see astrolabe-city.ts): picture, mode, two colour
 // tokens, the middle level's foreground share and the picture's strength over
 // the ground (both percent). Persisted like the star values.
-// The picture is chosen for the astrolabe; the polar plate always shows Monte's
-// map, the one picture drawn in its own projection. Each plate keeps its own
-// values: Monte only reads as a low-key one-bit layer under the polar lattice.
-type PlatePicture = Extract<CityPicture, "catena" | "naarden" | "cinderCones" | "durer">;
+// Each plate keeps its own settings.
+// `millerLift` raises Florence on the Miller plate from its resting place, in
+// percent of the projection's height (0 = its bottom edge on the projection's
+// lower edge, a fixed drop below the horizon at every pane size).
+type PlatePicture = CityPicture;
 type CityTune = {
   picture: PlatePicture; mode: "off" | "one" | "three"; fg: string; bg: string; mix: number; strength: number;
+  millerLift: number;
+  /** Soft grain between the three levels: softness (percent), grain size
+   * (screen points) and the zoom it starts at. */
+  grainSoft: number; grainSize: number; grainFrom: number;
 };
 type CityTunes = Record<AstrolabeProjection, CityTune>;
 /** The stereographic plate's background, as the view menu offers it. */
@@ -2587,18 +3631,21 @@ type StereoBackground = PlatePicture | "off";
 const CITY_TUNE_DEFAULTS: CityTunes = {
   stereographic: {
     picture: "cinderCones", mode: "three", fg: "--morinus-frame", bg: "--morinus-background", mix: 45, strength: 80,
+    millerLift: 0, grainSoft: 60, grainSize: 1, grainFrom: 4,
   },
   polarEquidistant: {
     picture: "catena", mode: "off", fg: "--morinus-frame", bg: "--morinus-background", mix: 45, strength: 34,
+    millerLift: 0, grainSoft: 60, grainSize: 1, grainFrom: 4,
   },
 };
+/** Removed pictures a stored tune may still name: they load as no picture. */
+const RETIRED_CITY_PICTURES: readonly string[] = ["durer", "monte"];
 /** The view menu's background strengths (percent), the earth opacity stops. */
 const BACKGROUND_OPACITIES = [100, 80, 60, 40] as const;
 const CITY_PICTURE_LABEL = {
   catena: "astrolabe.cityTuner.pictureCatena",
   naarden: "astrolabe.cityTuner.pictureNaarden",
   cinderCones: "astrolabe.cityTuner.pictureCinderCones",
-  durer: "astrolabe.cityTuner.pictureDurer",
 } as const satisfies Record<PlatePicture, string>;
 const CITY_TUNE_STORAGE_KEYS: Record<AstrolabeProjection, string> = {
   stereographic: "aries.designTuner.astrolabeCity",
@@ -2622,9 +3669,9 @@ const CITY_BG_TOKENS = [
 
 /** The tuned city in this host's theme colours, or undefined when off.
  * `requestRepaint` repaints the plate once a city picture has loaded. */
-function observerLayerFor(host: HTMLElement, tunes: CityTunes, projection: AstrolabeProjection,
+function observerLayerFor(host: HTMLElement, tunes: CityTunes, projection: AstrolabeViewProjection,
   positions: ObserverPosition[], requestRepaint?: () => void, observerFrame?: (frame: ObserverFrame) => void): AstrolabeCityLayer | undefined {
-  const tune = tunes[projection];
+  const tune = tunes[projection === "miller" ? "stereographic" : projection];
   const fg = tokenRgb(host, tune.fg), bg = tokenRgb(host, tune.bg);
   return fg && bg ? { picture: tune.picture, mode: tune.mode === "off" ? "three" : tune.mode,
     fg, bg, mix: tune.mix / 100, strength: 1, observers: positions, requestRepaint, observerFrame } : undefined;
@@ -2633,17 +3680,19 @@ function observerLayerFor(host: HTMLElement, tunes: CityTunes, projection: Astro
 function cityLayerFor(
   host: HTMLElement,
   tunes: CityTunes | null,
-  projection: AstrolabeProjection,
+  projection: AstrolabeViewProjection,
   requestRepaint?: () => void,
 ): AstrolabeCityLayer | undefined {
-  const tune = tunes?.[projection];
+  const tune = tunes?.[projection === "miller" ? "stereographic" : projection];
   if (!tune || tune.mode === "off") return undefined;
   const fg = tokenRgb(host, tune.fg);
   const bg = tokenRgb(host, tune.bg);
   if (!fg || !bg) return undefined;
   return {
-    picture: projection === "polarEquidistant" ? "monte" : tune.picture,
+    picture: tune.picture,
     mode: tune.mode, fg, bg, mix: tune.mix / 100, strength: tune.strength / 100, requestRepaint,
+    millerLift: projection === "miller" ? tune.millerLift / 100 : 0,
+    grain: { softness: tune.grainSoft / 100, size: tune.grainSize, from: tune.grainFrom },
   };
 }
 
@@ -2663,6 +3712,7 @@ type PlatePaintToggles = LayerToggles & {
 export async function prepareAstrolabePlate(input: {
   geo: AstrolabeGeometry | PolarAzimuthalGeometry;
   earth: PolarAzimuthalEarth | null;
+  projection?: AstrolabeViewProjection;
   toggles: PlatePaintToggles;
   host: HTMLElement;
   renderStyle: AstrolabeRenderStyle;
@@ -2672,11 +3722,12 @@ export async function prepareAstrolabePlate(input: {
   observerPositions: ObserverPosition[];
 }): Promise<PreparedPosterPlate> {
   const { geo, earth, toggles, host, renderStyle, theme, styleRevision, t } = input;
+  const projection = input.projection ?? geo.projection;
   const ringFill = readCommonRingFill(host);
-  const city = cityLayerFor(host, toggles.cityTuned, geo.projection);
+  const city = cityLayerFor(host, toggles.cityTuned, projection);
   if (city) await loadAstrolabeCityPictures(city);
   const observers = toggles.observersOn
-    ? observerLayerFor(host, toggles.cityTuned, geo.projection, input.observerPositions)
+    ? observerLayerFor(host, toggles.cityTuned, projection, input.observerPositions)
     : undefined;
   if (observers) await loadAstrolabeCityPictures(observers);
   const paintToggles = { ...toggles, city, observers };
@@ -2691,7 +3742,8 @@ export async function prepareAstrolabePlate(input: {
     },
     paint: (canvas, side, dpr) => {
       if (geo.projection === "polarEquidistant") {
-        renderPolarAzimuthal(canvas, geo, earth, paintToggles, side, side, renderStyle, t, ringFill, 0, dpr);
+        const painter = projection === "miller" ? renderMillerAstrolabe : renderPolarAzimuthal;
+        painter(canvas, geo, earth, paintToggles, side, side, renderStyle, t, ringFill, 0, dpr);
       } else {
         renderStereographicAstrolabe(canvas, geo, paintToggles, side, side, renderStyle, t, ringFill, 0, dpr);
       }
@@ -2714,7 +3766,8 @@ export async function prepareStoredAstrolabePlate(input: {
   const state = await fetchAstrolabeViewState(documentId);
   const toggles = layerTogglesFromViewState(state);
   const projection = state.projection;
-  const polar = projection === "polarEquidistant";
+  const geometryProjection = projection === "miller" ? "polarEquidistant" : projection;
+  const polar = geometryProjection === "polarEquidistant";
   const starField = state.starField ?? DEFAULT_STAR_PICK.field;
   const marked = state.markedStars ?? [];
   const [geo, earth] = await Promise.all([
@@ -2722,19 +3775,22 @@ export async function prepareStoredAstrolabePlate(input: {
       delta: Math.max(0, state.deltaDeg),
       source,
       documentId,
-      projection,
-      lattice: polar && (toggles.almucantars || toggles.azimuths),
-      fullSphere: polar && toggles.fullSphere,
+      projection: geometryProjection,
+      lattice: polar && projection !== "miller" && (toggles.almucantars || toggles.azimuths),
+      fullSphere: polar && (projection === "miller" || toggles.fullSphere),
+      panorama: projection === "miller",
       asterisms: toggles.asterisms,
       starField,
       marked,
       pdOverlay: toggles.pdReprojection,
       pdFocus: null,
+      chartTime: state.chartTime === true,
     }),
     polar ? fetchAstrolabeEarth(sourceName, { source, documentId }) : Promise.resolve(null),
   ]);
+  if (isUntimedUnavailable(geo)) throw new Error(t("untimed.unavailable"));
   const fontUi = morinusTextFontFromTokens(theme?.appTokens);
-  const fontSymbols = theme?.appTokens?.["--aries-font-symbols"]?.trim() || '"AriesMorinus"';
+  const fontSymbols = resolveSymbolFont(theme?.appTokens);
   await awaitFonts(fontUi, fontSymbols);
   // Theme tokens live on the document; the astrolabe host adds none of its own.
   const host = document.body;
@@ -2746,6 +3802,7 @@ export async function prepareStoredAstrolabePlate(input: {
   return prepareAstrolabePlate({
     geo,
     earth,
+    projection,
     toggles: {
       ...toggles,
       observersOn: observers.enabled,
@@ -2775,12 +3832,18 @@ function astrolabePaintStyle(wrap: HTMLElement, options: Parameters<typeof resol
   return renderStyle;
 }
 
-function readCityTune(projection: AstrolabeProjection): CityTune {
+/** A plate's stored tune. A retired picture loads as no picture (mode off,
+ * the default picture kept for the next choice); other values are kept. */
+export function readCityTune(projection: AstrolabeProjection): CityTune {
   const defaults = CITY_TUNE_DEFAULTS[projection];
   try {
     const raw = window.localStorage.getItem(CITY_TUNE_STORAGE_KEYS[projection]);
     const parsed = raw ? (JSON.parse(raw) as Partial<CityTune>) : {};
     const tune = { ...defaults, ...parsed };
+    if (!Number.isFinite(tune.millerLift)) tune.millerLift = defaults.millerLift;
+    if (RETIRED_CITY_PICTURES.includes(tune.picture)) {
+      return { ...tune, picture: defaults.picture, mode: "off" };
+    }
     return tune.picture in CITY_PICTURE_LABEL ? tune : { ...tune, picture: defaults.picture };
   } catch {
     return defaults;
@@ -2835,22 +3898,16 @@ function AstrolabeCityTuner({
       </span>
       <label className="flex items-center gap-2">
         <span className="w-12">{t("astrolabe.cityTuner.picture")}</span>
-        {polar ? (
-          <select data-aries-surface="control" className="min-w-0 flex-1 bg-transparent" disabled value="monte">
-            <option value="monte">{t("astrolabe.cityTuner.pictureMonte")}</option>
-          </select>
-        ) : (
-          <select
-            data-aries-surface="control"
-            className="min-w-0 flex-1 bg-transparent"
-            value={tune.picture}
-            onChange={(e) => onChange({ ...tune, picture: e.target.value as PlatePicture })}
-          >
-            {(Object.keys(CITY_PICTURE_LABEL) as PlatePicture[]).map((picture) => (
-              <option key={picture} value={picture}>{t(CITY_PICTURE_LABEL[picture])}</option>
-            ))}
-          </select>
-        )}
+        <select
+          data-aries-surface="control"
+          className="min-w-0 flex-1 bg-transparent"
+          value={tune.picture}
+          onChange={(e) => onChange({ ...tune, picture: e.target.value as PlatePicture })}
+        >
+          {(Object.keys(CITY_PICTURE_LABEL) as PlatePicture[]).map((picture) => (
+            <option key={picture} value={picture}>{t(CITY_PICTURE_LABEL[picture])}</option>
+          ))}
+        </select>
       </label>
       <label className="flex items-center gap-2"><span className="w-12">{t("astrolabe.cityTuner.ink")}</span>{select("fg", CITY_FG_TOKENS)}</label>
       <label className="flex items-center gap-2"><span className="w-12">{t("astrolabe.cityTuner.paper")}</span>{select("bg", CITY_BG_TOKENS)}</label>
@@ -2885,6 +3942,71 @@ function AstrolabeCityTuner({
           onDoubleClick={() => onChange({ ...tune, strength: defaults.strength })}
         />
       </label>
+      <label className="flex flex-col">
+        <span className="flex justify-between">
+          <span>{t("astrolabe.cityTuner.grainSoftness")}</span>
+          <span className="tabular-nums">{tune.grainSoft}%</span>
+        </span>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          step={1}
+          value={tune.grainSoft}
+          disabled={tune.mode !== "three"}
+          onChange={(e) => onChange({ ...tune, grainSoft: Number(e.target.value) })}
+          onDoubleClick={() => onChange({ ...tune, grainSoft: defaults.grainSoft })}
+        />
+      </label>
+      <label className="flex flex-col">
+        <span className="flex justify-between">
+          <span>{t("astrolabe.cityTuner.grainSize")}</span>
+          <span className="tabular-nums">{tune.grainSize}</span>
+        </span>
+        <input
+          type="range"
+          min={0.5}
+          max={3}
+          step={0.5}
+          value={tune.grainSize}
+          disabled={tune.mode !== "three"}
+          onChange={(e) => onChange({ ...tune, grainSize: Number(e.target.value) })}
+          onDoubleClick={() => onChange({ ...tune, grainSize: defaults.grainSize })}
+        />
+      </label>
+      <label className="flex flex-col">
+        <span className="flex justify-between">
+          <span>{t("astrolabe.cityTuner.grainFrom")}</span>
+          <span className="tabular-nums">{tune.grainFrom}</span>
+        </span>
+        <input
+          type="range"
+          min={1}
+          max={8}
+          step={0.5}
+          value={tune.grainFrom}
+          disabled={tune.mode !== "three"}
+          onChange={(e) => onChange({ ...tune, grainFrom: Number(e.target.value) })}
+          onDoubleClick={() => onChange({ ...tune, grainFrom: defaults.grainFrom })}
+        />
+      </label>
+      {!polar && tune.picture === "catena" ? (
+        <label className="flex flex-col">
+          <span className="flex justify-between">
+            <span>{t("astrolabe.cityTuner.millerLift")}</span>
+            <span className="tabular-nums">{tune.millerLift}%</span>
+          </span>
+          <input
+            type="range"
+            min={-20}
+            max={20}
+            step={0.5}
+            value={tune.millerLift}
+            onChange={(e) => onChange({ ...tune, millerLift: Number(e.target.value) })}
+            onDoubleClick={() => onChange({ ...tune, millerLift: defaults.millerLift })}
+          />
+        </label>
+      ) : null}
       <button
         type="button"
         className="rounded-[var(--aries-radius-control-compact)] ring-1 ring-foreground/20 hover:bg-accent"
@@ -2911,16 +4033,7 @@ function usePlanetGlyphPx(hostRef: React.RefObject<HTMLDivElement | null>): stri
   return px;
 }
 
-function AstrolabeStarTuner({
-  observerControl,
-  hostRef,
-  onChange,
-  city,
-  projection,
-  onCityChange,
-  sky,
-  onSkyChange,
-}: {
+type AstrolabeStarTunerProps = {
   observerControl: React.ReactNode;
   hostRef: React.RefObject<HTMLDivElement | null>;
   onChange: () => void;
@@ -2929,7 +4042,26 @@ function AstrolabeStarTuner({
   onCityChange: (next: CityTune) => void;
   sky: AstrolabeSkyTune;
   onSkyChange: (next: AstrolabeSkyTune) => void;
-}) {
+};
+
+function AstrolabeStarTuner(props: AstrolabeStarTunerProps) {
+  return (
+    <DevPanel id="astrolabe" titleKey="astrolabe.tuner.title">
+      <AstrolabeStarTunerBody {...props} />
+    </DevPanel>
+  );
+}
+
+function AstrolabeStarTunerBody({
+  observerControl,
+  hostRef,
+  onChange,
+  city,
+  projection,
+  onCityChange,
+  sky,
+  onSkyChange,
+}: AstrolabeStarTunerProps) {
   const t = useT();
   const [page, setPage] = React.useState<TunerPage>(readTunerPage);
   const [overrides, setOverrides] = React.useState<Record<string, string>>(readStarTunerOverrides);
@@ -2994,11 +4126,7 @@ function AstrolabeStarTuner({
   const planetGlyphPx = usePlanetGlyphPx(hostRef);
   const pageClass = "flex flex-col gap-1";
   return (
-    <div
-      className="absolute right-[var(--aries-control-padding-x)] bottom-[var(--aries-control-padding-x)] z-20 flex w-72 flex-col gap-1 rounded-[var(--aries-radius-popover)] bg-[var(--aries-popover-background)] p-2 font-mono text-[length:var(--aries-font-size-small)] text-[color:var(--aries-popover-text)] shadow-md ring-1 ring-foreground/10"
-      onPointerDown={(e) => e.stopPropagation()}
-      onContextMenu={(e) => e.stopPropagation()}
-    >
+    <>
       <Tabs
         value={page}
         onValueChange={(next) => {
@@ -3068,7 +4196,7 @@ function AstrolabeStarTuner({
           <AstrolabeCityTuner tune={city} projection={projection} onChange={onCityChange} />
         </TabsContent>
       </Tabs>
-    </div>
+    </>
   );
 }
 
@@ -3090,7 +4218,7 @@ function AstrolabeZoomPill({
   const locale = useLocale();
   const level = React.useSyncExternalStore(subscribe, readLevel, readLevel);
   const formatter = React.useMemo(
-    () => new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+    () => new Intl.NumberFormat(intlLocale(locale), { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
     [locale],
   );
   const zoomed = level > 1;
@@ -3126,6 +4254,58 @@ function AstrolabeZoomPill({
 
 type AstrolabeHover = { target: AstrolabeHoverTarget; width: number; left: number; top: number; token: number };
 
+// Where the pointer was before the move being handled, over any element of
+// the window. WebKit sends pointermove at an unmoved pointer when the page
+// under it changes (each stepped plate, an overlay going away); such a move
+// must not hit-test the new plate: a repaint never opens a hover.
+const pointerMotion: { users: number; previous: [number, number] | null; current: [number, number] | null } = {
+  users: 0, previous: null, current: null,
+};
+function recordPointerMotion(e: PointerEvent) {
+  pointerMotion.previous = pointerMotion.current;
+  pointerMotion.current = [e.clientX, e.clientY];
+}
+/** Effect: track the window's pointer while an Astrolabe is mounted. */
+function trackPointerMotion() {
+  // Capture on the window runs before the canvas handler sees the same move.
+  if (pointerMotion.users++ === 0) window.addEventListener("pointermove", recordPointerMotion, { capture: true, passive: true });
+  return () => {
+    if (--pointerMotion.users > 0) return;
+    window.removeEventListener("pointermove", recordPointerMotion, { capture: true });
+    pointerMotion.previous = pointerMotion.current = null;
+    hoverAnchor = null;
+  };
+}
+function pointerMoved(e: { clientX: number; clientY: number }): boolean {
+  const previous = pointerMotion.previous;
+  return !previous || previous[0] !== e.clientX || previous[1] !== e.clientY;
+}
+
+/** Pointer travel (CSS px) that reopens hovering once the plate changed under a resting pointer. */
+const HOVER_TRAVEL_PX = 3;
+// Where the pointer rested when the plate last changed under it (a key step,
+// a stepped or dragged plate); "unknown" before any move was seen; null once
+// the pointer has travelled since. Synthetic and cursor-reveal moves land
+// within a pixel or so of the anchor and never pass.
+let hoverAnchor: [number, number] | "unknown" | null = null;
+// A key step anchors even an unseen pointer (its first move only places the
+// anchor); a plate alone needs a pointer known to rest there.
+function anchorHover(keyStep = false) {
+  if (pointerMotion.current) hoverAnchor = [...pointerMotion.current];
+  else if (keyStep) hoverAnchor = "unknown";
+}
+function hoverGateOpen(e: { clientX: number; clientY: number }): boolean {
+  if (!pointerMoved(e)) return false;
+  if (hoverAnchor === null) return true;
+  if (hoverAnchor === "unknown") {
+    hoverAnchor = [e.clientX, e.clientY];
+    return false;
+  }
+  if (Math.hypot(e.clientX - hoverAnchor[0], e.clientY - hoverAnchor[1]) <= HOVER_TRAVEL_PX) return false;
+  hoverAnchor = null;
+  return true;
+}
+
 function AstrolabeHoverCaption({ hover }: { hover: AstrolabeHover }) {
   const { target, width } = hover;
   // Flip to the pointer's left near the right edge so the caption stays inside.
@@ -3149,11 +4329,19 @@ function AstrolabeHoverCaption({ hover }: { hover: AstrolabeHover }) {
   );
 }
 
+const ASTROLABE_PROJECTION_CHOICES = [
+  ["stereographic", "astrolabe.projectionStereographic"],
+  ["polarEquidistant", "astrolabe.projectionPolarEquidistant"],
+  ["miller", "astrolabe.projectionMiller"],
+] as const satisfies ReadonlyArray<readonly [AstrolabeViewProjection, string]>;
+
 function AstrolabeViewMenu({
   toggles,
   onToggle,
   projection,
   onProjection,
+  chartTime,
+  onChartTime,
   starPick,
   onStarPick,
   earthOpacity,
@@ -3167,8 +4355,10 @@ function AstrolabeViewMenu({
 }: {
   toggles: LayerToggles;
   onToggle: (key: keyof LayerToggles) => void;
-  projection: AstrolabeProjection;
-  onProjection: (projection: AstrolabeProjection) => void;
+  projection: AstrolabeViewProjection;
+  onProjection: (projection: AstrolabeViewProjection) => void;
+  chartTime: boolean;
+  onChartTime: (chartTime: boolean) => void;
   starPick: StarPick;
   onStarPick: (next: StarPick) => void;
   earthOpacity: number;
@@ -3182,9 +4372,10 @@ function AstrolabeViewMenu({
 }) {
   const t = useT();
   const locale = useLocale();
-  const percent = new Intl.NumberFormat(locale, { style: "percent" });
-  const degrees = new Intl.NumberFormat(locale, { style: "unit", unit: "degree", unitDisplay: "narrow" });
+  const percent = new Intl.NumberFormat(intlLocale(locale), { style: "percent" });
+  const degrees = new Intl.NumberFormat(intlLocale(locale), { style: "unit", unit: "degree", unitDisplay: "narrow" });
   const polar = projection === "polarEquidistant";
+  const stereographic = projection === "stereographic";
   const check = (key: keyof LayerToggles, label: string) => (
     <ContextMenuCheckboxItem
       key={key}
@@ -3201,13 +4392,14 @@ function AstrolabeViewMenu({
     ["equatorLine", t("astrolabe.equator")],
     ["almucantars", t("astrolabe.almucantars")],
     ["azimuths", t("astrolabe.azimuths")],
-    ...(polar
+    ...(!stereographic
       ? [
         ["declinationCircles", t("astrolabe.declinationCircles")],
         ["zodiacalHorizon", t("astrolabe.zodiacalHorizon")],
         ["zodiacalMeridian", t("astrolabe.zodiacalMeridian")],
       ] as Array<[keyof LayerToggles, string]>
-      : [["hourLines", t("astrolabe.hourLines")] as [keyof LayerToggles, string]]),
+      : []),
+    ...(!polar ? [["hourLines", t("astrolabe.hourLines")] as [keyof LayerToggles, string]] : []),
   ];
   const eclipticItems: Array<[AstrolabeEclipticStyle, string]> = [
     ["scale", t("astrolabe.eclipticScale")],
@@ -3230,20 +4422,37 @@ function AstrolabeViewMenu({
         <ContextMenuLabel>{t("astrolabe.projection")}</ContextMenuLabel>
         <ContextMenuRadioGroup
           value={projection}
-          onValueChange={(value) => onProjection(value as AstrolabeProjection)}
+          onValueChange={(value) => {
+            const choice = ASTROLABE_PROJECTION_CHOICES.find(([candidate]) => candidate === value);
+            if (choice) onProjection(choice[0]);
+          }}
         >
-          <ContextMenuRadioItem value="stereographic" closeOnClick={false}>
-            {t("astrolabe.projectionStereographic")}
-          </ContextMenuRadioItem>
-          <ContextMenuRadioItem value="polarEquidistant" closeOnClick={false}>
-            {t("astrolabe.projectionPolarEquidistant")}
-          </ContextMenuRadioItem>
+          {ASTROLABE_PROJECTION_CHOICES.map(([value, label]) => (
+            <ContextMenuRadioItem key={value} value={value} closeOnClick={false}>
+              {t(label)}
+            </ContextMenuRadioItem>
+          ))}
         </ContextMenuRadioGroup>
         {polar ? check("fullSphere", t("astrolabe.fullSphere")) : null}
       </ContextMenuGroup>
       <ContextMenuSeparator />
       <ContextMenuGroup>
-        {polar ? null : check("regioHouses", t("astrolabe.houseLines"))}
+        <ContextMenuLabel>{t("astrolabe.time")}</ContextMenuLabel>
+        <ContextMenuRadioGroup
+          value={chartTime ? "chart" : "directions"}
+          onValueChange={(value) => onChartTime(value === "chart")}
+        >
+          <ContextMenuRadioItem value="directions" closeOnClick={false}>
+            {t("astrolabe.timePrimaryDirections")}
+          </ContextMenuRadioItem>
+          <ContextMenuRadioItem value="chart" closeOnClick={false}>
+            {t("astrolabe.timeChart")}
+          </ContextMenuRadioItem>
+        </ContextMenuRadioGroup>
+      </ContextMenuGroup>
+      <ContextMenuSeparator />
+      <ContextMenuGroup>
+        {!polar ? check("regioHouses", t("astrolabe.houseLines")) : null}
         <AstrolabeHouseSystemSubmenu />
       </ContextMenuGroup>
       <ContextMenuSeparator />
@@ -3270,7 +4479,7 @@ function AstrolabeViewMenu({
           <ContextMenuSubTrigger>{t("astrolabe.plateLines")}</ContextMenuSubTrigger>
           <ContextMenuSubContent>
             {plateLineItems.map(([key, label]) => check(key, label))}
-            {polar ? null : (
+            {!polar ? (
               <>
                 <ContextMenuSeparator />
                 <ContextMenuGroup>
@@ -3289,7 +4498,7 @@ function AstrolabeViewMenu({
                   </ContextMenuRadioGroup>
                 </ContextMenuGroup>
               </>
-            )}
+            ) : null}
           </ContextMenuSubContent>
         </ContextMenuSub>
         <ContextMenuSub>
@@ -3332,7 +4541,7 @@ function AstrolabeViewMenu({
           <ContextMenuSubTrigger>{t("astrolabe.skyAndEarth")}</ContextMenuSubTrigger>
           <ContextMenuSubContent>
             {check("atmospheric", t("astrolabe.atmospheric"))}
-            {polar ? check("earthMap", t("astrolabe.earthMap")) : null}
+            {stereographic ? null : check("earthMap", t("astrolabe.earthMap"))}
             {polar ? null : (
               <>
                 <ContextMenuSeparator />
@@ -3388,7 +4597,8 @@ function AstrolabeViewMenu({
             </ContextMenuGroup>
           </ContextMenuSubContent>
         </ContextMenuSub>
-        {check("pdReprojection", t("astrolabe.pdReprojection"))}
+        {/* Chart time has no rete arc, so no directions to reproject. */}
+        {!chartTime ? check("pdReprojection", t("astrolabe.pdReprojection")) : null}
       </ContextMenuGroup>
     </ContextMenuContent>
   );

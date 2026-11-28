@@ -246,6 +246,62 @@ function SlotRules({ edges }: { edges: SlotEdges }) {
   );
 }
 
+/**
+ * The matrix is a graphic of squares, so it resizes instead of wrapping or
+ * scrolling sideways: one uniform scale, never above 1, fitting the
+ * scroller's content box (both dimensions, or the width only for the tall
+ * fixed-star matrix, which then scrolls vertically).
+ *
+ * One ResizeObserver reads nothing from layout: the fit element's own entry
+ * is the grid's natural (untransformed) size, delivered once per content
+ * change (payload, precision, theme, text size, fonts loading), and the
+ * scroller's entry is the available size. The fit element is the grid's
+ * wrapper and carries no React style, so a sash or sidebar drag costs one
+ * style write per frame: a 2D scale (paint only; the grid's own layout stays
+ * at its natural size, so the measurement never sees the scale) plus the
+ * negative end margins that shrink its layout footprint to the scaled box, so
+ * no blank or scrollable space is left at the natural size.
+ */
+function useMatrixFit(fitHeight: boolean, mounted: boolean) {
+  const scrollerRef = React.useRef<HTMLDivElement>(null);
+  const fitRef = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    const fit = fitRef.current;
+    if (!scroller || !fit) return;
+    let naturalWidth = 0;
+    let naturalHeight = 0;
+    let availableWidth = 0;
+    let availableHeight = 0;
+    let written = "";
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const { width, height } = entry.contentRect;
+        if (entry.target === fit) {
+          naturalWidth = width;
+          naturalHeight = height;
+        } else {
+          availableWidth = width;
+          availableHeight = height;
+        }
+      }
+      // A hidden pane reports an empty box: keep the last fit on screen.
+      if (!naturalWidth || !naturalHeight || availableWidth <= 0 || (fitHeight && availableHeight <= 0)) return;
+      const scale = Math.min(1, availableWidth / naturalWidth, fitHeight ? availableHeight / naturalHeight : 1);
+      const next = scale === 1
+        ? ""
+        : `transform:scale(${scale});margin-right:${naturalWidth * (scale - 1)}px;margin-bottom:${naturalHeight * (scale - 1)}px`;
+      if (next === written) return;
+      written = next;
+      fit.style.cssText = next;
+    });
+    observer.observe(scroller);
+    observer.observe(fit);
+    return () => observer.disconnect();
+  }, [fitHeight, mounted]);
+  return { scrollerRef, fitRef };
+}
+
 export function AspectMatrixView({ payload }: Props) {
   const matrix = payload.matrix;
   const precision = useTablePrecision();
@@ -258,36 +314,47 @@ export function AspectMatrixView({ payload }: Props) {
     return matrix.kind === "fixedStar" ? fixedStarLayout(matrix) : planetaryLayout(matrix);
   }, [matrix]);
   const edges = React.useMemo(() => (layout ? slotEdges(layout) : null), [layout]);
+  const fixedStar = matrix?.kind === "fixedStar";
+  const { scrollerRef, fitRef } = useMatrixFit(!fixedStar, layout !== null);
   if (!layout) return null;
 
   return (
     <div
-      className="min-h-0 flex-1 overflow-auto"
-      style={{ padding: "var(--aries-aspect-matrix-outer-padding)" }}
+      ref={scrollerRef}
+      data-aspect-matrix-scroller={fixedStar ? "width" : "both"}
+      className="min-h-0 min-w-0 flex-1 overflow-y-auto"
+      // The gutter stays put, so a vertical scrollbar appearing or leaving
+      // cannot change the width the fit reads (no fit/scrollbar oscillation
+      // with classic scrollbars; overlay scrollbars take no space).
+      style={{ padding: "var(--aries-aspect-matrix-outer-padding)", scrollbarGutter: "stable" }}
     >
-      <div
-        className="inline-grid"
-        style={{ gridTemplateColumns: layout.columns.join(" "), gridTemplateRows: layout.rows.join(" ") }}
-      >
-        {layout.slots.map((slot) => {
-          const slotEdgesValue = edges?.get(slot.key);
-          const placement: React.CSSProperties = { gridColumn: slot.col, gridRow: slot.row };
-          const rules = slotEdgesValue ? <SlotRules edges={slotEdgesValue} /> : null;
-          switch (slot.kind) {
-            case "axis":
-              return <AxisHeader key={slot.key} entry={slot.entry} style={placement} rules={rules} />;
-            case "star":
-              return <StarLabel key={slot.key} entry={slot.entry} style={placement} rules={rules} />;
-            case "corner":
-              return (
-                <div key={slot.key} className="relative" style={placement}>
-                  {rules}
-                </div>
-              );
-            case "cell":
-              return <MatrixCellView key={slot.key} cell={slot.cell} precision={precision} style={placement} rules={rules} />;
-          }
-        })}
+      {/* Style written only by the fit (useMatrixFit), never by React. */}
+      <div ref={fitRef} data-aspect-matrix-fit className="w-max origin-top-left">
+        <div
+          data-aspect-matrix-grid
+          className="grid"
+          style={{ gridTemplateColumns: layout.columns.join(" "), gridTemplateRows: layout.rows.join(" ") }}
+        >
+          {layout.slots.map((slot) => {
+            const slotEdgesValue = edges?.get(slot.key);
+            const placement: React.CSSProperties = { gridColumn: slot.col, gridRow: slot.row };
+            const rules = slotEdgesValue ? <SlotRules edges={slotEdgesValue} /> : null;
+            switch (slot.kind) {
+              case "axis":
+                return <AxisHeader key={slot.key} entry={slot.entry} style={placement} rules={rules} />;
+              case "star":
+                return <StarLabel key={slot.key} entry={slot.entry} style={placement} rules={rules} />;
+              case "corner":
+                return (
+                  <div key={slot.key} className="relative" style={placement}>
+                    {rules}
+                  </div>
+                );
+              case "cell":
+                return <MatrixCellView key={slot.key} cell={slot.cell} precision={precision} style={placement} rules={rules} />;
+            }
+          })}
+        </div>
       </div>
       {payload.notes?.length ? (
         <div

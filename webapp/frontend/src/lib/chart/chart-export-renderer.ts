@@ -4,6 +4,7 @@
 import { CanvasDraw, setCanvasDeviceFrame, type CanvasDeviceFrame } from "./canvas-draw";
 import { drawPngWatermark, preparePngWatermark } from "./chart-export-watermark";
 import { morinusTextFontFromTokens } from "./chart-fonts";
+import { SYMBOL_FONT_TOKEN, resolveSymbolFont } from "./symbol-font";
 import { hasRelationshipCornerInformation, informationDisplayChart, informationCornerClass, radixOverlayTopLeftLines } from "./chart-overlay-lines";
 import { computeHitRegions, drawSnapshotLayer, resolveChartOuterPaintEnvelope, type ClickAspectState } from "./draw-chart";
 import {
@@ -13,7 +14,8 @@ import {
   substituteCssVars,
   unionRect,
 } from "./chart-export-dashboard";
-import { cornerOuterLabelBounds, cssColorResolver, dashboardOuterLabelBounds, dashboardShown, dashboardTextObstacles } from "./dashboard-canvas";
+import { cornerOuterLabelBounds, cssColorResolver, dashboardOuterLabelBounds, dashboardShown, dashboardTextObstacles, dashboardSplitsData, crossGridReach, screenDashboardInputs } from "./dashboard-canvas";
+import { useCrossGridTuneStore } from "@/stores/cross-grid-tune-store";
 import { dashboardTextSize, dashboardTopLeftLines, type DashboardCorners, type DashboardLayout, type DashRect } from "./dashboard-layout";
 import { paintDashboard, type DashboardPrint, type DashObstacles } from "./dashboard-paint";
 import {
@@ -44,6 +46,7 @@ import type {
   OverlayInfoRow,
 } from "./types";
 import type { ThemeState } from "@/lib/daemon/client";
+import { resolvedSemanticChartColor } from "@/lib/theme/semantic-color";
 import type { TFunc } from "@/lib/i18n/i18n";
 import type {
   ChartExportRenderRequest,
@@ -145,15 +148,6 @@ function resolvedThemeForExport(theme: ThemeState | null): ThemeState | null {
   };
 }
 
-function resolveRoleFont(
-  readValue: WheelCssValueReader,
-  cssVar: string,
-  fallback: string,
-): string {
-  const value = readValue(cssVar)?.trim();
-  return value && !value.startsWith("var(") ? value : fallback;
-}
-
 function resolveScreenStyle(
   chart: ChartRenderSnapshot,
   theme: ThemeState | null,
@@ -184,11 +178,8 @@ function resolveScreenStyle(
   const inheritedText = morinusTextFontFromTokens(resolvedTheme?.appTokens);
   const wheelText = readValue("--aries-wheel-font-text")?.trim();
   const fontUi = wheelText && !wheelText.startsWith("var(") ? wheelText : inheritedText;
-  const inheritedSymbols =
-    readValue("--aries-font-symbols")?.trim() || '"AriesMorinus"';
-  const wheelSymbols = readValue("--aries-wheel-font-symbols")?.trim();
-  const fontSymbols =
-    wheelSymbols && !wheelSymbols.startsWith("var(") ? wheelSymbols : inheritedSymbols;
+  // The same app-wide glyph stack the screen paints, for every symbol role.
+  const fontSymbols = resolveSymbolFont({ [SYMBOL_FONT_TOKEN]: readValue(SYMBOL_FONT_TOKEN) });
   const style = resolveWheelGeometryPresetStyle(
     readValue,
     {
@@ -196,11 +187,6 @@ function resolveScreenStyle(
       revision: `${resolvedTheme?.styleRevision ?? "base"}:chart-export`,
       fontUi,
       fontSymbols,
-      fontBodySymbols: resolveRoleFont(readValue, "--aries-wheel-font-body-symbols", fontSymbols),
-      fontSignSymbols: resolveRoleFont(readValue, "--aries-wheel-font-sign-symbols", fontSymbols),
-      fontTermSymbols: resolveRoleFont(readValue, "--aries-wheel-font-term-symbols", fontSymbols),
-      fontDecanSymbols: resolveRoleFont(readValue, "--aries-wheel-font-decan-symbols", fontSymbols),
-      fontAspectSymbols: resolveRoleFont(readValue, "--aries-wheel-font-aspect-symbols", fontSymbols),
     },
     wheelPresetInput,
   );
@@ -436,7 +422,9 @@ function splitOverlayRows(rows: OverlayInfoRow[]) {
 }
 
 function glyphColor(glyph: OverlayInfoRow["glyphs"][number], palette: ChartPalette): string {
-  return glyph.color ?? (
+  // An export snapshots the active profile's colour for the role, never the
+  // stale literal retained when the overlay was fetched.
+  return resolvedSemanticChartColor(glyph.colorRole, glyph.color) ?? (
     glyph.kind === "planet" && glyph.seId != null
       ? (palette.planets[glyph.seId] ?? palette.textDim)
       : palette.textDim
@@ -510,6 +498,8 @@ export function drawSurfaceOverlays(
   width: number,
   height: number,
   request: ChartExportRenderRequest,
+  /** Biwheel dashboard: the grid's side (the other chart's data takes the opposite bottom corner). */
+  crossSide: "left" | "right" = "left",
 ): DashboardCorners {
   const corners: DashboardCorners = { topLeft: null, topRight: null, bottomLeft: null, bottomRight: null };
   const primary = snapshot.primaryChart;
@@ -531,8 +521,11 @@ export function drawSurfaceOverlays(
   ) => resolveWheelTypographyPaint(style, profile, classId, maxRadius, defaults);
 
   // Chart dashboard: one top-left chart-data block (date/time, place, house
-  // system) at the module text size; the bottom corners stay empty.
+  // system) at the module text size; the bottom corners stay empty. A biwheel
+  // puts its second block (the other chart, or the place) in the bottom corner
+  // opposite the grid, as on screen (workspace-content).
   const merged = dashboardShown(snapshot.dashboard);
+  const biwheel = merged && dashboardSplitsData(snapshot.dashboard, hasRelationshipCornerInformation(primary));
   const topPaint = resolvePaint("chartOverlay.information.topLeft", {
     font: fontUi,
     size: merged ? dashboardTextSize(width, height) : overlay.infoFontSize,
@@ -549,7 +542,7 @@ export function drawSurfaceOverlays(
     const topLines = merged
       ? dashboardTopLeftLines(
         showInformation ? radixOverlayTopLeftLines(corner, snapshot.radixChart) : [],
-        showInformation ? placeLines : [],
+        showInformation && !biwheel ? placeLines : [],
         houseLines,
       )
       : radixOverlayTopLeftLines(corner, snapshot.radixChart);
@@ -565,6 +558,17 @@ export function drawSurfaceOverlays(
         draw.textsize(line, overlayTextOptions(topPaint))[0]));
       watermarkY += blockHeight + topPaint.size * 0.3;
     }
+  }
+  if (showInformation && biwheel) {
+    const lines = placeLines.filter((line): line is string => Boolean(line));
+    const left = snapshot.dashboard?.kind === "biwheel" && crossSide === "right";
+    const blockHeight = lines.length * topPaint.size * metrics.cornerLineHeight
+      + Math.max(0, lines.length - 1) * metrics.infoGap;
+    const box = drawCornerLines(
+      draw, lines, left ? overlay.edgeInset : width - overlay.edgeInset, height - overlay.edgeInset - blockHeight,
+      left ? "left" : "right", topPaint, metrics.cornerLineHeight, metrics.infoGap,
+    );
+    if (left) corners.bottomLeft = box; else corners.bottomRight = box;
   }
   if (showInformation && !merged) {
     const bottomLines = placeLines;
@@ -742,6 +746,9 @@ function paintExportDashboard(
       new Map(snapshot.primaryChart.planets.map((planet) => [Number(planet.seId), planet.color ?? PRINT_BLACK])),
       request.colorMode === "colored-details",
       PRINT_BLACK,
+      snapshot.comparisonChart
+        ? new Map(snapshot.comparisonChart.planets.map((planet) => [Number(planet.seId), planet.color ?? PRINT_BLACK]))
+        : undefined,
     )
     : snapshot.dashboard!;
   const resolver = cssColorResolver(document.body);
@@ -845,12 +852,21 @@ export async function renderChartSurfaceExport(
   // clears reserved corner areas from stable inputs; the painted corner text
   // only feeds the Moon text's obstacles and is clipped at the wheel.
   const overlays = canvasLayer(size.width, size.height, style.typography.families.ui, dpr);
+  // A copy at the screen's size solves with the screen's own inputs (title band, grid side).
+  // Other sizes (page exports) keep the screen's grid side.
+  const screenInputs = screenDashboardInputs(chart.document?.documentId, size)
+    ?? {
+      obstacles: [],
+      crossOptions: { side: useCrossGridTuneStore.getState().side, reach: crossGridReach(outerEnvelope, useCrossGridTuneStore.getState().band) },
+      otherData: hasRelationshipCornerInformation(screen.snapshot.primaryChart),
+    };
+  const crossSide = screenInputs.crossOptions?.side ?? "left";
   const corners = request.includeOverlays || request.kind === "png"
-    ? drawSurfaceOverlays(overlays.draw, snapshot, style, size.width, size.height, request)
+    ? drawSurfaceOverlays(overlays.draw, snapshot, style, size.width, size.height, request, crossSide)
     : null;
   const inset = resolveWheelOverlayMetrics(style.overlays, size).edgeInset;
   const cornerBoxes = corners ?? { topLeft: null, topRight: null, bottomLeft: null, bottomRight: null };
-  const placement = exportDashboardPlacement(snapshot.dashboard, size, style.overlays, outerEnvelope, corners);
+  const placement = exportDashboardPlacement(snapshot.dashboard, size, style.overlays, outerEnvelope, corners, screenInputs);
   const wheel = placement?.wheel ?? {
     chartSize: Math.min(size.width, size.height) / outerEnvelope.targetScale,
     center: undefined,

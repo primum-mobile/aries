@@ -5,7 +5,7 @@
 
 import * as React from "react";
 
-import { Check, ChevronDown, CopyPlus, RotateCcw, Save, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, CopyPlus, Save, Trash2, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -478,14 +478,54 @@ function presetMatchesSettings(
   settings: OptionsPrimaryDirections,
   preset: PrimaryDirectionPreset,
   globals?: PrimaryDirectionGlobals,
+  ignoredKeys: ReadonlySet<string> = new Set(),
 ): boolean {
   if (globals && (globals.meannode !== PRESET_GLOBALS.meannode
       || globals.topocentric !== PRESET_GLOBALS.topocentric)) return false;
   const patch = presetResolvedPatch(preset, settings);
   return Object.entries(patch).every(([key, expected]) => {
-    if (expected === undefined) return true;
+    if (expected === undefined || ignoredKeys.has(key)) return true;
     return patchValueEquals(settings[key as keyof OptionsPrimaryDirections], expected);
   });
+}
+
+// The fields of the Promissors, Aspects and Significators sections. Their
+// Default restores exactly these (daemon `_PD_POINT_DEFAULT_FIELDS`).
+const PD_PROMISSOR_POINT_FIELDS: (keyof OptionsPrimaryDirections)[] = [
+  "promplanets", "pdantiscia", "pdmorinpromittorset", "pdmidpoints", "promlof", "pdterms",
+  "pdfixstars", "pdfixstarssel", "pdpromchiron", "pdpromapogee", "pdpromarabicparts",
+  "pdpromarabicpartnames", "pdpromarabicpartname", "pdpromasteroids", "pdpromasteroidnumbers",
+  "pdcustomer", "pdsecmotion",
+];
+const PD_SIGNIFICATOR_POINT_FIELDS: (keyof OptionsPrimaryDirections)[] = [
+  "sigangles", "sighouses", "sigplanets", "siglof", "pdsyzygy", "pdsigvertex", "pdsigchiron",
+  "pdsigapogee", "pdsigarabicparts", "pdsigarabicpartnames", "pdsigarabicpartname",
+  "pdsigasteroids", "pdsigasteroidnumbers", "pdcustomer2",
+];
+const PD_ASPECT_FIELDS: (keyof OptionsPrimaryDirections)[] = ["pdaspects", "pdparallels"];
+const PD_POINT_FIELDS = new Set<string>([
+  ...PD_PROMISSOR_POINT_FIELDS, ...PD_ASPECT_FIELDS, ...PD_SIGNIFICATOR_POINT_FIELDS,
+]);
+
+/** What a section's Default restores: the selected saved preset's choice;
+ * else the shipped engine preset whose method the settings follow (its
+ * calculation fields, whatever points are picked); else the shipped default. */
+function primaryDirectionSectionDefaults(
+  settings: OptionsPrimaryDirections,
+  keys: readonly (keyof OptionsPrimaryDirections)[],
+  globals?: PrimaryDirectionGlobals,
+): Partial<OptionsPrimaryDirections> {
+  const saved = settings.userPresets?.selectedId ? settings.userPresets.resetSettings : null;
+  const methodPreset = saved ? null : PRIMARY_DIRECTION_PRESETS.find((preset) =>
+    presetMatchesSettings(settings, preset, globals, PD_POINT_FIELDS));
+  const preset = methodPreset ? presetResolvedPatch(methodPreset, settings) : {};
+  const shipped = settings.pointDefaults ?? {};
+  const out: Record<string, unknown> = {};
+  for (const key of keys) {
+    const value = saved ? saved[key] : preset[key] !== undefined ? preset[key] : shipped[key];
+    if (value !== undefined) out[key] = Array.isArray(value) ? value.slice() : value;
+  }
+  return out as Partial<OptionsPrimaryDirections>;
 }
 
 function activePrimaryDirectionPreset(
@@ -735,24 +775,16 @@ function CustomerPointBlock({
   );
 }
 
-function SelectionActions({ onReset, onSelectAll, onClear }: {
-  onReset: () => void;
-  onSelectAll: () => void;
-  onClear: () => void;
-}) {
-  const t = useT();
+// Section selection controls, worded as in Search: Deselect all · Default
+// for point sections, All · Major · Clear for aspects.
+function SelectionActions({ actions }: { actions: { label: string; onClick: () => void }[] }) {
   return (
     <div className="flex shrink-0 items-center gap-1">
-      <Button type="button" size="icon-xs" variant="ghost" onClick={onReset}
-        title={t("primdir.resetSelection")} aria-label={t("primdir.resetSelection")}>
-        <RotateCcw className="size-3.5" aria-hidden />
-      </Button>
-      <Button type="button" size="xs" variant="ghost" onClick={onClear}>
-        {t("primdir.deselectAll")}
-      </Button>
-      <Button type="button" size="xs" variant="ghost" onClick={onSelectAll}>
-        {t("primdir.selectAll")}
-      </Button>
+      {actions.map(action => (
+        <Button key={action.label} type="button" size="xs" variant="ghost" onClick={action.onClick}>
+          {action.label}
+        </Button>
+      ))}
     </div>
   );
 }
@@ -760,7 +792,7 @@ function SelectionActions({ onReset, onSelectAll, onClear }: {
 // Retained, inline React drawer: the family switch and its chooser are one
 // control. Selection remains canonical option state when collapsed or off.
 function PointFamilyPicker({ label, enabled, items, selectedIds, maxSelected,
-  onEnabledChange, onSelectionChange, onReset }: {
+  onEnabledChange, onSelectionChange, onDefault }: {
   label: string;
   enabled: boolean;
   items: { id: string; label: string; code?: string }[];
@@ -768,7 +800,8 @@ function PointFamilyPicker({ label, enabled, items, selectedIds, maxSelected,
   maxSelected?: number;
   onEnabledChange: (enabled: boolean) => void;
   onSelectionChange: (ids: string[]) => void;
-  onReset: () => void;
+  /** Bounded families (fixed stars) offer Default instead of Select all. */
+  onDefault?: () => void;
 }) {
   const t = useT();
   const [open, setOpen] = React.useState(false);
@@ -797,8 +830,12 @@ function PointFamilyPicker({ label, enabled, items, selectedIds, maxSelected,
           <Input value={query} onChange={event => setQuery(event.target.value)}
             placeholder={t("primdir.placeholderName")} aria-label={t("primdir.placeholderName")}
             className="h-6 min-w-0 flex-1 text-[length:var(--aries-font-size-small)]" />
-          <SelectionActions onReset={onReset} onClear={() => choose([])}
-            onSelectAll={() => choose(items.map(item => item.id))} />
+          <SelectionActions actions={[
+            { label: t("primdir.deselectAll"), onClick: () => choose([]) },
+            onDefault
+              ? { label: t("listFilters.default"), onClick: onDefault }
+              : { label: t("primdir.selectAll"), onClick: () => choose(items.map(item => item.id)) },
+          ]} />
         </div>
         <ScrollArea className="max-h-40 [&>[data-slot=scroll-area-viewport]]:max-h-40">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -829,11 +866,9 @@ function EngineSelection({
   globals,
   dock,
   onPatch,
-  onPresetChange,
 }: {
   settings: OptionsPrimaryDirections;
   globals?: PrimaryDirectionGlobals;
-  onPresetChange: (settings: OptionsPrimaryDirections) => void;
   dock: "right" | "bottom";
   onPatch: (patch: Patch, optionsPatch?: OptionsPatch) => void | Promise<boolean>;
 }) {
@@ -888,7 +923,6 @@ function EngineSelection({
                   disabled={busy}
                   onClick={() => {
                     const patch = presetResolvedPatch(preset, settings);
-                    onPresetChange({ ...settings, ...patch });
                     // A shipped preset sets the chart's node and Moon parallax
                     // correction, which the PD engine directs.
                     const chartPatch = globalsPatch(PRESET_GLOBALS);
@@ -1001,15 +1035,8 @@ export function PrimDirSettingsBody({
     setLastSearchTarget(searchTarget);
     if (searchTarget?.directionsTab) setActiveTab(searchTarget.directionsTab);
   }
-  const [baseline, setBaseline] = React.useState(() => ({ settings: s, presetId: s.userPresets?.selectedId }));
-  if (s.userPresets?.selectedId !== baseline.presetId && !s.userPresets?.dirty) {
-    setBaseline({ settings: s, presetId: s.userPresets?.selectedId });
-  }
-  const initial = s.userPresets?.resetSettings
-    ? { ...baseline.settings, ...s.userPresets.resetSettings } : baseline.settings;
-  const resetFields = (keys: (keyof OptionsPrimaryDirections)[]) => {
-    const patch = Object.fromEntries(keys.map(key => [key, initial[key]])) as Patch;
-    onPatch(patch);
+  const restoreDefaults = (keys: readonly (keyof OptionsPrimaryDirections)[]) => {
+    onPatch(primaryDirectionSectionDefaults(s, keys, globals));
   };
   const partItems = s.arabicPartNames.map(name => ({ id: name, label: name }));
   const asteroidItems = (s.pdAsteroidCatalog ?? []).map(item => ({ id: String(item.number), label: item.name }));
@@ -1038,23 +1065,21 @@ export function PrimDirSettingsBody({
     cur[i] = !cur[i];
     onPatch({ [attr]: cur } as Patch);
   };
-  // Promissors grid Deselect/Select All (primarydirsdlg.py:1266-1288): clears/
-  // sets promplanets + antiscia/midpoints/lof/terms/fixstars (+ secmotion gate).
-  const promSelectAll = (val: boolean) => {
+  // Promissors Deselect all (primarydirsdlg.py:1266-1288): clears promplanets
+  // + antiscia/midpoints/lof/terms/fixstars and the point families. Family
+  // choices stay for when a family is switched on again.
+  const promDeselectAll = () => {
     onPatch({
-      promplanets: s.promplanets.map(() => val),
-      pdantiscia: val,
-      pdmidpoints: val,
-      promlof: val,
-      pdterms: val,
-      pdfixstars: val,
-      pdpromarabicparts: val,
-      pdpromchiron: val,
-      pdpromapogee: val,
-      pdpromasteroids: val,
-      ...(val ? { pdpromarabicpartnames: s.arabicPartNames,
-        pdpromasteroidnumbers: (s.pdAsteroidCatalog ?? []).map(item => item.number),
-        pdfixstarssel: s.pdFixStarCatalog.map((_, index) => index < s.pdFixStarMaxSelected) } : {}),
+      promplanets: s.promplanets.map(() => false),
+      pdantiscia: false,
+      pdmidpoints: false,
+      promlof: false,
+      pdterms: false,
+      pdfixstars: false,
+      pdpromarabicparts: false,
+      pdpromchiron: false,
+      pdpromapogee: false,
+      pdpromasteroids: false,
     });
   };
   // Aspects Deselect/Select All (:1290-1309): pdaspects + pdparallels.
@@ -1064,21 +1089,19 @@ export function PrimDirSettingsBody({
       pdparallels: s.pdparallels.map(() => val),
     });
   };
-  // Significators Deselect/Select All: angles + houses + planets + point toggles.
-  const sigSelectAll = (val: boolean) => {
+  // Significators Deselect all: angles + houses + planets + point toggles.
+  const sigDeselectAll = () => {
     onPatch({
-      sigangles: s.sigangles.map(() => val),
-      sighouses: val,
-      sigplanets: s.sigplanets.map(() => val),
-      siglof: val,
-      pdsyzygy: val,
-      pdsigvertex: val,
-      pdsigchiron: val,
-      pdsigapogee: val,
-      pdsigarabicparts: val,
-      pdsigasteroids: val,
-      ...(val ? { pdsigarabicpartnames: s.arabicPartNames,
-        pdsigasteroidnumbers: (s.pdAsteroidCatalog ?? []).map(item => item.number) } : {}),
+      sigangles: s.sigangles.map(() => false),
+      sighouses: false,
+      sigplanets: s.sigplanets.map(() => false),
+      siglof: false,
+      pdsyzygy: false,
+      pdsigvertex: false,
+      pdsigchiron: false,
+      pdsigapogee: false,
+      pdsigarabicparts: false,
+      pdsigasteroids: false,
     });
   };
 
@@ -1116,8 +1139,7 @@ export function PrimDirSettingsBody({
       </div>
       <TabsContent value="calculation" keepMounted className="flex min-h-0 flex-col data-[hidden]:hidden">
         <div className={contentClassName}>
-          <EngineSelection settings={s} globals={globals} dock={dock} onPatch={onPatch}
-            onPresetChange={settings => setBaseline({ settings, presetId: s.userPresets?.selectedId })} />
+          <EngineSelection settings={s} globals={globals} dock={dock} onPatch={onPatch} />
 
           {/* Keys, beside the chart's own positions the engine directs. */}
           <div className={cn(!globals && bottomWideSectionClass)}>
@@ -1251,8 +1273,10 @@ export function PrimDirSettingsBody({
           <div className={bottomWideSectionClass}>
             <div className="flex items-center justify-between">
               <SectionLabel searchAnchor="primdir.promissors">{t("primdir.promissors")}</SectionLabel>
-              <SelectionActions onReset={() => resetFields(['promplanets', 'pdantiscia', 'pdmorinpromittorset', 'pdmidpoints', 'promlof', 'pdterms', 'pdfixstars', 'pdfixstarssel', 'pdpromchiron', 'pdpromapogee', 'pdpromarabicparts', 'pdpromarabicpartnames', 'pdpromarabicpartname', 'pdpromasteroids', 'pdpromasteroidnumbers', 'pdcustomer', 'pdsecmotion'])}
-                onClear={() => promSelectAll(false)} onSelectAll={() => promSelectAll(true)} />
+              <SelectionActions actions={[
+                { label: t("primdir.deselectAll"), onClick: () => promDeselectAll() },
+                { label: t("listFilters.default"), onClick: () => restoreDefaults(PD_PROMISSOR_POINT_FIELDS) },
+              ]} />
             </div>
             <div className="grid grid-cols-2 gap-x-2">
               {PD_PLANET_NAMES.map((name, i) => (
@@ -1283,18 +1307,16 @@ export function PrimDirSettingsBody({
               <PointFamilyPicker label={t("primdir.arabicParts")} enabled={s.pdpromarabicparts}
                 items={partItems} selectedIds={partSelection(s, "prom")}
                 onEnabledChange={enabled => onPatch({ pdpromarabicparts: enabled })}
-                onSelectionChange={ids => onPatch({ pdpromarabicpartnames: ids, pdpromarabicpartname: ids[0] ?? "" })}
-                onReset={() => onPatch({ pdpromarabicpartnames: partSelection(initial, "prom") })} />
+                onSelectionChange={ids => onPatch({ pdpromarabicpartnames: ids, pdpromarabicpartname: ids[0] ?? "" })} />
               <PointFamilyPicker label={t("chartmenu.asteroids")} enabled={s.pdpromasteroids}
                 items={asteroidItems} selectedIds={(s.pdpromasteroidnumbers ?? []).map(String)}
                 onEnabledChange={enabled => onPatch({ pdpromasteroids: enabled })}
-                onSelectionChange={ids => onPatch({ pdpromasteroidnumbers: ids.map(Number) })}
-                onReset={() => onPatch({ pdpromasteroidnumbers: initial.pdpromasteroidnumbers ?? [] })} />
+                onSelectionChange={ids => onPatch({ pdpromasteroidnumbers: ids.map(Number) })} />
               <PointFamilyPicker label={t("primdir.fixedStars")} enabled={s.pdfixstars}
                 items={starItems} selectedIds={starIds(s.pdfixstarssel)} maxSelected={s.pdFixStarMaxSelected}
                 onEnabledChange={enabled => onPatch(withZodiacalMode({ pdfixstars: enabled }))}
                 onSelectionChange={ids => onPatch(starPatch(ids))}
-                onReset={() => onPatch(starPatch(starIds(initial.pdfixstarssel)))} />
+                onDefault={() => restoreDefaults(["pdfixstarssel"])} />
             </div>
 
             <CustomerPointBlock
@@ -1346,8 +1368,11 @@ export function PrimDirSettingsBody({
           <div className={bottomWideSectionClass}>
             <div className="flex items-center justify-between">
               <SectionLabel searchAnchor="primdir.aspects">{t("primdir.aspects")}</SectionLabel>
-              <SelectionActions onReset={() => resetFields(['pdaspects', 'pdparallels'])}
-                onClear={() => aspSelectAll(false)} onSelectAll={() => aspSelectAll(true)} />
+              <SelectionActions actions={[
+                { label: t("search.all"), onClick: () => aspSelectAll(true) },
+                { label: t("search.major"), onClick: () => onPatch({ pdaspects: MAJOR_ASPECTS.slice() }) },
+                { label: t("search.clear"), onClick: () => aspSelectAll(false) },
+              ]} />
             </div>
             <div className="grid grid-cols-2 gap-x-2">
               {PD_ASPECTS.map((a, i) => (
@@ -1371,8 +1396,10 @@ export function PrimDirSettingsBody({
           <div className={bottomWideSectionClass}>
             <div className="flex items-center justify-between">
               <SectionLabel searchAnchor="primdir.significators">{t("primdir.significators")}</SectionLabel>
-              <SelectionActions onReset={() => resetFields(['sigangles', 'sighouses', 'sigplanets', 'siglof', 'pdsyzygy', 'pdsigvertex', 'pdsigchiron', 'pdsigapogee', 'pdsigarabicparts', 'pdsigarabicpartnames', 'pdsigarabicpartname', 'pdsigasteroids', 'pdsigasteroidnumbers', 'pdcustomer2'])}
-                onClear={() => sigSelectAll(false)} onSelectAll={() => sigSelectAll(true)} />
+              <SelectionActions actions={[
+                { label: t("primdir.deselectAll"), onClick: () => sigDeselectAll() },
+                { label: t("listFilters.default"), onClick: () => restoreDefaults(PD_SIGNIFICATOR_POINT_FIELDS) },
+              ]} />
             </div>
             <div className="grid grid-cols-2 gap-x-2">
               {PD_ANGLE_NAMES.map((name, i) => (
@@ -1396,13 +1423,11 @@ export function PrimDirSettingsBody({
               <PointFamilyPicker label={t("primdir.arabicParts")} enabled={s.pdsigarabicparts}
                 items={partItems} selectedIds={partSelection(s, "sig")}
                 onEnabledChange={enabled => onPatch({ pdsigarabicparts: enabled })}
-                onSelectionChange={ids => onPatch({ pdsigarabicpartnames: ids, pdsigarabicpartname: ids[0] ?? "" })}
-                onReset={() => onPatch({ pdsigarabicpartnames: partSelection(initial, "sig") })} />
+                onSelectionChange={ids => onPatch({ pdsigarabicpartnames: ids, pdsigarabicpartname: ids[0] ?? "" })} />
               <PointFamilyPicker label={t("chartmenu.asteroids")} enabled={s.pdsigasteroids}
                 items={asteroidItems} selectedIds={(s.pdsigasteroidnumbers ?? []).map(String)}
                 onEnabledChange={enabled => onPatch({ pdsigasteroids: enabled })}
-                onSelectionChange={ids => onPatch({ pdsigasteroidnumbers: ids.map(Number) })}
-                onReset={() => onPatch({ pdsigasteroidnumbers: initial.pdsigasteroidnumbers ?? [] })} />
+                onSelectionChange={ids => onPatch({ pdsigasteroidnumbers: ids.map(Number) })} />
             </div>
             <CustomerPointBlock
               title={t("primdir.keyUserS")}

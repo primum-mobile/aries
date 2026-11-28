@@ -3,6 +3,7 @@
 
 "use client";
 
+import { astrolabeFollowsChartTime, subscribeAstrolabeChartTime } from "@/lib/chart/astrolabe-navigation.mjs";
 import { aspectViewState } from "@/lib/chart/aspect-view-state";
 
 import * as React from "react";
@@ -10,11 +11,12 @@ import { createPortal } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 
-import { Bell, CalendarDays, CalendarRange, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Coffee, Columns2, Ellipsis, IceCreamCone, Map as MapIcon, PanelLeft, NotebookPen, Pencil, RotateCcw, ScrollText, Search, Settings } from "lucide-react";
+import { Bell, CalendarDays, CalendarRange, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Coffee, Columns2, Ellipsis, IceCreamCone, Map as MapIcon, PanelLeft, NotebookPen, Pencil, RotateCcw, ScrollText, Search, Settings, type LucideIcon } from "lucide-react";
 import { radixPaneOwner } from "@/lib/radix-pane-state";
 import { handleChartEventsMenuAction } from "./chart-events-actions";
 import { shouldRestoreWorkspaceKeyboardFocus } from "./workspace-keyboard-focus";
 import { SideBySideCharts, useSideBySideCommand } from "./side-by-side-charts";
+import { SpeculumSourceContext } from "./speculum-source-context";
 import { aspectListViewContext } from "@/lib/chart/aspect-list-context";
 
 import {
@@ -32,12 +34,16 @@ import type {
   ChartRenderSnapshot,
   OverlayInfoRow,
 } from "@/lib/chart/types";
+import { semanticChartColor } from "@/lib/theme/semantic-color";
 import { usesLegacyAscensionalRenderer } from "@/lib/chart/chart-coordinates";
+import { createParentSnapshotRefreshGate } from "@/lib/chart/astrolabe-parent-refresh";
 import { fetchCachedDocumentSnapshot, getDocumentSnapshot } from "@/lib/chart/document-snapshot-cache";
+import { isStepBurstActive, subscribeStepBurst } from "@/lib/chart/step-burst";
 import { morinusTextFontFromTokens } from "@/lib/chart/chart-fonts";
 import { hasRelationshipCornerInformation, informationDisplayChart, informationCornerClass, radixOverlayTopLeftLines } from "@/lib/chart/chart-overlay-lines";
 import { CornerLines, overlayTypographyCss } from "@/components/workshell/chart-corner-lines";
-import { dashboardShown, withDashboardView } from "@/lib/chart/dashboard-canvas";
+import { dashboardShown, dashboardSplitsData, withDashboardView } from "@/lib/chart/dashboard-canvas";
+import { useCrossGridTuneStore } from "@/stores/cross-grid-tune-store";
 import { dashboardTextSize, dashboardTopLeftLines } from "@/lib/chart/dashboard-layout";
 import { useMobileNavSlot } from "@/components/workshell/mobile-nav-slot";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -68,9 +74,10 @@ import {
   ASTROCART_TITLEBAR_SAFE_TOP,
   createAstrocartStyleMessage,
 } from "@/lib/chart/astrocart-style";
-import { appUiFontStack, collectUiFontFaces } from "@/lib/chart/astrocart-ui-font";
+import { appSymbolFontStack, appUiFontStack, collectUiFontFaces } from "@/lib/chart/astrocart-ui-font";
 import { STYLE_FONT_ASSETS_READY_EVENT } from "@/lib/style-lab/fonts";
 import { useT, useTFallback, useLocale, type TFunc } from "@/lib/i18n/i18n";
+import { EventChartDropOverlay } from "./event-row-drag";
 import { requestVanillaToggle, useVanillaMode } from "@/components/workshell/vanilla-mode-controller";
 import {
   coerceDateConvention,
@@ -82,9 +89,28 @@ import {
 import { resolveListFocusDatetime } from "@/lib/list-follow-policy";
 import { LIST_PANE_CLASSES } from "@/lib/list-tokens";
 import { cn } from "@/lib/utils";
+import { UntimedUnavailableNotice, untimedUnavailableModes } from "@/lib/untimed-unavailable";
 
 import { ChartCanvas } from "./chart-canvas";
+import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
+import {
+  isNavbarStepUnit,
+  NavigationBarMenu,
+  parseStepCount,
+  stepCountLabel,
+  withStepCount,
+  type NavbarOptionsPatch,
+} from "./navbar-menu";
+import { bottomPaneDocumentHead, hostsRightPanes } from "./chart-launch-parent";
+import { BOTTOM_PANE_COLUMN_CLASS, BottomTablePane, useBottomPaneShown } from "./bottom-table-pane";
+import { bottomPaneDocumentTiles } from "@/stores/bottom-pane-document-store";
+import { useWorkspaceManifest } from "@/stores/use-workspace-manifest";
 import type { GraphicEphemerisDisplayMode } from "./graph-ephemeris-view";
+import { EphemerisViewControls } from "./ephemeris-view-controls";
+import {
+  graphicEphemerisCentreDate,
+  subscribeGraphicEphemerisCentreDates,
+} from "@/lib/chart/graphic-ephemeris-navigation.mjs";
 import {
   AstrocartControls,
   dynamicLayerDrawsProgressions,
@@ -106,7 +132,9 @@ import {
   type TimeLordTableId,
   type WorkspaceDocument,
 } from "@/stores/workspace-store";
+import { runAstrocartHereCommand } from "@/stores/astrocart-here-command";
 import { useDaemonWorkspaceStore } from "@/stores/daemon-workspace-store";
+import { useDaemonWorkspaceActions } from "@/stores/daemon-workspace-adapter";
 import { useThemeStore } from "@/stores/theme-store";
 import { useUpdateNotificationStore } from "@/stores/update-notification-store";
 import { useAstrocartMapUrl } from "@/hooks/use-astrocart-map-url";
@@ -128,6 +156,7 @@ import {
   RIGHT_PANE_COLLAPSE_THRESHOLD,
   SIDEBAR_STARTUP_WIDTH,
   clampRightPaneWidth,
+  frameDashboardView,
   rightPaneWidthPolicy,
   useFrameLayoutStore,
   type RightPaneModuleKind,
@@ -140,8 +169,6 @@ import {
   fetchAppSplash,
   storeAstrocartViewState,
   setDefaultLocationFromMap,
-  workspaceActivate,
-  workspaceAstrocartHere,
   type AppSplashPayload,
   type AstrocartConfigurationPayload,
   type AstrocartMapSpec,
@@ -153,6 +180,10 @@ import {
   type AstrocartViewState,
   type AstrocartViewStateScope,
   type DaemonDocumentSummary,
+  type NavbarFamily,
+  type NavbarStepCounts,
+  type NavbarStepUnit,
+  type NavbarUnits,
   type RecentChartItem,
   type ThemeState,
   type WorkspaceManifest,
@@ -164,6 +195,7 @@ import {
   resolveWindowsCaptionInset,
   subscribeWindowsCaptionInset,
 } from "@/lib/shell-host";
+import { frameRecord, relayMapFrameRecord } from "@/lib/graphics/frame-record";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import {
   RetainedPaneVisibleContext,
@@ -176,6 +208,10 @@ import {
   chartNavbarHoverZoneFromRect,
   setChartNavbarHoverZone,
 } from "./chart-navbar-hover-zone";
+import { SYMBOL_FONT_CSS, resolveSymbolFont } from "@/lib/chart/symbol-font";
+
+/** The bottom pane's tiles before the daemon's open list is known. */
+const NO_BOTTOM_PANE_TILES: readonly string[] = [];
 
 const AstrolabeView = dynamic(
   () => import("./astrolabe-view").then((mod) => mod.AstrolabeView),
@@ -190,10 +226,6 @@ const CalendarPrototypeView = dynamic(
 );
 const AstrologSphereView = dynamic(
   () => import("./astrolog-sphere-view").then((mod) => mod.AstrologSphereView),
-  { loading: () => null },
-);
-const SquareChartView = dynamic(
-  () => import("./square-chart-view").then((mod) => mod.SquareChartView),
   { loading: () => null },
 );
 const MundaneChartView = dynamic(
@@ -262,10 +294,6 @@ const PdPositionsView = dynamic(
   { ssr: false },
 );
 
-const LunarMansionsView = dynamic(
-  () => import("./lunar-mansions-view").then((mod) => mod.LunarMansionsView),
-  { loading: () => null },
-);
 const TimeLordPaneView = dynamic(
   () => import("./time-lord-pane-view").then((mod) => mod.TimeLordPaneView),
   { loading: () => null },
@@ -330,8 +358,6 @@ function isChartBearingSurfaceKind(kind: WorkspaceDocument["kind"] | null | unde
     "directions",
     "astrolabe",
     "astrolog-sphere",
-    "square-chart",
-    "mundane-chart",
     "ephemeris",
     "transit-search",
     "table",
@@ -799,9 +825,15 @@ export function WorkspaceContent({ chart, activeDoc, navbar, onOpenSettings, dat
   // The header is now the global UnifiedTitleBar (rendered once by HomeClient,
   // spanning sidebar + content); the content surface only renders the chart.
   return (
-    <SurfaceArea dateConvention={dateConvention} chart={chart} activeDoc={activeDoc} navbar={navbar} onOpenSettings={onOpenSettings} />
+    <OpenSettingsContext.Provider value={onOpenSettings}>
+      <SurfaceArea dateConvention={dateConvention} chart={chart} activeDoc={activeDoc} navbar={navbar} onOpenSettings={onOpenSettings} />
+    </OpenSettingsContext.Provider>
   );
 }
+
+/** Opens Settings on a tab, for surfaces deep in the chart area (the bottom
+ * table pane's Asteroids settings glyph). */
+const OpenSettingsContext = React.createContext<((tab?: SettingsTabId) => void) | undefined>(undefined);
 
 function SurfaceArea({
   dateConvention = "current",
@@ -932,7 +964,11 @@ function ActiveSurfaceArea({
       <ChartArea
         chart={astrolabe.inspectorChart}
         activeDoc={activeDoc}
-        navbar={navbar}
+        navbar={astrolabe.chartTime && navbar ? {
+          ...navbar,
+          // Chart time: the bar steps the Astrolabe's own cursor and shows it.
+          chartCursorDatetime: astrolabe.chartCursorDatetime ?? navbar.chartCursorDatetime,
+        } : navbar}
         keyboardFocusTarget={astrolabe.keyboardFocusTarget}
         surface={(
           <AstrolabeView
@@ -953,28 +989,6 @@ function ActiveSurfaceArea({
       <AstrologSphereView
         key={activeDoc.id}
         documentId={activeDoc.id}
-        sourceName={activeDoc.sourceName}
-        source={activeDoc.fpath}
-      />
-    );
-  }
-  if (activeDoc?.kind === "square-chart") {
-    return (
-      <SquareChartView
-        key={activeDoc.id}
-        documentId={activeDoc.id}
-        parentDocumentId={activeDoc.parentDocumentId}
-        sourceName={activeDoc.sourceName}
-        source={activeDoc.fpath}
-      />
-    );
-  }
-  if (activeDoc?.kind === "mundane-chart") {
-    return (
-      <MundaneChartView
-        key={activeDoc.id}
-        documentId={activeDoc.id}
-        parentDocumentId={activeDoc.parentDocumentId}
         sourceName={activeDoc.sourceName}
         source={activeDoc.fpath}
       />
@@ -1103,29 +1117,57 @@ function ActiveSurfaceArea({
   );
 }
 
-/** The Astrolabe's inspector chart (its radix) and keyboard focus target. */
+/** The Astrolabe's inspector chart and keyboard focus target: in chart time
+ * its own chart at its own cursor, in primary-direction time its radix. */
 function useAstrolabeChartInputs(activeDoc: WorkspaceDocument | null) {
-  const inspectorDocumentId = activeDoc ? activeDoc.parentDocumentId ?? activeDoc.id : null;
+  const chartTime = React.useSyncExternalStore(
+    subscribeAstrolabeChartTime,
+    () => Boolean(activeDoc && astrolabeFollowsChartTime(activeDoc.id)),
+    () => false,
+  );
+  const inspectorDocumentId = activeDoc
+    ? chartTime ? activeDoc.id : activeDoc.parentDocumentId ?? activeDoc.id
+    : null;
   const [keyboardFocusTarget, setKeyboardFocusTarget] = React.useState<HTMLDivElement | null>(null);
-  const [fetched, setFetched] = React.useState<{ documentId: string; chart: ChartRenderSnapshot | null } | null>(null);
-  const refreshSeq = useDaemonWorkspaceStore((state) => {
-    const change = state.lastSessionChange;
-    return inspectorDocumentId && change?.docId === inspectorDocumentId ? change.seq : 0;
-  });
+  const [fetched, setFetched] = React.useState<{ documentId: string; chart: ChartRenderSnapshot | null; seq: number } | null>(null);
+  // The cursor from the inspector document's step echoes (no fetch), so the
+  // navbar moment moves per step while the snapshot waits for the burst's
+  // completion edge.
+  const [stepCursor, setStepCursor] = React.useState<{ documentId: string; displayDatetime: string | null; seq: number } | null>(null);
   React.useEffect(() => {
     if (!inspectorDocumentId) return;
     let active = true;
-    void fetchCachedDocumentSnapshot(inspectorDocumentId)
-      .then((snapshot) => { if (active) setFetched({ documentId: inspectorDocumentId, chart: snapshot }); })
-      .catch((error) => { if (active) console.error("[astrolabe:inspector-chart]", error); });
-    return () => { active = false; };
-  }, [inspectorDocumentId, refreshSeq]);
+    const refresh = () => {
+      const seq = useDaemonWorkspaceStore.getState().lastSessionChange?.seq ?? 0;
+      void fetchCachedDocumentSnapshot(inspectorDocumentId)
+        .then((snapshot) => { if (active) setFetched({ documentId: inspectorDocumentId, chart: snapshot, seq }); })
+        .catch((error) => { if (active) console.error("[astrolabe:inspector-chart]", error); });
+    };
+    const gate = createParentSnapshotRefreshGate(inspectorDocumentId, refresh, isStepBurstActive, (displayDatetime) => {
+      const seq = useDaemonWorkspaceStore.getState().lastSessionChange?.seq ?? 0;
+      setStepCursor({ documentId: inspectorDocumentId, displayDatetime, seq });
+    });
+    refresh();
+    const unsubscribeStore = useDaemonWorkspaceStore.subscribe((state, previous) => {
+      const change = state.lastSessionChange;
+      if (change && change !== previous.lastSessionChange) gate.sessionChange(change);
+    });
+    const unsubscribeBurst = subscribeStepBurst(() => gate.burstChange(isStepBurstActive()));
+    return () => { active = false; unsubscribeStore(); unsubscribeBurst(); };
+  }, [inspectorDocumentId]);
   const inspectorChart = !inspectorDocumentId
     ? null
     : fetched?.documentId === inspectorDocumentId
       ? fetched.chart
       : getDocumentSnapshot(inspectorDocumentId) ?? null;
-  return { inspectorDocumentId: inspectorDocumentId ?? "", inspectorChart, keyboardFocusTarget, setKeyboardFocusTarget };
+  const chartCursorDatetime = stepCursor?.documentId === inspectorDocumentId
+    && (fetched?.documentId !== inspectorDocumentId || stepCursor.seq > fetched.seq)
+    ? stepCursor.displayDatetime
+    : inspectorChart?.document?.displayDatetime ?? null;
+  return {
+    inspectorDocumentId: inspectorDocumentId ?? "", inspectorChart, chartCursorDatetime, keyboardFocusTarget,
+    setKeyboardFocusTarget, chartTime,
+  };
 }
 
 export function graphicEphemerisModeButtonLabelKey(
@@ -1168,11 +1210,19 @@ function GraphicEphemerisArea({
   const modeButtonLabel = displayMode
     ? t(graphicEphemerisModeButtonLabelKey(displayMode))
     : null;
+  // The navbar lives in the plate's header row beside Birth/Current (the
+  // events timeline took the room under the plate), always shown there.
+  const [navbarSlot, setNavbarSlot] = React.useState<HTMLElement | null>(null);
   const ephemerisNavbar: ModeHintRailProps | null | undefined = navbar
     ? {
         ...navbar,
+        visible: true,
+        autoHideMs: 0,
+        slot: navbarSlot,
         modeHintLabel: modeButtonLabel,
-        modeHintTitle: modeButtonLabel,
+        modeHintTitle: displayMode
+          ? t(displayMode === "longitude" ? "ephem.switchToDeclination" : "ephem.switchToLongitude")
+          : null,
         onToggleModeHint: displayMode ? requestAlternateDisplayMode : undefined,
       }
     : navbar;
@@ -1188,6 +1238,7 @@ function GraphicEphemerisArea({
           documentId={activeDoc.id}
           registerDisplayModeToggle={registerDisplayModeToggle}
           onDisplayModeChange={handleDisplayModeChange}
+          navbarSlotRef={setNavbarSlot}
         />
       }
     />
@@ -1293,7 +1344,7 @@ function EmptyWorkspace() {
         </div>
         <div className="mt-[5px] text-[length:var(--aries-font-size-reading)] leading-tight">{splash.subtitle}</div>
         {/* Info lines — faithful to wx's mtexts 'FreeSoft' + 'Description'. */}
-        <div className="mt-[10px] flex flex-col text-[length:var(--aries-font-size-micro)] leading-[1.5] text-[color:var(--aries-text-muted)]">
+        <div className="mt-[10px] flex flex-col text-[length:var(--aries-font-size-micro)] leading-normal text-[color:var(--aries-text-muted)]">
           {splash.infoLines.map((line, index) => (
             <span key={`${index}:${line}`}>{line}</span>
           ))}
@@ -1301,7 +1352,7 @@ function EmptyWorkspace() {
         <a
           href={splash.supportUrl}
           onClick={handleSupportClick}
-          className="mt-[10px] inline-flex items-center gap-1 text-[length:var(--aries-font-size-micro)] leading-[1.5] text-[color:var(--aries-text-muted)] opacity-80 hover:underline"
+          className="mt-[10px] inline-flex items-center gap-1 text-[length:var(--aries-font-size-micro)] leading-normal text-[color:var(--aries-text-muted)] opacity-80 hover:underline"
         >
           <Coffee aria-hidden className="size-3" strokeWidth={1.6} />
           {splash.supportText}
@@ -1444,6 +1495,9 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
   const [paranIntent, setParanIntent] =
     React.useState<AstrocartParanIntent | null>(null);
   const [lineModes, setLineModes] = React.useState<AstrocartLineMode[]>(ASTROCART_DEFAULT_LINE_MODES);
+  // Untimed chart: line modes the pushed map meta reports unavailable
+  // (standard, local space; astrocart_spec.untimed_unavailable_payload).
+  const [untimedModes, setUntimedModes] = React.useState<string[]>([]);
   const [natalLayerVisible, setNatalLayerVisible] = React.useState(true);
   const [dynamicLayerVisible, setDynamicLayerVisible] = React.useState(true);
   const [hiddenLayerIds, setHiddenLayerIds] = React.useState<string[]>([]);
@@ -2336,6 +2390,7 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
         if (controller.signal.aborted || iframeRef.current?.contentWindow !== targetWindow) return;
         const styleMessage = createAstrocartStyleMessage(payload, {
           fontUi: appUiFontStack(),
+          fontSymbols: appSymbolFontStack(),
         });
         // A request that crossed a preset transition must not install the
         // previous full renderer after the new direct light/dark paint.
@@ -2343,13 +2398,15 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
         latestDisplayStyleRef.current = styleMessage.payload;
         targetWindow.postMessage(styleMessage, "*");
         completedDisplayStyleKeyRef.current = styleKey;
-        // The style names the app's UI font; hand the map the faces it names
-        // once per map instance, font stack and uploaded-font revision.
+        // The style names the app's UI font and glyph stack; hand the map the
+        // faces they name once per map instance, font stacks and uploaded-font
+        // revision.
         const fontUi = styleMessage.payload.chrome.fontUi;
-        const fontKey = `${mapInstanceKey}:${uiFontAssetsRevision}:${fontUi}`;
+        const fontSymbols = styleMessage.payload.chrome.fontSymbols;
+        const fontKey = `${mapInstanceKey}:${uiFontAssetsRevision}:${fontUi}:${fontSymbols}`;
         if (sentUiFontKeyRef.current !== fontKey) {
           sentUiFontKeyRef.current = fontKey;
-          void collectUiFontFaces(fontUi).then((faces) => {
+          void collectUiFontFaces(`${fontUi}, ${fontSymbols}`).then((faces) => {
             if (iframeRef.current?.contentWindow !== targetWindow || !faces.length) return;
             targetWindow.postMessage({ type: "aries.setUiFontFaces", payload: { faces } }, "*");
           }).catch((error: unknown) => console.error("[acg-ui-font]", error));
@@ -2884,6 +2941,10 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
     }
 
     const meta = composed.payload.meta;
+    const nextUntimedModes = untimedUnavailableModes(meta);
+    setUntimedModes((previous) => (
+      previous.join("|") === nextUntimedModes.join("|") ? previous : nextUntimedModes
+    ));
     // Line payloads are geometry snapshots and can finish out of order (Local
     // Space is intentionally independent). Theme ownership stays with the live
     // theme store + display-style endpoint so stale geometry cannot roll it back.
@@ -3218,11 +3279,12 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
   // to this parent ({source:'aries-acg', payload:{type:'here', action, lon,
   // lat, placeName}}) — the iframe twin of wx's morinus://acg/ navigation
   // bridge (astrocartframe.py:534). The four 'here' actions route to the daemon
-  // (workspaceAstrocartHere -> on_astrocart_here_request parity), then we
-  // activate the new child document so it opens focused like every other
-  // launcher (relocation/solar_return/transit open a child; set_pob mutates the
-  // radix in place while this retained map stays active and refreshes from the
-  // daemon's session.changed event). Shortcut payloads re-enter workspace
+  // (runAstrocartHereCommand -> on_astrocart_here_request parity). The daemon
+  // opens and activates the new child; the command commits the tree, active id
+  // and first snapshot together so the new tab never shows the previous
+  // chart's positions (relocation/solar_return/transit open a child; set_pob
+  // mutates the radix in place while this retained map stays active and
+  // refreshes from the daemon's session.changed event). Shortcut payloads re-enter workspace
   // keyboard dispatch so the same handlers work with iframe focus;
   // line-click payloads remain deferred.
   React.useEffect(() => {
@@ -3364,8 +3426,14 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
         console.info("[acg-perf]", payload.reason ?? "snapshot", payload.state);
         return;
       }
+      if (payload.type === "frame-record") {
+        relayMapFrameRecord(payload);
+        return;
+      }
       if (payload.type === "ready") {
         if (url) setReadyUrl(url);
+        // The speed log's gesture frame record also times the map's gestures.
+        if (frameRecord.enabled()) win.postMessage({ type: "aries.setFrameRecord", enabled: true }, "*");
         const canonicalSpec = canonicalAstrocartSpecRef.current;
         if (mapHostActiveRef.current && canonicalSpec) {
           // The child emits ready only after MapLibre replays any queued
@@ -3435,20 +3503,13 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
       ) {
         return;
       }
-      void workspaceAstrocartHere(
+      void runAstrocartHereCommand(
         documentId,
         action,
         payload.lon,
         payload.lat,
         payload.placeName ?? "",
-      )
-        .then((res) => {
-          if (action === "set_pob") {
-            return;
-          }
-          if (res.documentId) void workspaceActivate(res.documentId);
-        })
-        .catch((err) => console.error("[acg-here]", err));
+      ).catch((err) => console.error("[acg-here]", err));
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -3503,6 +3564,10 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
             aria-hidden
             className="pointer-events-none absolute inset-0 z-10 bg-background"
           />
+        ) : null}
+        {lineModes.some((mode) => untimedModes.includes(mode)) ? (
+          // The basemap stays; the clock-bound natal lines say why they are absent.
+          <UntimedUnavailableNotice className="pointer-events-none absolute inset-0 z-10" />
         ) : null}
         <div
           className={cn(
@@ -3654,6 +3719,7 @@ const NO_RECENT_CHARTS: RecentChartItem[] = [];
 export function UnifiedTitleBar({
   chart,
   activeDoc,
+  chartLaunchParent = null,
   manifest,
   overlay = false,
   onOpenSettings,
@@ -3663,9 +3729,13 @@ export function UnifiedTitleBar({
   canCopyChart = false,
   onCopyChart,
   dateConvention = "current",
+  chartMoment,
 }: {
   chart: ChartRenderSnapshot | null;
   activeDoc: WorkspaceDocument | null;
+  /** The chart Search and Events act on: the tab itself, or the nearest chart
+   * it derives from (an ephemeris, astrolabe or table opened from a chart). */
+  chartLaunchParent?: WorkspaceDocument | null;
   manifest: WorkspaceManifest | null;
   // Full-bleed surfaces (astrocart map) want the title controls floating over
   // the content with no opaque bar — the wx WebView panel fills under the title
@@ -3680,12 +3750,14 @@ export function UnifiedTitleBar({
   canCopyChart?: boolean;
   onCopyChart?: () => void | Promise<boolean>;
   dateConvention?: DateConvention;
+  /** The active chart's moment: click its date in the title to retype it. */
+  chartMoment?: ChartMomentControls | null;
 }) {
   const toggleSidebar = useFrameLayoutStore((s) => s.toggleSidebar);
   const sidebarOpen = useFrameLayoutStore((s) => s.sidebarOpen);
   const inspectorOpen = useFrameLayoutStore((s) => s.inspectorOpen);
   const notesPaneOpen = useFrameLayoutStore((s) => s.notesPaneOpen);
-  const requestEditChart = useWorkspaceStore((s) => s.requestEditChart);
+  const requestChartEditor = useWorkspaceStore((s) => s.requestChartEditor);
   const chartEventsPane = useWorkspaceStore((s) => s.chartEventsPane);
   const closeChartEventsPane = useWorkspaceStore((s) => s.closeChartEventsPane);
   const eventsOwner = useDaemonWorkspaceStore((s) => radixPaneOwner(s.documents, activeDoc?.id ?? null));
@@ -3707,7 +3779,40 @@ export function UnifiedTitleBar({
   );
   const astrolabeSuffix = useAstrolabeStore((s) =>
     activeDoc?.kind === "astrolabe" ? s.titleSuffix[activeDoc.id] ?? null : null);
-  const baseParts = mapTitleParts ?? buildTitleParts(chart, activeDoc, t);
+  // A Graphic Ephemeris is titled with its reading-line date, published by
+  // the plate's frame as it pans, zooms and steps.
+  const ephemerisDate = React.useSyncExternalStore(
+    subscribeGraphicEphemerisCentreDates,
+    () => (activeDoc?.kind === "ephemeris" ? graphicEphemerisCentreDate(activeDoc.id) : null),
+    () => null,
+  );
+  const ephemerisDateText = ephemerisDate ? formatIsoDateDisplay(ephemerisDate, dateConvention) : null;
+  const titledParts = mapTitleParts ?? buildTitleParts(chart, activeDoc, t);
+  const baseParts = ephemerisDateText ? [...titledParts, ephemerisDateText] : titledParts;
+  // The field edits a positive-year ISO date; a BC plate date is shown only.
+  const momentControls = React.useMemo<ChartMomentControls | null | undefined>(
+    () => activeDoc?.kind === "ephemeris"
+      ? (chartMoment && ephemerisDate && /^\d{4}-/.test(ephemerisDate)
+        ? { ...chartMoment, cursorIso: ephemerisDate, steps: "ephemeris" }
+        : null)
+      : chartMoment,
+    [activeDoc?.kind, chartMoment, ephemerisDate],
+  );
+  // The title's date and time is the chart's moment: a click retypes it.
+  const titleMomentDate = !mapTitleParts && momentControls?.cursorIso
+    ? formatIsoDateDisplay(momentControls.cursorIso.slice(0, 10), dateConvention)
+    : null;
+  const renderTitleText = React.useCallback((text: string): React.ReactNode => {
+    const split = titleMomentDate ? splitTitleMoment(text, titleMomentDate) : null;
+    if (!split || !momentControls?.cursorIso) return text;
+    return (
+      <>
+        {split.before}
+        <TitleMomentText text={split.moment} controls={momentControls} />
+        {split.after}
+      </>
+    );
+  }, [momentControls, titleMomentDate]);
   const parts = astrolabeSuffix ? [...baseParts, astrolabeSuffix] : baseParts;
   const transparentBackplate = overlay || isChartBearingSurfaceDocument(activeDoc);
   // Mark the native platform explicitly: macOS reserves the leading traffic
@@ -3742,24 +3847,46 @@ export function UnifiedTitleBar({
     activeDoc.kind !== "directions" &&
     activeDoc.kind !== "astrolabe" &&
     activeDoc.kind !== "astrolog-sphere" &&
-    activeDoc.kind !== "square-chart" &&
-    activeDoc.kind !== "mundane-chart" &&
     activeDoc.kind !== "ephemeris" &&
     activeDoc.kind !== "transit-search" &&
     activeDoc.kind !== "ascensional-transits" &&
     activeDoc.kind !== "table";
-  const canOpenSearch = canEdit;
-  const searchActive = Boolean(
-    activeDoc && transitSearchPane?.documentId === activeDoc.id,
+  // Search and Events stay on every tab that has a chart behind it: a chart
+  // tab searches itself, any other tab its chart (the pane opens beside the
+  // tab when it shows right panes, otherwise back on that chart).
+  const { activate: activateDocument } = useDaemonWorkspaceActions();
+  const searchDocumentId = chartLaunchParent?.id ?? null;
+  const canOpenSearch = searchDocumentId !== null && activeDoc?.kind !== "transit-search";
+  const canOpenEvents = chartLaunchParent !== null && eventsOwner !== null;
+  const showPaneForChart = () => {
+    if (activeDoc && chartLaunchParent && !hostsRightPanes(activeDoc) && activeDoc.id !== chartLaunchParent.id) {
+      activateDocument(chartLaunchParent.id);
+    }
+  };
+  // A pane counts as shown only where this tab shows right panes.
+  const panesShown = hostsRightPanes(activeDoc);
+  const searchActive = panesShown && Boolean(
+    searchDocumentId && transitSearchPane?.documentId === searchDocumentId,
   );
   const handleToggleSearchPane = () => {
-    if (!activeDoc || !canOpenSearch) return;
+    if (!searchDocumentId || !canOpenSearch) return;
     if (searchActive) {
       closeTransitSearchPane();
       return;
     }
-    openTransitSearchPane({ documentId: activeDoc.id });
+    showPaneForChart();
+    openTransitSearchPane({ documentId: searchDocumentId });
     closeInspectorAndNotes();
+  };
+  const eventsActive = panesShown && Boolean(eventsOwner && chartEventsPane?.documentId === eventsOwner);
+  const handleToggleEventsPane = () => {
+    if (!eventsOwner || !canOpenEvents) return;
+    if (eventsActive) {
+      closeChartEventsPane();
+      return;
+    }
+    showPaneForChart();
+    void handleChartEventsMenuAction("workspace.show_events", { documentId: eventsOwner });
   };
   const handleToggleInspector = () => {
     toggleWorkspaceInspector();
@@ -3811,7 +3938,7 @@ export function UnifiedTitleBar({
           />
         )}
         {canEdit || canEditAstrolabeSource ? (
-          <HeaderButton label={t("toolbar.editChartData")} onClick={() => requestEditChart(activeDoc)}>
+          <HeaderButton label={t("toolbar.editChartData")} onClick={() => { if (activeDoc) requestChartEditor({ documentId: activeDoc.id }); }}>
             <Pencil className="size-[var(--morinus-header-icon-size)]" />
           </HeaderButton>
         ) : null}
@@ -3823,6 +3950,7 @@ export function UnifiedTitleBar({
       </div>
       <div
         data-tauri-drag-region
+        data-aries-titlebar-title-row=""
         className="relative z-[42] col-start-2 flex min-w-0 translate-y-[var(--titlebar-content-offset-y)] items-center justify-center px-[var(--aries-titlebar-title-padding-x)] text-[length:var(--aries-font-size-titlebar)] font-normal leading-none tracking-normal text-[color:var(--aries-titlebar-text)]"
       >
         <div className="flex min-w-0 max-w-full">
@@ -3831,7 +3959,7 @@ export function UnifiedTitleBar({
             enabled={canCopyChart && onCopyChart != null}
             onCopy={onCopyChart}
           >
-            <TitleText parts={parts} twoLine={mobile} />
+            <TitleText parts={parts} twoLine={mobile} renderText={renderTitleText} />
           </ChartCopyControl>
         </div>
       </div>
@@ -3858,12 +3986,8 @@ export function UnifiedTitleBar({
               canOpenSearch
                 ? { id: "search", label: t("toolbar.search"), checked: searchActive, run: handleToggleSearchPane }
                 : null,
-              canEdit && eventsOwner
-                ? { id: "events", label: t("chartEvents.title"), checked: chartEventsPane?.documentId === eventsOwner,
-                    run: () => {
-                      if (chartEventsPane?.documentId === eventsOwner) closeChartEventsPane();
-                      else void handleChartEventsMenuAction("workspace.show_events", { documentId: eventsOwner });
-                    } }
+              canOpenEvents
+                ? { id: "events", label: t("chartEvents.title"), checked: eventsActive, run: handleToggleEventsPane }
                 : null,
               activeDoc?.kind !== "astrocart"
                 ? { id: "notes", label: t("toolbar.toggleNotes"), checked: notesPaneOpen, run: toggleWorkspaceNotes }
@@ -3883,12 +4007,8 @@ export function UnifiedTitleBar({
               <Search className="size-[var(--morinus-header-icon-size)]" />
             </HeaderButton>
           ) : null}
-          {canEdit && eventsOwner ? (
-            <HeaderButton label={t("chartEvents.title")} pressed={chartEventsPane?.documentId === eventsOwner}
-              onClick={() => {
-                if (chartEventsPane?.documentId === eventsOwner) closeChartEventsPane();
-                else void handleChartEventsMenuAction("workspace.show_events", { documentId: eventsOwner });
-              }}>
+          {canOpenEvents ? (
+            <HeaderButton label={t("chartEvents.title")} pressed={eventsActive} onClick={handleToggleEventsPane}>
               <CalendarRange className="size-[var(--morinus-header-icon-size)]" />
             </HeaderButton>
           ) : null}
@@ -4078,7 +4198,10 @@ type NavigationHintKey = "left" | "right" | "up" | "down";
 
 type NavigationHintGroup = {
   id: string;
+  unit: NavigationHintUnit;
   label: string;
+  /** Units per press: the unit's custom step size (one daemon move). */
+  stride?: number;
   modifiers?: { shift?: boolean; alt?: boolean };
   backwardKey: NavigationHintKey;
   forwardKey: NavigationHintKey;
@@ -4162,6 +4285,10 @@ export type ModeHintRailProps = {
   appearance?: "astrocart";
   /** Map toolbar geometry/style the Astrocart navbar docks under. */
   astrocartDock?: AstrocartNavbarDock | null;
+  /** A slot in the surface's own control row (the Graphic Ephemeris header,
+   * beside Birth/Current): the rail renders there, in flow, at that row's
+   * height, never hidden or dragged; null while the slot mounts renders nothing. */
+  slot?: HTMLElement | null;
   bottomOffset?: string;
   revealToken?: number;
   autoHideMs?: number;
@@ -4198,10 +4325,22 @@ export type ModeHintRailProps = {
   onNavigateHint?: (
     key: NavigationHintKey,
     modifiers?: { shift?: boolean; alt?: boolean },
+    /** Units per press (the unit's custom step size); one move of that size. */
+    stride?: number,
   ) => void;
   onNavigateHintEnd?: (key: NavigationHintKey) => void;
   /** Spotlight "current" on the active chart, for pane time controls. */
   onSetChartMoment?: (moment: string) => Promise<boolean>;
+  /** The active chart's cursor (ISO), read by the navbar date stepper. */
+  chartCursorDatetime?: string | null;
+  /** Custom step sizes by unit, from the bar's menu (daemon display option). */
+  navbarStepCounts?: NavbarStepCounts;
+  /** Units the bar shows per bar family (daemon display option). */
+  navbarUnits?: NavbarUnits;
+  /** The editable date and time at the end of the bar (daemon display option). */
+  navbarShowDate?: boolean;
+  /** Writes the bar's options from its right-click menu. */
+  onNavbarChange?: (patch: NavbarOptionsPatch) => void;
   onHarmonicNumberChange?: (harmonicNumber: number) => void;
   onHintInteraction?: () => void;
 };
@@ -4215,6 +4354,7 @@ export const ModeHintRail = React.memo(function ModeHintRail({
   placement = "top",
   appearance,
   astrocartDock,
+  slot,
   bottomOffset,
   revealToken = 0,
   autoHideMs = 0,
@@ -4244,6 +4384,12 @@ export const ModeHintRail = React.memo(function ModeHintRail({
   onSwitchRelationshipMode,
   onNavigateHint,
   onNavigateHintEnd,
+  onSetChartMoment,
+  chartCursorDatetime,
+  navbarStepCounts,
+  navbarUnits,
+  navbarShowDate = false,
+  onNavbarChange,
   onHarmonicNumberChange,
   onHintInteraction,
   onResetNavigation,
@@ -4260,7 +4406,26 @@ export const ModeHintRail = React.memo(function ModeHintRail({
     // normal auto-hide delay instead of vanishing on an older timeout.
     if (!held) setHiddenRevealToken(null);
   }
-  const hovered = pointerInside || held;
+  // Typing a date keeps the bar up even after the pointer leaves it, and so
+  // does its open menu or a step size being typed.
+  const [editingInside, setEditingInside] = React.useState(false);
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  // The unit a right-click landed on (its Step section); null elsewhere.
+  const [menuUnit, setMenuUnit] = React.useState<NavbarStepUnit | null>(null);
+  // "Other…": the unit's name becomes a field for any size up to the cap.
+  const [stepEntry, setStepEntry] = React.useState<{ unit: NavbarStepUnit; draft: string; initial: string } | null>(null);
+  const stepEntryOpenedAtRef = React.useRef(0);
+  const pendingStepTimerRef = React.useRef<number | null>(null);
+  React.useEffect(() => () => {
+    if (pendingStepTimerRef.current !== null) window.clearTimeout(pendingStepTimerRef.current);
+  }, []);
+  // "Set step size…" opens the field only once its menu is gone.
+  const pendingStepEntryRef = React.useRef<NavbarStepUnit | null>(null);
+  const stepEntryOpenRef = React.useRef(false);
+  React.useEffect(() => {
+    stepEntryOpenRef.current = stepEntry !== null;
+  }, [stepEntry]);
+  const hovered = pointerInside || held || editingInside || menuOpen || stepEntry !== null;
   React.useEffect(() => {
     if (!visible || autoHideMs <= 0 || hovered) return;
     const token = revealToken;
@@ -4299,16 +4464,50 @@ export const ModeHintRail = React.memo(function ModeHintRail({
   const targetModeTitle = showCustomModeHint
     ? (modeHintTitle ?? targetModeLabel)
     : t("toolbar.switchToView", { mode: targetModeLabel });
-  const stepHintGroups = React.useMemo(
-    () => navigationHintGroups({
+  const stepCatalog = React.useMemo(
+    () => navigationStepCatalog({
       chartVisualMode,
       launcherKind,
       compoundKind,
       kind,
       supplementaryFeatureKind,
-    }, t),
-    [chartVisualMode, launcherKind, compoundKind, kind, supplementaryFeatureKind, t],
+    }),
+    [chartVisualMode, launcherKind, compoundKind, kind, supplementaryFeatureKind],
   );
+  const familyUnits = stepCatalog ? navbarUnits?.[stepCatalog.family] : undefined;
+  // The units the bar's menu shows (or the family's defaults), each named
+  // and stepping by its custom size ("3 days").
+  const stepHintGroups = React.useMemo(
+    () => countedStepGroups(
+      navigationHintGroups({
+        chartVisualMode,
+        launcherKind,
+        compoundKind,
+        kind,
+        supplementaryFeatureKind,
+      }, t, familyUnits),
+      stepCatalog?.localNavigator ? null : navbarStepCounts,
+      t,
+    ),
+    [chartVisualMode, launcherKind, compoundKind, kind, supplementaryFeatureKind, t, familyUnits, stepCatalog, navbarStepCounts],
+  );
+  // "Date and time" (the bar's menu) ends a civil clock chart's bar with the
+  // editable moment; the text is read by Spotlight current's parser.
+  const chartCursorDate = chartCursorDatetime?.match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? null;
+  const dateFieldSupported = Boolean(
+    chartCursorDate &&
+    onSetChartMoment &&
+    supportsNavbarDate({
+      mobile,
+      appearance,
+      chartVisualMode,
+      launcherKind,
+      compoundKind,
+      kind,
+      supplementaryFeatureKind,
+    }),
+  );
+  const showChartDateField = dateFieldSupported && navbarShowDate;
   const showHarmonicControls = Boolean(
     hasChart &&
     supplementaryFeatureKind === "harmonic" &&
@@ -4337,6 +4536,39 @@ export const ModeHintRail = React.memo(function ModeHintRail({
     }
     setEditingHarmonic(false);
   }, [harmonicDraft, harmonicProjectionMode, onHarmonicNumberChange]);
+  const canSetStepSize = (unit: string): unit is NavbarStepUnit =>
+    Boolean(onNavbarChange) && !mobile && !stepCatalog?.localNavigator && isNavbarStepUnit(unit);
+  const openStepEntry = (unit: NavbarStepUnit) => {
+    onHintInteraction?.();
+    const initial = String(navbarStepCounts?.[unit] ?? 1);
+    stepEntryOpenedAtRef.current = performance.now();
+    // Set now, not in the effect: the menu's close-complete opens the field
+    // in the same synchronous commit that unmounts the menu, and the menu
+    // reads finalFocus in that commit's cleanup, before any effect runs.
+    stepEntryOpenRef.current = true;
+    setStepEntry({ unit, draft: initial, initial });
+  };
+  // "Set step size…": the field opens once the menu has closed (its
+  // close-complete), or after the close animation's time if that signal
+  // never comes, whichever is first.
+  const openPendingStepEntry = () => {
+    if (pendingStepTimerRef.current !== null) {
+      window.clearTimeout(pendingStepTimerRef.current);
+      pendingStepTimerRef.current = null;
+    }
+    const unit = pendingStepEntryRef.current;
+    pendingStepEntryRef.current = null;
+    if (unit) openStepEntry(unit);
+  };
+  const commitStepEntry = () => {
+    if (!stepEntry) return;
+    // A cleared field is back to one step.
+    const count = stepEntry.draft.trim() === "" ? 1 : parseStepCount(stepEntry.draft);
+    if (count !== null) {
+      onNavbarChange?.({ counts: withStepCount(navbarStepCounts, stepEntry.unit, count) });
+    }
+    setStepEntry(null);
+  };
   const showNavigationHints = Boolean(
     hasChart && onNavigateHint && (stepHintGroups.length > 0 || showHarmonicControls),
   );
@@ -4366,7 +4598,7 @@ export const ModeHintRail = React.memo(function ModeHintRail({
     handleLostPointerCapture: handleOverlayLostPointerCapture,
     handleDoubleClick: handleOverlayDoubleClick,
   } = useDraggableOverlay({
-    disabled: !active || mobile,
+    disabled: !active || mobile || slot !== undefined,
     anchored: docked,
     resetKey: placement,
     isBlockedTarget: isInteractivePointerTarget,
@@ -4401,9 +4633,10 @@ export const ModeHintRail = React.memo(function ModeHintRail({
     (
       key: NavigationHintKey,
       modifiers?: { shift?: boolean; alt?: boolean },
+      stride?: number,
     ) => {
       onHintInteraction?.();
-      onNavigateHint?.(key, modifiers);
+      onNavigateHint?.(key, modifiers, stride);
     },
     [onHintInteraction, onNavigateHint],
   );
@@ -4413,6 +4646,47 @@ export const ModeHintRail = React.memo(function ModeHintRail({
     },
     [onNavigateHintEnd],
   );
+  // The bar's right-click menu: one lazy menu for the whole bar, fed the
+  // unit the click landed on. Not on the phone bar (no right-click there).
+  const menuEnabled = Boolean(
+    onNavbarChange && stepCatalog && !mobile && onNavigateHint &&
+    stepHintGroups.length > 0 && !showHarmonicControls && !showRelationshipControls,
+  );
+  const shownUnits = new Set<string>(stepHintGroups.map((group) => group.unit));
+  const handleRailContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
+    // This bar's menu only, never a surface menu behind it.
+    event.stopPropagation();
+    const unit = (event.target as HTMLElement | null)
+      ?.closest<HTMLElement>("[data-step-unit]")?.dataset.stepUnit;
+    setMenuUnit(unit && canSetStepSize(unit) ? unit : null);
+  };
+  // Pressing a name starts the bar's drag, which captures the pointer, so
+  // the double-click lands on the bar itself: what is under the pointer
+  // decides. A unit's name opens its step size field and never moves the
+  // bar; the bar's empty space resets its position, as before.
+  const handleRailDoubleClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    const under = typeof document === "undefined" ? null : document.elementFromPoint(event.clientX, event.clientY);
+    const unit = stepNameAt(under);
+    if (unit !== null) {
+      event.preventDefault();
+      if (canSetStepSize(unit)) openStepEntry(unit);
+      return;
+    }
+    handleOverlayDoubleClick(event);
+  };
+  const toggleShownUnit = (unit: string, shown: boolean) => {
+    if (!stepCatalog) return;
+    const next = stepCatalog.entries
+      .filter((entry) => (entry.unit === unit ? shown : shownUnits.has(entry.unit)))
+      .map((entry) => entry.unit);
+    if (next.length === 0) return;
+    const defaults = stepCatalog.entries.filter((entry) => !entry.extra).map((entry) => entry.unit);
+    const units: NavbarUnits = { ...navbarUnits };
+    // The family's own defaults are stored as no choice at all.
+    if (next.join("|") === defaults.join("|")) delete units[stepCatalog.family];
+    else units[stepCatalog.family] = next;
+    onNavbarChange?.({ units });
+  };
   const rail = (
     <div
       ref={overlayRef}
@@ -4421,6 +4695,7 @@ export const ModeHintRail = React.memo(function ModeHintRail({
         placement === "bottom" ? "aries-mode-hint--bottom" : "aries-mode-hint--top",
         appearance === "astrocart" && "aries-mode-hint--astrocart",
         docked && "aries-mode-hint--docked",
+        slot !== undefined && "aries-mode-hint--inline",
         mobile && "aries-mode-hint--mobile",
         !active && "aries-mode-hint--hidden",
       )}
@@ -4437,9 +4712,10 @@ export const ModeHintRail = React.memo(function ModeHintRail({
       onPointerUp={handleOverlayPointerUp}
       onPointerCancel={handleOverlayPointerCancel}
       onLostPointerCapture={handleOverlayLostPointerCapture}
-      onDoubleClick={handleOverlayDoubleClick}
+      onDoubleClick={handleRailDoubleClick}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
+      onContextMenu={menuEnabled ? handleRailContextMenu : undefined}
     >
       {showModeHint ? (
         <Tooltip>
@@ -4451,7 +4727,6 @@ export const ModeHintRail = React.memo(function ModeHintRail({
                 onClick={handleModeHintClick}
                 onPointerEnter={onHintInteraction}
                 aria-label={targetModeTitle}
-                title={targetModeTitle}
               />
             }
           >
@@ -4621,8 +4896,60 @@ export const ModeHintRail = React.memo(function ModeHintRail({
       ) : onNavigateHint && stepHintGroups.length > 0 ? (
         <div className="aries-step-hints" aria-label={t("toolbar.timeNavigationControls")}>
           {stepHintGroups.map((group) => (
-            <div className="aries-step-hint-group" key={group.id}>
-              <span className="aries-step-unit">{group.label}</span>
+            <div className="aries-step-hint-group" key={group.id} data-step-unit={group.unit}>
+              {stepEntry?.unit === group.unit ? (
+                // The field lies over the name it replaces and takes exactly
+                // its box (the hidden name holds the width), so the bar never
+                // changes width while a size is typed.
+                <span className="aries-step-unit aries-step-size-entry">
+                  <span className="aries-step-size-reserve" aria-hidden>{group.label}</span>
+                  <input
+                    className="aries-step-size-input"
+                    data-aries-control-appearance="local"
+                    type="text"
+                    inputMode="numeric"
+                    value={stepEntry.draft}
+                    aria-label={t("toolbar.navbar.stepSizeInput", {
+                      unit: navigationHintUnitLabel(stepEntry.unit, t),
+                    })}
+                    autoFocus
+                    onFocus={(event) => event.currentTarget.select()}
+                    onChange={(event) => {
+                      const draft = event.target.value;
+                      setStepEntry((entry) => (entry ? { ...entry, draft } : entry));
+                    }}
+                    onBlur={(event) => {
+                      // Focus taken away as the field opens (a closing menu,
+                      // a focus restore), not by the user: keep the field.
+                      const input = event.currentTarget;
+                      const opening = performance.now() - stepEntryOpenedAtRef.current < STEP_ENTRY_SETTLE_MS;
+                      if (opening && event.relatedTarget === null && stepEntry?.draft === stepEntry?.initial) {
+                        window.requestAnimationFrame(() => {
+                          if (input.isConnected) input.focus();
+                        });
+                        return;
+                      }
+                      commitStepEntry();
+                    }}
+                    onKeyDown={(event) => {
+                      event.stopPropagation();
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        commitStepEntry();
+                      } else if (event.key === "Escape") {
+                        event.preventDefault();
+                        setStepEntry(null);
+                      }
+                    }}
+                  />
+                </span>
+              ) : (
+                // Double-click the name to type its step size (the bar's
+                // handleRailDoubleClick finds it under the pointer).
+                <span className="aries-step-unit" data-step-name={group.unit}>
+                  {group.label}
+                </span>
+              )}
               <span className="aries-step-arrows">
                 <StepHintArrowButton
                   action="backward"
@@ -4645,6 +4972,20 @@ export const ModeHintRail = React.memo(function ModeHintRail({
               </span>
             </div>
           ))}
+          {showChartDateField && chartCursorDate && onSetChartMoment ? (
+            <div className="aries-step-hint-group">
+              <ChartMomentField
+                cursorIso={chartCursorDatetime ?? chartCursorDate}
+                dateConvention={dateConvention}
+                tooltipSide={tooltipSide}
+                onSetMoment={onSetChartMoment}
+                onStep={handleNavigateHintClick}
+                onStepEnd={handleNavigateHintEnd}
+                onEditingChange={setEditingInside}
+                onPointerEnter={onHintInteraction}
+              />
+            </div>
+          ) : null}
         </div>
       ) : null}
       {appearance === "astrocart" && cursorDatetime && onSetCursorMoment ? (
@@ -4680,7 +5021,9 @@ export const ModeHintRail = React.memo(function ModeHintRail({
   // Phone: the rail is the centre of the bottom navigation bar, so the wheel
   // keeps the height a rail above the navigation would take. The reset glyph sits in the chart pane's top-right corner, where the
   // round wheel leaves its square empty.
-  if (mobile && !docked) {
+  // In the surface's own control row: the same rail and menu, portalled there.
+  const placed = (element: React.ReactElement) => (slot === undefined ? element : slot ? createPortal(element, slot) : null);
+  if (mobile && !docked && slot === undefined) {
     const mobileStepping = active && !showRelationshipControls && !showHarmonicControls
       && Boolean(onNavigateHint) && stepHintGroups.length > 0;
     const resetLabel = t("toolbar.navbar.resetToChartTime");
@@ -4701,8 +5044,558 @@ export const ModeHintRail = React.memo(function ModeHintRail({
       </>
     );
   }
-  return rail;
+  if (!menuEnabled) return placed(rail);
+  return placed(
+    <ContextMenu
+      onOpenChange={setMenuOpen}
+      onOpenChangeComplete={(open) => {
+        if (!open) openPendingStepEntry();
+      }}
+    >
+      <ContextMenuTrigger render={rail} />
+      <NavigationBarMenu
+        stepUnit={menuUnit}
+        units={(stepCatalog?.entries ?? []).map((entry) => ({
+          unit: entry.unit,
+          label: navigationHintUnitLabel(entry.unit, t),
+          shown: shownUnits.has(entry.unit),
+        }))}
+        showDate={dateFieldSupported ? navbarShowDate : null}
+        onEditStep={() => {
+          // Armed here, whatever order the menu closes in: the field opens
+          // on the menu's close-complete or after its fade, whichever is first.
+          pendingStepEntryRef.current = menuUnit;
+          if (pendingStepTimerRef.current === null) {
+            pendingStepTimerRef.current = window.setTimeout(openPendingStepEntry, STEP_ENTRY_MENU_CLOSE_MS);
+          }
+        }}
+        // A step size field (waiting for the menu or open) keeps focus.
+        finalFocus={() => pendingStepEntryRef.current === null && !stepEntryOpenRef.current}
+        onToggleUnit={toggleShownUnit}
+        onShowDate={(showDate) => onNavbarChange?.({ showDate })}
+        onReset={() => onNavbarChange?.({ counts: {}, units: {}, showDate: false })}
+      />
+    </ContextMenu>,
+  );
 });
+
+const LIVE_MONTH_TOKEN = /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?$/;
+/** Typed text that reads as a date or time only (digits, month names, am/pm):
+ * safe to apply while typing. Anything else, such as a place, waits for Enter. */
+export function isLiveMomentText(text: string): boolean {
+  const tokens = text.trim().toLowerCase().split(/[\s,]+/).filter(Boolean);
+  return tokens.length > 0 && tokens.every((token) =>
+    (/\d/.test(token) && /^[\d:./\-t]+(st|nd|rd|th|am|pm)?$/.test(token)) ||
+    // Offsets: "+3d", "-2h", "+1d2h", or a further "2h" after one.
+    /^[+-]?(\d+[a-z]{1,7})+$/.test(token) ||
+    token === "am" || token === "pm" ||
+    LIVE_MONTH_TOKEN.test(token));
+}
+
+/** "+3d", "-2h", "+1mo 2d": text that moves the moment from where it was. */
+export function isRelativeMomentText(text: string): boolean {
+  return /^[+-]\s*\d/.test(text.trim());
+}
+
+/** The cursor's HH:MM. Seconds are never shown, though typed seconds are read. */
+export function chartCursorTimeLabel(iso: string | null | undefined): string | null {
+  return iso?.match(/[T ](\d{2}:\d{2})/)?.[1] ?? null;
+}
+
+type MomentSegment = "year" | "month" | "day" | "hour" | "minute" | "second";
+
+/** The [start, end) of the number under the caret, the block a click selects
+ * (separators stay out). Same rule as momentSegmentAtCaret. */
+export function momentSegmentRange(text: string, caret: number): [number, number] | null {
+  const runs = [...text.matchAll(/\d+/g)].map((match) => {
+    const start = match.index ?? 0;
+    return [start, start + match[0].length] as [number, number];
+  });
+  return runs.find(([, end]) => caret <= end) ?? runs[runs.length - 1] ?? null;
+}
+
+/** Each part's range and how many digits it takes, for typing into it. */
+const SEGMENT_DIGITS: Record<MomentSegment, { min: number; max: number; width: number }> = {
+  year: { min: 1, max: 9999, width: 4 },
+  month: { min: 1, max: 12, width: 2 },
+  day: { min: 1, max: 31, width: 2 },
+  hour: { min: 0, max: 23, width: 2 },
+  minute: { min: 0, max: 59, width: 2 },
+  second: { min: 0, max: 59, width: 2 },
+};
+
+/** A digit typed into a selected part, as native date fields take it: the
+ * part fills with leading zeros ("3" → 03), a second digit joins the first
+ * while the value still fits (3, 1 → 31), and the part is complete (the
+ * selection moves on) once no further digit could fit (4 → 04, 31, 1981).
+ * `entry` is the digits typed into this part so far. The year waits for all
+ * four digits (or for leaving the part) before it moves the chart. */
+export function typeMomentDigit(
+  text: string,
+  range: [number, number],
+  entry: string,
+  digit: string,
+  segment: MomentSegment,
+): { text: string; selection: [number, number]; entry: string; complete: boolean; send: boolean } {
+  const { min, max, width } = SEGMENT_DIGITS[segment];
+  let digits = entry + digit;
+  if (entry && Number(digits) > max) digits = digit;
+  const value = Number(digits);
+  const complete = digits.length >= width || value * 10 > max;
+  const part = String(value).padStart(width, "0");
+  const next = text.slice(0, range[0]) + part + text.slice(range[1]);
+  const own: [number, number] = [range[0], range[0] + part.length];
+  const selection = complete ? adjacentMomentSegment(next, own[0], 1) ?? own : own;
+  return {
+    text: next,
+    selection,
+    entry: complete ? "" : digits,
+    complete,
+    send: value >= min && (segment !== "year" || complete),
+  };
+}
+
+/** The number before (-1) or after (+1) the selected one, for ←/→. */
+function adjacentMomentSegment(text: string, start: number, direction: -1 | 1): [number, number] | null {
+  const runs = [...text.matchAll(/\d+/g)].map((match) => {
+    const runStart = match.index ?? 0;
+    return [runStart, runStart + match[0].length] as [number, number];
+  });
+  const index = runs.findIndex(([runStart]) => runStart === start);
+  return index < 0 ? null : runs[index + direction] ?? null;
+}
+
+/** The date/time part under the caret in the field's display order. */
+export function momentSegmentAtCaret(text: string, caret: number, convention: string | undefined): MomentSegment {
+  const dateOrder: MomentSegment[] = convention === "dmy"
+    ? ["day", "month", "year"]
+    : convention === "mdy" ? ["month", "day", "year"] : ["year", "month", "day"];
+  const order = [...dateOrder, "hour", "minute", "second"] as MomentSegment[];
+  const spans = [...text.matchAll(/\d+/g)].map((match) => (match.index ?? 0) + match[0].length);
+  const index = spans.findIndex((end) => caret <= end);
+  return order[Math.min(index < 0 ? spans.length - 1 : index, order.length - 1)] ?? "day";
+}
+
+/** Hover time before the date field names how to change it. */
+const CHART_DATE_HINT_DELAY_MS = 700;
+
+/** Trackpad scroll distance (CSS px) for one step of the part under the pointer. */
+const WHEEL_STEP_PX = 24;
+
+let textMeasureContext: CanvasRenderingContext2D | null = null;
+
+/** The character offset of the input's text under a pointer x, from its
+ * computed font and alignment; only read on a wheel event. */
+function textOffsetAtPointer(input: HTMLInputElement, text: string, clientX: number): number {
+  textMeasureContext ??= document.createElement("canvas").getContext("2d");
+  const context = textMeasureContext;
+  if (!context) return text.length;
+  const style = getComputedStyle(input);
+  context.font = style.font || `${style.fontSize} ${style.fontFamily}`;
+  const rect = input.getBoundingClientRect();
+  const padLeft = parseFloat(style.paddingLeft) || 0;
+  const padRight = parseFloat(style.paddingRight) || 0;
+  const room = rect.width - padLeft - padRight;
+  const width = context.measureText(text).width;
+  const start = rect.left + padLeft + (style.textAlign === "center" ? (room - width) / 2 : 0);
+  const x = clientX - start;
+  for (let index = 1; index <= text.length; index += 1) {
+    const before = context.measureText(text.slice(0, index - 1)).width;
+    const after = context.measureText(text.slice(0, index)).width;
+    if (x < (before + after) / 2) return index - 1;
+  }
+  return text.length;
+}
+
+/** Each part steps through the chart's own keys, as the chevrons and arrows do. */
+const SEGMENT_STEP: Record<MomentSegment, {
+  forward: NavigationHintKey;
+  backward: NavigationHintKey;
+  modifiers?: { shift?: boolean; alt?: boolean };
+}> = {
+  year: { forward: "up", backward: "down", modifiers: { alt: true, shift: true } },
+  month: { forward: "up", backward: "down", modifiers: { alt: true } },
+  day: { forward: "right", backward: "left" },
+  hour: { forward: "right", backward: "left", modifiers: { shift: true } },
+  minute: { forward: "right", backward: "left", modifiers: { alt: true } },
+  second: { forward: "right", backward: "left", modifiers: { alt: true, shift: true } },
+};
+
+/** The Graphic Ephemeris' own keys: ↑/↓ a year, ←/→ a month, shift ←/→ a
+ * day. Its moment is a date; a time part steps by the day too. */
+const EPHEMERIS_SEGMENT_STEP: typeof SEGMENT_STEP = {
+  year: { forward: "up", backward: "down" },
+  month: { forward: "right", backward: "left" },
+  day: { forward: "right", backward: "left", modifiers: { shift: true } },
+  hour: { forward: "right", backward: "left", modifiers: { shift: true } },
+  minute: { forward: "right", backward: "left", modifiers: { shift: true } },
+  second: { forward: "right", backward: "left", modifiers: { shift: true } },
+};
+
+/** The step key for the part under the caret, on that document's own keys. */
+export function momentSegmentStep(
+  segment: MomentSegment,
+  steps: ChartMomentSteps = "chart",
+): (typeof SEGMENT_STEP)[MomentSegment] {
+  return (steps === "ephemeris" ? EPHEMERIS_SEGMENT_STEP : SEGMENT_STEP)[segment];
+}
+
+/** The chart's moment as one editable text: the bar's date and time (its
+ * menu) and the titlebar date (one click). Typed date/time text is read by Spotlight
+ * current's parser and moves the chart as you type; ↑/↓ step the part under
+ * the caret through the chart's own step keys. */
+export function ChartMomentField({
+  cursorIso,
+  dateConvention,
+  onSetMoment,
+  onStep,
+  onStepEnd,
+  onEditingChange,
+  onPointerEnter,
+  autoFocus = false,
+  variant = "navbar",
+  displayText,
+  steps = "chart",
+  initialPointerX,
+  tooltipSide = "top",
+}: {
+  /** The chart's cursor (ISO), restored by Esc after live typing. */
+  cursorIso: string;
+  dateConvention?: string;
+  onSetMoment: (moment: string) => Promise<boolean>;
+  onStep: (key: NavigationHintKey, modifiers?: { shift?: boolean; alt?: boolean }) => void;
+  onStepEnd: (key: NavigationHintKey) => void;
+  onEditingChange?: (editing: boolean) => void;
+  onPointerEnter?: () => void;
+  autoFocus?: boolean;
+  variant?: "navbar" | "title";
+  /** The text already on screen for this moment (the title's own date and
+   * time), so starting to edit changes nothing but the caret. */
+  displayText?: string;
+  /** Whose keys ↑/↓ step the part under the caret through. */
+  steps?: ChartMomentSteps;
+  /** Where the click that opened the field landed, so its part is selected. */
+  initialPointerX?: number;
+  tooltipSide?: "top" | "bottom";
+}) {
+  const t = useT();
+  const cursorDate = cursorIso.match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? cursorIso;
+  const cursorTime = chartCursorTimeLabel(cursorIso);
+  const formattedDate = formatIsoDateDisplay(cursorDate, coerceDateConvention(dateConvention));
+  const formatted = displayText ?? (cursorTime ? `${formattedDate} ${cursorTime}` : formattedDate);
+  const [draft, setDraft] = React.useState(formatted);
+  const [editing, setEditing] = React.useState(false);
+  const [invalid, setInvalid] = React.useState(false);
+  const inputRef = React.useRef<HTMLInputElement | null>(null);
+  // A blur this component causes (Enter accepted, Esc) must not commit again.
+  const skipBlurRef = React.useRef(false);
+  // The chart follows the field as you type. One request at a time; the
+  // newest text replaces anything still waiting (no timers).
+  const originRef = React.useRef<string | null>(null);
+  const acceptedRef = React.useRef<string | null>(null);
+  const queuedRef = React.useRef<{ text: string; commit: boolean } | null>(null);
+  const inflightRef = React.useRef(false);
+  // Until something is typed, the field follows the chart (↑/↓ steps keep the caret).
+  const [typed, setTyped] = React.useState(false);
+  const caretRef = React.useRef<number | null>(null);
+  // Digits typed into a selected part (see typeMomentDigit): the text shown
+  // until the chart catches up, the part's digits so far, and the selection
+  // to put back once that text is on screen.
+  // `known` holds the chart's text when typing began and each text sent since,
+  // so a step from elsewhere (chevron, key) shows the chart again at once.
+  const [segment, setSegment] = React.useState<{ text: string; known: string[] } | null>(null);
+  const entryRef = React.useRef<{ start: number; digits: string; sent: boolean } | null>(null);
+  const segmentSelectionRef = React.useRef<[number, number] | null>(null);
+  const segmentText = segment && segment.known.includes(formatted) ? segment.text : null;
+  const shown = editing && typed ? draft : segmentText ?? formatted;
+  React.useLayoutEffect(() => {
+    const selection = segmentSelectionRef.current;
+    const input = inputRef.current;
+    if (!selection || !input || document.activeElement !== input) return;
+    input.setSelectionRange(selection[0], selection[1]);
+  }, [shown]);
+  React.useEffect(() => {
+    const caret = caretRef.current;
+    const input = inputRef.current;
+    if (caret === null || !input || document.activeElement !== input) return;
+    // The stepped part stays selected as one block.
+    const range = momentSegmentRange(formatted, caret);
+    if (range) input.setSelectionRange(range[0], range[1]);
+    else input.setSelectionRange(caret, caret);
+  }, [formatted]);
+  // A click selects the whole number under it (year, month, day, hour or
+  // minute), never the separators; typing then replaces that part.
+  const pointerFocusRef = React.useRef(false);
+  const selectSegmentAt = (input: HTMLInputElement, caret: number) => {
+    const range = momentSegmentRange(input.value, caret);
+    if (range) input.setSelectionRange(range[0], range[1]);
+  };
+  React.useEffect(() => {
+    const input = inputRef.current;
+    if (initialPointerX === undefined || !input) return;
+    selectSegmentAt(input, textOffsetAtPointer(input, input.value, initialPointerX));
+    // Only the click that opened the field.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // Scrolling over a part steps it on the same keys as ↑/↓ (no focus needed).
+  // Native listener: React's wheel handler is passive and cannot keep the
+  // page from scrolling. Pixel deltas (trackpads) accumulate to one step per
+  // WHEEL_STEP_PX; line/page deltas step once per event.
+  const wheelRef = React.useRef(0);
+  React.useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    const onWheel = (event: WheelEvent) => {
+      if (typed || event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+      event.preventDefault();
+      let notches: number;
+      if (event.deltaMode === WheelEvent.DOM_DELTA_PIXEL) {
+        wheelRef.current += event.deltaY;
+        notches = Math.trunc(wheelRef.current / WHEEL_STEP_PX);
+        wheelRef.current -= notches * WHEEL_STEP_PX;
+      } else {
+        wheelRef.current = 0;
+        notches = Math.sign(event.deltaY);
+      }
+      if (!notches) return;
+      entryRef.current = null;
+      segmentSelectionRef.current = null;
+      setSegment(null);
+      const caret = textOffsetAtPointer(input, formatted, event.clientX);
+      if (document.activeElement === input) caretRef.current = caret;
+      const step = momentSegmentStep(momentSegmentAtCaret(formatted, caret, dateConvention), steps);
+      // Scrolling up (content moving down) goes later, as ↑ does.
+      const key = notches < 0 ? step.forward : step.backward;
+      for (let i = 0; i < Math.abs(notches); i += 1) onStep(key, step.modifiers);
+      onStepEnd(key);
+    };
+    input.addEventListener("wheel", onWheel, { passive: false });
+    return () => input.removeEventListener("wheel", onWheel);
+  }, [dateConvention, formatted, onStep, onStepEnd, steps, typed]);
+  // Offsets count from where the chart stood when typing began.
+  const momentText = (text: string) =>
+    isRelativeMomentText(text) && originRef.current ? `${originRef.current} ${text}` : text;
+
+  // Leaving a part sends what was typed into it if it has not gone yet (a
+  // year of fewer than four digits), then forgets the part's digits.
+  const flushSegmentEntry = () => {
+    const entry = entryRef.current;
+    if (entry && !entry.sent && segmentText !== null && entry.digits && Number(entry.digits) > 0) {
+      send(segmentText, false);
+    }
+    entryRef.current = null;
+  };
+  const clearSegmentEntry = () => {
+    entryRef.current = null;
+    segmentSelectionRef.current = null;
+    setSegment(null);
+  };
+  const stopEditing = () => {
+    setEditing(false);
+    onEditingChange?.(false);
+    if (document.activeElement === inputRef.current) {
+      skipBlurRef.current = true;
+      inputRef.current?.blur();
+    }
+  };
+  const resetDisplay = () => {
+    clearSegmentEntry();
+    setDraft(formatted);
+    setTyped(false);
+    setInvalid(false);
+    stopEditing();
+  };
+  const send = (text: string, commit: boolean) => {
+    queuedRef.current = { text, commit };
+    if (inflightRef.current) return;
+    inflightRef.current = true;
+    void (async () => {
+      while (queuedRef.current) {
+        const next = queuedRef.current;
+        queuedRef.current = null;
+        const accepted = await onSetMoment(momentText(next.text)).catch(() => false);
+        if (accepted) acceptedRef.current = next.text;
+        if (next.commit && !queuedRef.current) {
+          if (accepted) resetDisplay();
+          else setInvalid(true);
+        }
+      }
+      inflightRef.current = false;
+    })();
+  };
+  const commit = () => {
+    if (!typed && segmentText !== null) {
+      // Digits typed into the parts: send the whole text once more, as Enter.
+      entryRef.current = null;
+      if (segmentText === acceptedRef.current) resetDisplay();
+      else send(segmentText, true);
+      return;
+    }
+    const text = draft.trim();
+    if (!text || text === formatted || text === acceptedRef.current) {
+      resetDisplay();
+      return;
+    }
+    // Spotlight current parses and validates; a rejected entry stays for editing.
+    send(text, true);
+  };
+  const cancel = () => {
+    // Esc puts the chart back where it was before typing.
+    if (acceptedRef.current !== null && originRef.current) send(originRef.current, false);
+    resetDisplay();
+  };
+  // The hidden copy of the text sizes the field, so date and time always fit.
+  // Hovering names how to change it, never while editing; the title shows
+  // that hint on its own text instead.
+  return (
+    <Tooltip disabled={editing || variant === "title"}>
+      <TooltipTrigger
+        delay={CHART_DATE_HINT_DELAY_MS}
+        render={
+          <span
+            className={cn("aries-chart-date-field", variant === "title" && "aries-chart-date-field--title")}
+            data-value={shown}
+          />
+        }
+      >
+      <input
+        ref={inputRef}
+        autoFocus={autoFocus}
+        className="aries-chart-date-input"
+        data-aries-control-appearance="local"
+        type="text"
+        value={shown}
+        aria-label={t("toolbar.navbar.chartDate")}
+        aria-invalid={invalid || undefined}
+        onPointerEnter={onPointerEnter}
+        onFocus={(event) => {
+          if (!editing) {
+            setDraft(formatted);
+            setTyped(false);
+            caretRef.current = null;
+            originRef.current = cursorIso ?? null;
+            acceptedRef.current = null;
+          }
+          setEditing(true);
+          onEditingChange?.(true);
+          // Keyboard focus takes the whole text; a click picks its part on mouse-up.
+          if (!pointerFocusRef.current && initialPointerX === undefined) event.currentTarget.select();
+          pointerFocusRef.current = false;
+        }}
+        onPointerDown={(event) => {
+          if (document.activeElement !== event.currentTarget) pointerFocusRef.current = true;
+        }}
+        onMouseUp={(event) => {
+          const input = event.currentTarget;
+          // A drag keeps its own selection; a plain click takes the part.
+          if (typed || input.selectionStart !== input.selectionEnd) return;
+          flushSegmentEntry();
+          selectSegmentAt(input, input.selectionStart ?? 0);
+        }}
+        onChange={(event) => {
+          const text = event.target.value;
+          entryRef.current = null;
+          segmentSelectionRef.current = null;
+          setDraft(text);
+          setTyped(true);
+          caretRef.current = null;
+          setInvalid(false);
+          if (isLiveMomentText(text)) send(text.trim(), false);
+        }}
+        onBlur={() => {
+          if (skipBlurRef.current) {
+            skipBlurRef.current = false;
+            return;
+          }
+          if (!editing) return;
+          flushSegmentEntry();
+          const text = draft.trim();
+          // A place or other non-live entry still applies on leaving the field.
+          if (text && text !== formatted && text !== acceptedRef.current && !isLiveMomentText(text)) {
+            commit();
+            return;
+          }
+          resetDisplay();
+        }}
+        onKeyDown={(event) => {
+          // Typing in the field never steps the chart.
+          event.stopPropagation();
+          if (event.key === "Enter") {
+            event.preventDefault();
+            commit();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            cancel();
+          } else if (
+            (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+            !event.shiftKey && !event.metaKey && !event.altKey && !event.ctrlKey
+          ) {
+            // With a whole part selected, ←/→ select the part beside it.
+            const input = event.currentTarget;
+            const start = input.selectionStart ?? 0;
+            const end = input.selectionEnd ?? 0;
+            const range = momentSegmentRange(input.value, start);
+            if (!range || range[0] !== start || range[1] !== end) return;
+            const next = adjacentMomentSegment(input.value, start, event.key === "ArrowLeft" ? -1 : 1);
+            event.preventDefault();
+            flushSegmentEntry();
+            if (next) {
+              segmentSelectionRef.current = next;
+              input.setSelectionRange(next[0], next[1]);
+            }
+          } else if (
+            !typed && !event.metaKey && !event.ctrlKey && !event.altKey &&
+            (/^\d$/.test(event.key) || /^[.\-/: ]$/.test(event.key))
+          ) {
+            // A whole part selected: digits fill it, a separator moves on.
+            const input = event.currentTarget;
+            const start = input.selectionStart ?? 0;
+            const end = input.selectionEnd ?? 0;
+            const range = momentSegmentRange(input.value, start);
+            if (!range || range[0] !== start || range[1] !== end) return;
+            event.preventDefault();
+            if (!/^\d$/.test(event.key)) {
+              flushSegmentEntry();
+              const next = adjacentMomentSegment(input.value, start, 1);
+              if (next) {
+                segmentSelectionRef.current = next;
+                input.setSelectionRange(next[0], next[1]);
+              }
+              return;
+            }
+            const entry = entryRef.current?.start === start ? entryRef.current.digits : "";
+            const result = typeMomentDigit(
+              input.value, range, entry, event.key,
+              momentSegmentAtCaret(input.value, start, dateConvention),
+            );
+            entryRef.current = result.complete ? null : { start, digits: result.entry, sent: result.send };
+            segmentSelectionRef.current = result.selection;
+            caretRef.current = result.selection[0];
+            setSegment({ text: result.text, known: [...(segmentText !== null && segment ? segment.known : [formatted]), result.text] });
+            if (result.send) send(result.text, false);
+          } else if (
+            (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+            !typed && !event.metaKey && !event.ctrlKey
+          ) {
+            // ↑/↓ step the part under the caret on the chart's step path.
+            event.preventDefault();
+            clearSegmentEntry();
+            const caret = event.currentTarget.selectionStart ?? formatted.length;
+            caretRef.current = caret;
+            const step = momentSegmentStep(momentSegmentAtCaret(formatted, caret, dateConvention), steps);
+            const key = event.key === "ArrowUp" ? step.forward : step.backward;
+            onStep(key, step.modifiers);
+            onStepEnd(key);
+          }
+        }}
+      />
+      </TooltipTrigger>
+      <TooltipContent side={tooltipSide} className="aries-mode-hint-flag">
+        {t("toolbar.navbar.chartDateHint")}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 function AstrocartCursorDateTime({
   cursorDatetime,
@@ -4943,15 +5836,17 @@ function AstrocartCursorTime({
   );
 }
 
-function astrocartDateInputIso(value: string, convention: "current" | "dmy"): string | null {
+function astrocartDateInputIso(value: string, convention: DateConvention): string | null {
   const text = value.trim();
   const current = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
-  const european = convention === "dmy"
-    ? text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/)
-    : null;
-  const year = current?.[1] ?? european?.[3];
-  const month = current?.[2] ?? european?.[2];
-  const day = current?.[3] ?? european?.[1];
+  const yearLast = convention === "current"
+    ? null
+    : text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  const european = convention === "dmy" ? yearLast : null;
+  const us = convention === "mdy" ? yearLast : null;
+  const year = current?.[1] ?? european?.[3] ?? us?.[3];
+  const month = current?.[2] ?? european?.[2] ?? us?.[1];
+  const day = current?.[3] ?? european?.[1] ?? us?.[2];
   if (!year || !month || !day) return null;
   return `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
 }
@@ -4987,6 +5882,7 @@ function StepHintArrowButton({
   action,
   navigationKey,
   group,
+  icon,
   tooltipSide,
   onPointerEnter,
   onClick,
@@ -4995,15 +5891,20 @@ function StepHintArrowButton({
   action: "backward" | "forward";
   navigationKey: NavigationHintKey;
   group: NavigationHintGroup;
+  /** Overrides the arrow glyph the key implies. */
+  icon?: LucideIcon;
   tooltipSide: "top" | "bottom";
   onPointerEnter?: () => void;
   onClick: (
     key: NavigationHintKey,
     modifiers?: { shift?: boolean; alt?: boolean },
+    stride?: number,
   ) => void;
   onEnd: (key: NavigationHintKey) => void;
 }) {
   const label = action === "backward" ? group.backwardLabel : group.forwardLabel;
+  const stepName = group.label;
+  const count = group.stride ?? 1;
   const modifiers = group.modifiers;
   const holdDelayRef = React.useRef<number | null>(null);
   const holdKeepAliveRef = React.useRef<number | null>(null);
@@ -5027,8 +5928,8 @@ function StepHintArrowButton({
     }
   }, []);
   const fireStep = React.useCallback(() => {
-    onClick(navigationKey, modifiers);
-  }, [modifiers, navigationKey, onClick]);
+    onClick(navigationKey, modifiers, count);
+  }, [count, modifiers, navigationKey, onClick]);
   const stopHold = React.useCallback(() => {
     const wasHolding = holdActiveRef.current;
     holdActiveRef.current = false;
@@ -5092,13 +5993,13 @@ function StepHintArrowButton({
     window.addEventListener("blur", stopHold);
     return () => window.removeEventListener("blur", stopHold);
   }, [stopHold]);
-  const ArrowIcon = navigationKey === "left"
+  const ArrowIcon = icon ?? (navigationKey === "left"
     ? ChevronLeft
     : navigationKey === "right"
       ? ChevronRight
       : navigationKey === "up"
         ? ChevronUp
-        : ChevronDown;
+        : ChevronDown);
   return (
     <Tooltip>
       <TooltipTrigger
@@ -5120,15 +6021,15 @@ function StepHintArrowButton({
             }}
             onLostPointerCapture={stopHold}
             aria-label={label}
-            title={label}
           />
         }
       >
         <ArrowIcon />
       </TooltipTrigger>
       <TooltipContent side={tooltipSide} className="aries-mode-hint-flag">
+        {/* Hover names the step and its key; the button's accessible name keeps the direction. */}
         <ShortcutFlag
-          label={label}
+          label={stepName}
           shortcut={shortcutTextForStep(navigationKey, modifiers)}
         />
       </TooltipContent>
@@ -5272,7 +6173,10 @@ type NavigationHintUnit =
   | "event"
   | "harmonic";
 
-export function navigationHintGroups({
+/** Charts on the civil clock ladder (minute/hour/day) whose up/down keys also
+ * step a month (⌥) and a year (⌥⇧): radix, Here and Now, transits and
+ * converse transits. */
+export function hasCivilDateStepper({
   chartVisualMode,
   launcherKind,
   compoundKind,
@@ -5284,58 +6188,183 @@ export function navigationHintGroups({
   compoundKind: WorkspaceDocument["compoundKind"] | null | undefined;
   kind: WorkspaceDocument["kind"] | null | undefined;
   supplementaryFeatureKind: WorkspaceDocument["supplementaryFeatureKind"] | null | undefined;
-}, t: TFunc): NavigationHintGroup[] {
-  if (kind === "ephemeris") {
-    return [
-      buildNavigationHintGroup("month", "left", "right", undefined, t),
-      buildNavigationHintGroup("year", "down", "up", undefined, t),
-    ];
-  }
-  if (kind === "astrolabe") {
-    // The rete arc steps like PD-in-Chart; up/down jump between PD events.
-    return [
-      ...buildLeftRightHintGroups([
-        ["week", { alt: true }],
-        ["month", { shift: true }],
-        ["year", undefined],
-      ], t),
-      buildNavigationHintGroup("event", "down", "up", undefined, t),
-    ];
-  }
-  if (!isChartBearingSurfaceKind(kind)) return [];
-  if (launcherKind === "pd_in_chart") {
-    return buildLeftRightHintGroups([
-      ["week", { alt: true }],
-      ["month", { shift: true }],
-      ["year", undefined],
-    ], t);
-  }
-  if (compoundKind) return [];
+}): boolean {
+  if (kind === "ephemeris" || kind === "astrolabe" || !isChartBearingSurfaceKind(kind)) return false;
+  if (launcherKind === "pd_in_chart" || compoundKind) return false;
   if (
     kind === "ascensional-transits" ||
     chartVisualMode === "mdo" ||
     chartVisualMode === "mundane" ||
     chartVisualMode === "ascensional_transits"
   ) {
-    return buildLeftRightHintGroups([
-      ["second", { alt: true }],
-      ["minute", { shift: true }],
-      ["degree", undefined],
-    ], t);
+    return false;
+  }
+  return (
+    !supplementaryFeatureKind ||
+    supplementaryFeatureKind === "transits" ||
+    supplementaryFeatureKind === "converse-transits"
+  );
+}
+
+/** The bar's "Date and time" field (its menu) fits a desktop civil clock
+ * chart: the field's ↑/↓ step through that chart's keys. */
+export function supportsNavbarDate({
+  mobile,
+  appearance,
+  ...chart
+}: Parameters<typeof hasCivilDateStepper>[0] & {
+  mobile: boolean;
+  appearance: string | null | undefined;
+}): boolean {
+  return !mobile && appearance !== "astrocart" && hasCivilDateStepper(chart);
+}
+
+/** The bar's right-click menu closes in 100 ms (its fade); "Set step size…"
+ * opens its field no later than this after the menu starts closing. */
+const STEP_ENTRY_MENU_CLOSE_MS = 180;
+/** While the step size field is this new, losing focus to nothing in
+ * particular is the opening itself, not the user leaving the field. */
+const STEP_ENTRY_SETTLE_MS = 400;
+
+/** The unit whose name on the navigation bar is (or holds) this element,
+ * or null when the element is not a unit's name. */
+export function stepNameAt(element: Element | null): string | null {
+  return element?.closest<HTMLElement>("[data-step-name]")?.dataset.stepName ?? null;
+}
+
+/** One step a bar can offer: its unit and the chart's own keys for it. */
+type NavigationStepEntry = {
+  unit: NavigationHintUnit;
+  backwardKey: NavigationHintKey;
+  forwardKey: NavigationHintKey;
+  modifiers?: { shift?: boolean; alt?: boolean };
+  /** Off the bar until shown from its menu; its key steps it either way. */
+  extra?: boolean;
+};
+
+/** Every step a chart's bar can show, finest first, and the bar family whose
+ * shown units the daemon keeps (`navbar_units`). */
+export type NavigationStepCatalog = {
+  family: NavbarFamily;
+  entries: NavigationStepEntry[];
+  /** Stepped by the view's own navigator, one unit per press: no step sizes. */
+  localNavigator?: boolean;
+};
+
+type NavigationStepChart = {
+  chartVisualMode: WorkspaceDocument["chartVisualMode"] | null | undefined;
+  launcherKind: WorkspaceDocument["launcherKind"] | null | undefined;
+  compoundKind: WorkspaceDocument["compoundKind"] | null | undefined;
+  kind: WorkspaceDocument["kind"] | null | undefined;
+  supplementaryFeatureKind: WorkspaceDocument["supplementaryFeatureKind"] | null | undefined;
+};
+
+function step(
+  unit: NavigationHintUnit,
+  backwardKey: NavigationHintKey,
+  forwardKey: NavigationHintKey,
+  modifiers?: { shift?: boolean; alt?: boolean },
+  extra?: boolean,
+): NavigationStepEntry {
+  return { unit, backwardKey, forwardKey, modifiers, extra };
+}
+
+function leftRightSteps(
+  entries: Array<[unit: NavigationHintUnit, modifiers: { shift?: boolean; alt?: boolean } | undefined]>,
+): NavigationStepEntry[] {
+  return entries.map(([unit, modifiers]) => step(unit, "left", "right", modifiers));
+}
+
+export function navigationStepCatalog({
+  chartVisualMode,
+  launcherKind,
+  compoundKind,
+  kind,
+  supplementaryFeatureKind,
+}: NavigationStepChart): NavigationStepCatalog | null {
+  if (kind === "ephemeris") {
+    return {
+      family: "ephemeris",
+      localNavigator: true,
+      entries: [
+        step("day", "left", "right", { shift: true }),
+        step("month", "left", "right"),
+        step("year", "down", "up"),
+      ],
+    };
+  }
+  if (kind === "astrolabe") {
+    // The rete arc steps like PD-in-Chart; up/down jump between PD events.
+    return {
+      family: "astrolabe",
+      localNavigator: true,
+      entries: [
+        ...leftRightSteps([
+          ["week", { alt: true }],
+          ["month", { shift: true }],
+          ["year", undefined],
+        ]),
+        step("event", "down", "up"),
+      ],
+    };
+  }
+  if (!isChartBearingSurfaceKind(kind)) return null;
+  if (launcherKind === "pd_in_chart") {
+    return {
+      family: "pd-in-chart",
+      entries: leftRightSteps([
+        ["week", { alt: true }],
+        ["month", { shift: true }],
+        ["year", undefined],
+      ]),
+    };
+  }
+  if (compoundKind) return null;
+  if (
+    kind === "ascensional-transits" ||
+    chartVisualMode === "mdo" ||
+    chartVisualMode === "mundane" ||
+    chartVisualMode === "ascensional_transits"
+  ) {
+    return {
+      family: "mundane",
+      entries: leftRightSteps([
+        ["second", { alt: true }],
+        ["minute", { shift: true }],
+        ["degree", undefined],
+      ]),
+    };
   }
 
   const featureKind = supplementaryFeatureKind;
-  if (
-    !featureKind ||
-    featureKind === "transits" ||
-    featureKind === "converse-transits" ||
-    featureKind === "synastry"
-  ) {
-    return buildLeftRightHintGroups([
-      ["minute", { alt: true }],
-      ["hour", { shift: true }],
-      ["day", undefined],
-    ], t);
+  if (!featureKind || featureKind === "transits" || featureKind === "converse-transits") {
+    // The civil clock (ChartSession._navigate_intrinsically): ⌥⇧ ←/→ a
+    // second, ↑/↓ a week, ⌥ ↑/↓ a month, ⌥⇧ ↑/↓ a year, all off the bar
+    // until shown from its menu.
+    return {
+      family: "civil",
+      entries: [
+        step("second", "left", "right", { alt: true, shift: true }, true),
+        ...leftRightSteps([
+          ["minute", { alt: true }],
+          ["hour", { shift: true }],
+          ["day", undefined],
+        ]),
+        step("week", "down", "up", undefined, true),
+        step("month", "down", "up", { alt: true }, true),
+        step("year", "down", "up", { alt: true, shift: true }, true),
+      ],
+    };
+  }
+  if (featureKind === "synastry") {
+    return {
+      family: "synastry",
+      entries: leftRightSteps([
+        ["minute", { alt: true }],
+        ["hour", { shift: true }],
+        ["day", undefined],
+      ]),
+    };
   }
   if (
     featureKind === "secondary-progression" ||
@@ -5343,47 +6372,110 @@ export function navigationHintGroups({
     featureKind === "minor-progression" ||
     featureKind === "solar-arc"
   ) {
-    return buildLeftRightHintGroups([
-      ["day", { alt: true }],
-      ["week", { shift: true }],
-      ["month", undefined],
-    ], t);
+    return {
+      family: "progression",
+      entries: leftRightSteps([
+        ["day", { alt: true }],
+        ["week", { shift: true }],
+        ["month", undefined],
+      ]),
+    };
   }
   if (featureKind === "profections") {
-    return buildLeftRightHintGroups([
-      ["day", { alt: true }],
-      ["month", { shift: true }],
-      ["year", undefined],
-    ], t);
+    return {
+      family: "profection",
+      entries: leftRightSteps([
+        ["day", { alt: true }],
+        ["month", { shift: true }],
+        ["year", undefined],
+      ]),
+    };
   }
   if (featureKind === "solar-revolution") {
-    return buildLeftRightHintGroups([
-      ["oneDegree", { alt: true }],
-      ["thirtyDegrees", { shift: true }],
-      ["year", undefined],
-    ], t);
+    return {
+      family: "solar-revolution",
+      entries: leftRightSteps([
+        ["oneDegree", { alt: true }],
+        ["thirtyDegrees", { shift: true }],
+        ["year", undefined],
+      ]),
+    };
   }
   if (featureKind === "lunar-revolution") {
-    return buildLeftRightHintGroups([["cycle", undefined]], t);
+    return { family: "lunar-revolution", entries: leftRightSteps([["cycle", undefined]]) };
   }
   if (featureKind === "planetary-return") {
-    return buildLeftRightHintGroups([
-      ["event", { shift: true }],
-      ["cycle", undefined],
-    ], t);
+    return {
+      family: "planetary-return",
+      entries: leftRightSteps([
+        ["event", { shift: true }],
+        ["cycle", undefined],
+      ]),
+    };
   }
-  return [];
+  return null;
 }
 
-function buildLeftRightHintGroups(
-  entries: Array<[
-    unit: NavigationHintUnit,
-    modifiers: { shift?: boolean; alt?: boolean } | undefined,
-  ]>,
+/** The catalog's units on the bar: the family's chosen units (from the bar's
+ * menu), or its default ones when none is chosen or none applies. */
+export function shownStepEntries(
+  catalog: NavigationStepCatalog,
+  shownUnits?: readonly string[] | null,
+): NavigationStepEntry[] {
+  const chosen = shownUnits ? catalog.entries.filter((entry) => shownUnits.includes(entry.unit)) : [];
+  return chosen.length > 0 ? chosen : catalog.entries.filter((entry) => !entry.extra);
+}
+
+export function navigationHintGroups(
+  chart: NavigationStepChart,
+  t: TFunc,
+  shownUnits?: readonly string[] | null,
+): NavigationHintGroup[] {
+  const catalog = navigationStepCatalog(chart);
+  if (!catalog) return [];
+  return shownStepEntries(catalog, shownUnits).map((entry) =>
+    buildNavigationHintGroup(entry.unit, entry.backwardKey, entry.forwardKey, entry.modifiers, t));
+}
+
+/** Groups carrying their unit's custom step size: named by it ("3 days")
+ * and stepping by it, on the bar and its tooltips. */
+export function countedStepGroups(
+  groups: NavigationHintGroup[],
+  counts: NavbarStepCounts | null | undefined,
   t: TFunc,
 ): NavigationHintGroup[] {
-  return entries.map(([unit, modifiers]) =>
-    buildNavigationHintGroup(unit, "left", "right", modifiers, t));
+  if (!counts) return groups;
+  return groups.map((group) => {
+    const count = isNavbarStepUnit(group.unit) ? counts[group.unit] ?? 1 : 1;
+    if (count <= 1 || !isNavbarStepUnit(group.unit)) return group;
+    const label = stepCountLabel(group.unit, count, t);
+    return {
+      ...group,
+      label,
+      stride: count,
+      backwardLabel: t("toolbar.navbar.stepBackward", { unit: label }),
+      forwardLabel: t("toolbar.navbar.stepForward", { unit: label }),
+    };
+  });
+}
+
+/** The unit a chart's key steps, so its custom size applies to the key as to
+ * its arrows; null for keys outside the catalog (Space, classical phase
+ * jumps) and for views that step on their own navigator. */
+export function navigationStepUnitForKey(
+  chart: NavigationStepChart,
+  key: string,
+  modifiers: { shift?: boolean; alt?: boolean },
+): NavbarStepUnit | null {
+  const catalog = navigationStepCatalog(chart);
+  if (!catalog || catalog.localNavigator) return null;
+  const shift = Boolean(modifiers.shift);
+  const alt = Boolean(modifiers.alt);
+  const entry = catalog.entries.find((candidate) =>
+    (key === candidate.backwardKey || key === candidate.forwardKey) &&
+    Boolean(candidate.modifiers?.shift) === shift &&
+    Boolean(candidate.modifiers?.alt) === alt);
+  return entry && isNavbarStepUnit(entry.unit) ? entry.unit : null;
 }
 
 function buildNavigationHintGroup(
@@ -5396,6 +6488,7 @@ function buildNavigationHintGroup(
   const label = navigationHintUnitLabel(unit, t);
   return {
     id: `${unit}:${backwardKey}:${forwardKey}:${modifiers?.shift ? "shift" : ""}:${modifiers?.alt ? "alt" : ""}`,
+    unit,
     label,
     modifiers,
     backwardKey,
@@ -5405,7 +6498,7 @@ function buildNavigationHintGroup(
   };
 }
 
-function navigationHintUnitLabel(unit: NavigationHintUnit, t: TFunc): string {
+export function navigationHintUnitLabel(unit: NavigationHintUnit, t: TFunc): string {
   switch (unit) {
     case "second": return t("toolbar.navbar.unit.second");
     case "minute": return t("toolbar.navbar.unit.minute");
@@ -5428,12 +6521,96 @@ function formatHarmonicNumber(value: number | null | undefined): string {
   return Number(value.toFixed(6)).toString();
 }
 
-function TitleText({ parts, twoLine = false }: { parts: TitlePart[]; twoLine?: boolean }) {
+/** Which document's step keys the moment field's ↑/↓ use. */
+export type ChartMomentSteps = "chart" | "ephemeris";
+
+export type ChartMomentControls = {
+  /** The active chart's cursor (ISO). */
+  cursorIso: string | null | undefined;
+  steps?: ChartMomentSteps;
+  dateConvention?: string;
+  onSetMoment: (moment: string) => Promise<boolean>;
+  onStep: (key: NavigationHintKey, modifiers?: { shift?: boolean; alt?: boolean }) => void;
+  onStepEnd: (key: NavigationHintKey) => void;
+};
+
+/** Splits a title part around the chart's date and the time after it. */
+export function splitTitleMoment(
+  text: string,
+  formattedDate: string,
+): { before: string; moment: string; after: string } | null {
+  const start = text.indexOf(formattedDate);
+  if (!formattedDate || start < 0) return null;
+  const rest = text.slice(start + formattedDate.length);
+  const time = rest.match(/^\s+\d{1,2}:\d{2}(?::\d{2})?/)?.[0] ?? "";
+  const end = start + formattedDate.length + time.length;
+  return { before: text.slice(0, start), moment: text.slice(start, end), after: text.slice(end) };
+}
+
+/** The titlebar's date and time; a click turns it into the live field with
+ * the clicked part selected. */
+function TitleMomentText({ text, controls }: { text: string; controls: ChartMomentControls }) {
+  const t = useT();
+  // The x of the click that opened the field; null while showing the text.
+  const [clickX, setClickX] = React.useState<number | null>(null);
+  if (clickX !== null && controls.cursorIso) {
+    return (
+      <ChartMomentField
+        cursorIso={controls.cursorIso}
+        dateConvention={controls.dateConvention}
+        onSetMoment={controls.onSetMoment}
+        onStep={controls.onStep}
+        onStepEnd={controls.onStepEnd}
+        steps={controls.steps}
+        onEditingChange={(next) => {
+          if (!next) setClickX(null);
+        }}
+        autoFocus
+        variant="title"
+        displayText={text}
+        initialPointerX={clickX}
+      />
+    );
+  }
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        delay={CHART_DATE_HINT_DELAY_MS}
+        render={
+          <span
+            className="pointer-events-auto cursor-text"
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              setClickX(event.clientX);
+            }}
+          />
+        }
+      >
+        {text}
+      </TooltipTrigger>
+      <TooltipContent side="bottom" className="aries-mode-hint-flag">
+        {t("toolbar.navbar.chartDateHint")}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function TitleText({
+  parts,
+  twoLine = false,
+  renderText,
+}: {
+  parts: TitlePart[];
+  twoLine?: boolean;
+  /** Renders a plain text part (the titlebar date becomes editable here). */
+  renderText?: (text: string) => React.ReactNode;
+}) {
   const compact = parts.slice(0, Math.min(2, parts.length));
   const partText = (part: TitlePart) => (typeof part === "string" ? part : part.text);
   const partTitle = (part: TitlePart) => (typeof part === "string" ? undefined : part.title);
   const partStyle = (part: TitlePart): React.CSSProperties | undefined =>
-    typeof part === "string" || !part.glyph ? undefined : { fontFamily: "'AriesMorinus'" };
+    typeof part === "string" || !part.glyph ? undefined : { fontFamily: SYMBOL_FONT_CSS };
   const renderRun = (runParts: TitlePart[], keyPrefix: string) =>
     runParts.map((part, i) => (
       <React.Fragment key={`${keyPrefix}-${i}`}>
@@ -5447,7 +6624,7 @@ function TitleText({ parts, twoLine = false }: { parts: TitlePart[]; twoLine?: b
           style={partStyle(part)}
           title={partTitle(part)}
         >
-          {partText(part)}
+          {renderText && (typeof part === "string" || !part.glyph) ? renderText(partText(part)) : partText(part)}
         </span>
       </React.Fragment>
     ));
@@ -5570,6 +6747,7 @@ function ChartArea({
   navbar?: ModeHintRailProps | null;
   keyboardFocusTarget?: HTMLElement | null;
 }) {
+  const onOpenSettings = React.useContext(OpenSettingsContext);
   const inspectorOpen = useFrameLayoutStore((s) => s.inspectorOpen);
   const notesOpen = useFrameLayoutStore((s) => s.notesPaneOpen);
   const styleEditorOpen = useFrameLayoutStore((s) => s.styleEditorOpen);
@@ -5584,11 +6762,11 @@ function ChartArea({
   const profectionsPane = useWorkspaceStore((s) => s.profectionsPane);
   const eclipsesPane = useWorkspaceStore((s) => s.eclipsesPane);
   const pdPositionsPane = useWorkspaceStore((s) => s.pdPositionsPane);
-  const lunarMansionsPane = useWorkspaceStore((s) => s.lunarMansionsPane);
   const synodicCyclesPane = useWorkspaceStore((s) => s.synodicCyclesPane);
   const chartEventsPane = useWorkspaceStore((s) => s.chartEventsPane);
   const aspectListPane = useWorkspaceStore((s) => s.aspectListPane);
   const calendarPane = useWorkspaceStore((s) => s.calendarPane);
+  const ephemerisControlsPane = useWorkspaceStore((s) => s.ephemerisControlsPane);
   const featureCatalogPane = useWorkspaceStore((s) => s.featureCatalogPane);
   const activeRightPane = activeRightPaneModule({
     inspectorOpen,
@@ -5604,11 +6782,12 @@ function ChartArea({
     profectionsPane,
     eclipsesPane,
     pdPositionsPane,
-    lunarMansionsPane,
     synodicCyclesPane,
     chartEventsPane,
     aspectListPane,
     calendarPane,
+    ephemerisControlsPane,
+    activeEphemerisDocumentId: activeDoc?.kind === "ephemeris" ? activeDoc.id : null,
     featureCatalogPane,
   });
   const rightPaneOpen = activeRightPane !== null;
@@ -5628,6 +6807,26 @@ function ChartArea({
   // the stepping rail docks in flow under the wheel.
   const mobile = useMobileLayout();
   const touchPane = useTouchPanePresentation(mobile, activeRightPane);
+  // The bottom table pane belongs to the window; it shows its table for the
+  // active chart tab (none on a touch layout or a tab without a chart).
+  // It is one document: the Speculum, then the open tiles (daemon-owned list).
+  const bottomPaneOpen = useFrameLayoutStore((s) => s.bottomPaneOpen);
+  const bottomPaneHeight = useFrameLayoutStore((s) => s.bottomPaneHeight);
+  const bottomPaneTiles = bottomPaneDocumentTiles(useWorkspaceManifest());
+  const bottomPaneHead = bottomPaneOpen ? bottomPaneDocumentHead(activeDoc, bottomPaneTiles) : null;
+  const bottomPane = useBottomPaneShown(mobile ? null : activeDoc, bottomPaneHead);
+  // Which chart the pane's table belongs to: the status line's name and type
+  // fields (statusFields[0] is the build). Kept by value, so a time step,
+  // which changes only the date field, re-renders nothing.
+  const sourceFields = chart ? (chart.comparisonChart?.meta.statusFields ?? chart.primaryChart.meta.statusFields) : undefined;
+  const sourceName = sourceFields?.[1];
+  const sourceKind = sourceFields?.[2];
+  const speculumSource = React.useMemo(() => ({ name: sourceName, kind: sourceKind }), [sourceName, sourceKind]);
+  // Stable, so the memoized pane does not re-render on a chart pane resize.
+  const openAsteroidSettings = React.useMemo(
+    () => (onOpenSettings ? () => onOpenSettings("asteroids") : undefined),
+    [onOpenSettings],
+  );
   const touchPresentation = touchPane.presentation;
   const [chartPaneElement, setChartPaneElement] = useState<HTMLDivElement | null>(null);
   const focusTarget = keyboardFocusTarget ?? chartPaneElement;
@@ -5687,23 +6886,46 @@ function ChartArea({
       } as React.CSSProperties}
     >
       <div
-        ref={setChartPaneElement}
-        tabIndex={-1}
-        data-workspace-focus-anchor=""
-        className="relative min-w-0 overflow-hidden outline-none"
-        onPointerDown={focusChartPane}
-        style={{ "--aries-navbar-scale": navbarScale.toFixed(3) } as React.CSSProperties}
+        className={cn(BOTTOM_PANE_COLUMN_CLASS, "relative flex min-h-0 min-w-0 flex-col")}
+        // A dragged cap; without one, CSS caps the pane at 30% of this column.
+        style={bottomPaneHeight === null ? undefined : { "--bottom-pane-height": `${bottomPaneHeight}px` } as React.CSSProperties}
       >
-        {surface ?? (chart ? (
-          chart.sideBySide?.enabled ? (
-            <SideBySideCharts chart={chart} view={chart.sideBySide} Surface={SplitChartSurface} />
-          ) : <ChartSurface chart={chart} />
-        ) : (
-          <WorkspaceDocumentSurface>
-            <EmptyWorkspace />
-          </WorkspaceDocumentSurface>
-        ))}
-        {navbar ? <ModeHintRail {...navbar} mobile={mobile} /> : null}
+        <div
+          ref={setChartPaneElement}
+          tabIndex={-1}
+          data-workspace-focus-anchor=""
+          // Events dragged from an Events pane open as their charts when dropped here.
+          data-aries-event-drop-chart=""
+          className="relative min-h-0 min-w-0 flex-1 overflow-hidden outline-none"
+          onPointerDown={focusChartPane}
+          style={{ "--aries-navbar-scale": navbarScale.toFixed(3) } as React.CSSProperties}
+        >
+          <EventChartDropOverlay />
+          {surface ?? (chart ? (
+            chart.sideBySide?.enabled ? (
+              <SideBySideCharts chart={chart} view={chart.sideBySide} Surface={SplitChartSurface} />
+            ) : <ChartSurface chart={chart} />
+          ) : (
+            <WorkspaceDocumentSurface>
+              <EmptyWorkspace />
+            </WorkspaceDocumentSurface>
+          ))}
+          {navbar ? <ModeHintRail {...navbar} mobile={mobile} /> : null}
+        </div>
+        {bottomPane ? <div aria-hidden data-bottom-pane-cap="" /> : null}
+        {bottomPane ? (
+          <SpeculumSourceContext.Provider value={speculumSource}>
+          <BottomTablePane
+            doc={bottomPane.doc}
+            tableId={bottomPane.tableId}
+            pending={bottomPane.pending}
+            chart={chart}
+            onOpenAsteroidSettings={openAsteroidSettings}
+            // The Speculum alone until the daemon's open list is known.
+            documentTiles={bottomPaneTiles ?? NO_BOTTOM_PANE_TILES}
+          />
+          </SpeculumSourceContext.Provider>
+        ) : null}
       </div>
       {rightPaneOpen && !mobile ? (
         <RightPaneSash
@@ -6027,6 +7249,7 @@ export function ChartSurface({
   resolvedTheme,
   exportRegistrationEnabled = true,
   wheelVerticalAlignment = "center",
+  hiddenCornerEdge = null,
 }: {
   chart: ChartRenderSnapshot;
   appControlsEnabled?: boolean;
@@ -6034,8 +7257,12 @@ export function ChartSurface({
   resolvedTheme?: ThemeState | null;
   exportRegistrationEnabled?: boolean;
   wheelVerticalAlignment?: WheelVerticalAlignment;
+  /** Side by side, one chart in two views: the pane leaves out the corners
+   * on its inner edge, which the other pane already shows. */
+  hiddenCornerEdge?: "left" | "right" | null;
 }) {
-  const dashboardView = useFrameLayoutStore((state) => state.dashboardView);
+  const dashboardView = useFrameLayoutStore((state) => frameDashboardView(state, sourceChart.dashboard));
+  const crossGridSide = useCrossGridTuneStore((state) => state.side);
   const chart = React.useMemo(
     () => withDashboardView(sourceChart, dashboardView),
     [sourceChart, dashboardView],
@@ -6057,7 +7284,7 @@ export function ChartSurface({
 
   useEffect(() => {
     if (!exportRegistrationEnabled) return;
-    if ((chart.rings?.length ?? 0) >= 3) return;
+    if (chart.squareChart || (chart.rings?.length ?? 0) >= 3) return;
     const documentId = chart.document?.documentId;
     if (!documentId || viewportWidth <= 0 || viewportHeight <= 0) return;
     return registerChartExportRenderer(documentId, (request) => {
@@ -6091,7 +7318,11 @@ export function ChartSurface({
   const primaryChart = chart.primaryChart;
   const isMultiwheel = (chart.rings?.length ?? 0) >= 3;
   const displayChart = informationDisplayChart(chart);
-  const centerInformation = !isMultiwheel && primaryChart.options.theme === 1
+  // The square drawing carries the chart facts in its centre (date, time,
+  // place, coordinates, name, house system, day and hour), as the
+  // traditional Morinus wheel does: the corners do not repeat them.
+  const squareInformation = !isMultiwheel && Boolean(chart.squareChart);
+  const centerInformation = squareInformation || !isMultiwheel && primaryChart.options.theme === 1
     && primaryChart.options.wheelGeometryPresets?.compact?.overrides["wheel.presentation"] === "traditional-morinus"
     && primaryChart.options.showInformation && !hasRelationshipCornerInformation(primaryChart);
   const primaryCornerLines = primaryChart.meta.cornerLines;
@@ -6112,6 +7343,7 @@ export function ChartSurface({
     [chartPaletteKey, theme],
   );
   const chartTextFont = morinusTextFontFromTokens(theme?.appTokens);
+  const chartSymbolFont = resolveSymbolFont(theme?.appTokens);
   const wheelStyle = React.useMemo(
     () =>
       resolveWheelRenderStyleFromTokens(
@@ -6119,20 +7351,24 @@ export function ChartSurface({
         {
           palette,
           revision: styleRevision,
-          fontSymbols: '"AriesMorinus"',
+          fontSymbols: chartSymbolFont,
           fontUi: chartTextFont,
         },
       ),
-    [chartTextFont, palette, styleRevision, theme?.chartPalette],
+    [chartSymbolFont, chartTextFont, palette, styleRevision, theme?.chartPalette],
   );
   const overlayStyle = wheelStyle.overlays;
   // Partial overlay modes keep the live wheel cheap while the snapshot cache
   // retains previous stable rows until the next full overlay replaces them.
-  const overlayRows = displayChart.overlay?.rows ?? [];
+  const mobile = useMobileLayout();
+  // The square figure's "Four corners" composition carries the top-right
+  // rows itself (its signals list; day and hour in its centre).
+  const squareComposition = squareInformation && dashboardShown(chart.dashboard) && !mobile;
+  const overlayRows = squareComposition ? [] : (displayChart.overlay?.rows ?? [])
+    .filter((row) => !(squareInformation && row.group === "dayhour"));
   const overlaySections = splitOverlayRows(overlayRows);
   const hasOverlayRows = overlayRows.length > 0;
   const overlayMetrics = resolveWheelOverlayMetrics(overlayStyle, viewport);
-  const mobile = useMobileLayout();
   const {
     infoFontSize,
     iconSize: overlayIconSize,
@@ -6158,12 +7394,13 @@ export function ChartSurface({
       chart={chart}
       appControlsEnabled={appControlsEnabled}
       inheritAppTheme={inheritAppTheme}
+      exportRegistrationEnabled={exportRegistrationEnabled}
       wheelVerticalAlignment={wheelVerticalAlignment}
     />
   );
   const showInformationCorners =
     !isMultiwheel && !centerInformation && cornerChart.options.showInformation;
-  const showHouseSystemCorner = !isMultiwheel && displayChart.options.showHouseSystem;
+  const showHouseSystemCorner = !isMultiwheel && !squareInformation && displayChart.options.showHouseSystem;
   const informationTopLines = radixOverlayTopLeftLines(cornerChart, chart.radixChart);
   const informationPlaceLines =
     cornerChart.meta.cornerLines?.bottomLeft ??
@@ -6172,12 +7409,19 @@ export function ChartSurface({
   // Chart dashboard: one top-left chart-data block at the module text size;
   // the bottom corners stay empty (lib/chart/dashboard-layout.ts).
   const dashboardCorners = !mobile && dashboardShown(chart.dashboard);
+  // Biwheel dashboard: the second data block (the other chart's identity, or
+  // the place) sits in the bottom corner opposite the grid (dashboard-layout
+  // computeCrossLayout reserves it there).
+  const biwheelDashboard = dashboardCorners && dashboardSplitsData(chart.dashboard, hasRelationshipCornerInformation(cornerChart));
   const dashboardTopLines = dashboardCorners
     ? dashboardTopLeftLines(
       showInformationCorners ? informationTopLines : [],
-      showInformationCorners ? informationPlaceLines : [],
+      showInformationCorners && !biwheelDashboard ? informationPlaceLines : [],
       showHouseSystemCorner ? houseSystemCornerLines : [],
     )
+    : [];
+  const dashboardOtherLines = biwheelDashboard && showInformationCorners
+    ? informationPlaceLines.filter((line): line is string => Boolean(line))
     : [];
   const overlayCorner = (sections: ReturnType<typeof splitOverlayRows>, style: React.CSSProperties) => (
     <OverlayCorner
@@ -6196,7 +7440,9 @@ export function ChartSurface({
       style={style}
     />
   );
-  const topLeftLines = dashboardCorners ? (
+  const showLeftCorners = hiddenCornerEdge !== "left";
+  const showRightCorners = hiddenCornerEdge !== "right";
+  const topLeftLines = !showLeftCorners ? null : dashboardCorners ? (
     <CornerLines
       semanticClassId="chartOverlay.information.topLeft"
       corner="topLeft"
@@ -6222,7 +7468,7 @@ export function ChartSurface({
       style={mobile ? FLOW_TEXT_START : { top: topEdgeInset, left: edgeInset, textAlign: "left" }}
     />
   ) : null;
-  const bottomLeftLines = showInformationCorners && !dashboardCorners ? (
+  const bottomLeftLines = showLeftCorners && showInformationCorners && !dashboardCorners ? (
     <CornerLines
       semanticClassId={informationCornerClass(cornerChart, "bottomLeft")}
       corner="bottomLeft"
@@ -6236,7 +7482,7 @@ export function ChartSurface({
       style={mobile ? FLOW_TEXT_START : { bottom: edgeInset, left: edgeInset, textAlign: "left" }}
     />
   ) : null;
-  const houseSystemLines = showHouseSystemCorner && !dashboardCorners ? (
+  const houseSystemLines = showRightCorners && showHouseSystemCorner && !dashboardCorners ? (
     <CornerLines
       semanticClassId="chartOverlay.houseSystem.bottomRight"
       corner="bottomRight"
@@ -6251,6 +7497,24 @@ export function ChartSurface({
     />
   ) : null;
 
+  // Only a biwheel's grid changes side; a composite's triangle stays bottom left.
+  const otherDataOnLeft = chart.dashboard?.kind === "biwheel" && crossGridSide === "right";
+  const dashboardOtherCorner = dashboardOtherLines.length && (otherDataOnLeft ? showLeftCorners : showRightCorners) ? (
+    <CornerLines
+      semanticClassId={informationCornerClass(cornerChart, "bottomLeft")}
+      corner={otherDataOnLeft ? "bottomLeft" : "bottomRight"}
+      wheelStyle={projectedOverlayStyle}
+      lines={dashboardOtherLines}
+      color={palette.textDim}
+      fontSize={dashboardTextSize(viewportWidth, viewportHeight)}
+      gap={overlayStyle.infoGap}
+      lineHeight={overlayStyle.cornerLineHeight}
+      style={otherDataOnLeft
+        ? { bottom: edgeInset, left: edgeInset, textAlign: "left" }
+        : { bottom: edgeInset, right: edgeInset, textAlign: "right" }}
+    />
+  ) : null;
+
   if (mobile) {
     // Phone: the wheel is the largest square the pane allows (its full width
     // in portrait) and never shrinks for the chart facts. They follow it in
@@ -6262,7 +7526,7 @@ export function ChartSurface({
       <div ref={setHostElement} className="aries-mobile-chart font-morinus-text">
         <div className="aries-mobile-chart-wheel">{canvas}</div>
         <div className="aries-mobile-chart-facts">
-          {!isMultiwheel && hasOverlayRows ? (
+          {showRightCorners && !isMultiwheel && hasOverlayRows ? (
             <>
               {overlayCorner({ ...NO_OVERLAY_SECTIONS, dayhour: overlaySections.dayhour }, FLOW_TEXT_START)}
               {overlayCorner({ ...NO_OVERLAY_SECTIONS, header: overlaySections.header }, FLOW_TEXT_START)}
@@ -6281,11 +7545,12 @@ export function ChartSurface({
     <div ref={setHostElement} className="font-morinus-text relative flex h-full w-full min-w-0 overflow-hidden">
       {canvas}
       {topLeftLines}
-      {!isMultiwheel && hasOverlayRows
+      {showRightCorners && !isMultiwheel && hasOverlayRows
         ? overlayCorner(overlaySections, { top: topEdgeInset, right: edgeInset })
         : null}
       {bottomLeftLines}
       {houseSystemLines}
+      {dashboardOtherCorner}
     </div>
   );
 }
@@ -6358,13 +7623,13 @@ function RightPaneStack({
   const eclipsesPane = useWorkspaceStore((s) => s.eclipsesPane);
   const closeEclipsesPane = useWorkspaceStore((s) => s.closeEclipsesPane);
   const pdPositionsPane = useWorkspaceStore((s) => s.pdPositionsPane);
-  const lunarMansionsPane = useWorkspaceStore((s) => s.lunarMansionsPane);
   const closePdPositionsPane = useWorkspaceStore((s) => s.closePdPositionsPane);
-  const closeLunarMansionsPane = useWorkspaceStore((s) => s.closeLunarMansionsPane);
   const calendarPane = useWorkspaceStore((s) => s.calendarPane);
   const closeCalendarPane = useWorkspaceStore((s) => s.closeCalendarPane);
   const featureCatalogPane = useWorkspaceStore((s) => s.featureCatalogPane);
   const closeFeatureCatalogPane = useWorkspaceStore((s) => s.closeFeatureCatalogPane);
+  const ephemerisControlsPane = useWorkspaceStore((s) => s.ephemerisControlsPane);
+  const closeEphemerisControlsPane = useWorkspaceStore((s) => s.closeEphemerisControlsPane);
 
   // --- Directions focus resolution (hooks stay above the early returns). ---
   // List row link = chart command only: a chart the user opened FROM a list row
@@ -6387,8 +7652,14 @@ function RightPaneStack({
     (activeDoc?.id === directionsPane.documentId ||
       activeDoc?.id === directionsCursorDocumentId ||
       activeDoc?.parentDocumentId === directionsPane.documentId);
+  // Over its own radix the list's cursor is the radix branch's PD time once a
+  // step (arrow keys, speculum, a PDs-in-Chart chart) has moved it.
+  const directionsRadixPdMoment = useDaemonWorkspaceStore((s) =>
+    directionsPane ? s.pdBranchMoments[directionsPane.documentId] ?? null : null,
+  );
   const directionsLiveFocusDatetime = directionsActiveDocBelongs
-    ? (chart?.document?.documentId === activeDoc?.id
+    ? (activeDoc?.id === directionsPane?.documentId ? directionsRadixPdMoment : null) ??
+      (chart?.document?.documentId === activeDoc?.id
         ? chart?.document?.symbolicTime?.signifiedDatetime ?? chart?.document?.displayDatetime
         : null) ??
       activeDoc?.symbolicTime?.signifiedDatetime ??
@@ -6571,6 +7842,14 @@ function RightPaneStack({
 
   if (featureCatalogPane) {
     return <FeatureCatalogPaneContent pane={featureCatalogPane} onClose={closeFeatureCatalogPane} />;
+  }
+
+  if (ephemerisControlsPane && activeDoc?.kind === "ephemeris" && activeDoc.id === ephemerisControlsPane.documentId) {
+    return (
+      <RightInspectorPaneFrame kind="ephemeris-controls">
+        <EphemerisViewControls documentId={ephemerisControlsPane.documentId} onClose={closeEphemerisControlsPane} />
+      </RightInspectorPaneFrame>
+    );
   }
 
   if (calendarPane) {
@@ -6763,6 +8042,7 @@ function RightPaneStack({
         <EclipsesView
           documentId={eclipsesPane.documentId}
           sourceName={eclipsesPane.sourceName}
+          sarosRequest={eclipsesPane.sarosRequest}
           onClose={closeEclipsesPane}
         />
       </RightInspectorPaneFrame>
@@ -6774,18 +8054,6 @@ function RightPaneStack({
       <RightInspectorPaneFrame kind="pd-positions">
         <PdPositionsView documentId={pdPositionsPane.documentId} sourceName={pdPositionsPane.sourceName}
           chart={chart} onClose={closePdPositionsPane} />
-      </RightInspectorPaneFrame>
-    );
-  }
-
-  if (lunarMansionsPane) {
-    return (
-      <RightInspectorPaneFrame kind="lunar-mansions">
-        <LunarMansionsView
-          documentId={lunarMansionsPane.documentId}
-          sourceName={lunarMansionsPane.sourceName}
-          onClose={closeLunarMansionsPane}
-        />
       </RightInspectorPaneFrame>
     );
   }
@@ -7139,7 +8407,9 @@ function overlayGlyphColor(
   glyph: OverlayInfoRow["glyphs"][number],
   palette: ChartPalette,
 ) {
-  return glyph.color ?? (
+  // The daemon's live role first, so a theme or palette change repaints the
+  // Day, Hour and lord glyphs as it repaints the wheel and the tables.
+  return semanticChartColor(glyph.colorRole, glyph.color) ?? (
     glyph.kind === "planet" && glyph.seId != null
       ? (palette.planets[glyph.seId] ?? palette.textDim)
       : palette.textDim

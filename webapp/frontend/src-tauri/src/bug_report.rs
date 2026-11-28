@@ -12,7 +12,7 @@ use tauri_plugin_dialog::DialogExt;
 
 const LOG_TAIL_BYTES: u64 = 64 * 1024;
 const MAX_EVENTS_PER_LOG: usize = 40;
-pub const ENABLED: bool = cfg!(any(windows, target_os = "macos"));
+pub const ENABLED: bool = cfg!(any(windows, target_os = "macos", target_os = "linux"));
 
 pub const WEBVIEW_DIAGNOSTICS: &str = r#"
 (function () {
@@ -80,6 +80,14 @@ fn native_event(line: &str) -> Option<String> {
             (
                 "failed to start aries daemon",
                 "Python daemon startup failed",
+            ),
+            (
+                "failed to spawn aries daemon",
+                "Python daemon could not be launched",
+            ),
+            (
+                "previous session ended without a clean exit",
+                "Previous session ended unexpectedly",
             ),
             (
                 "failed to open daemon ",
@@ -185,7 +193,11 @@ fn os_version() -> String {
             )
         })
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::diagnostics::linux_distribution()
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     String::new()
 }
 
@@ -220,6 +232,8 @@ fn collect_report(app: &AppHandle, description: &str) -> Result<String, String> 
     }
     let (system, webview_name) = if cfg!(windows) {
         ("Windows", "WebView2")
+    } else if cfg!(target_os = "linux") {
+        ("Linux", "WebKitGTK")
     } else {
         ("macOS", "WebKit")
     };
@@ -244,6 +258,9 @@ fn collect_report(app: &AppHandle, description: &str) -> Result<String, String> 
         }) {
             writeln!(report, "{webview_name} {version}").expect("write to string");
         }
+    }
+    if let Some(graphics) = crate::diagnostics::linux_graphics_summary() {
+        writeln!(report, "{graphics}").expect("write to string");
     }
     if !description.trim().is_empty() {
         writeln!(report, "\nWhat happened\n{}", description.trim()).expect("write to string");
@@ -339,6 +356,14 @@ mod tests {
         assert_eq!(
             native_event("[2026-11-09][11:30:01][aries_lib][ERROR] birth chart details"),
             None
+        );
+        assert_eq!(
+            native_event("[2026-11-21][19:40:02][aries_lib][ERROR] failed to spawn aries daemon: /home/person/x"),
+            Some("2026-11-21 19:40:02 UTC · Python daemon could not be launched".into())
+        );
+        assert_eq!(
+            native_event("[2026-11-21][19:40:03][aries_lib][WARN] previous session ended without a clean exit (started 2026-11-21 19:30:00Z 0.1.0)"),
+            Some("2026-11-21 19:40:03 UTC · Previous session ended unexpectedly".into())
         );
         assert_eq!(
             daemon_event("ValueError: secret chart contents"),

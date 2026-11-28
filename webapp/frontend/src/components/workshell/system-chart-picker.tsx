@@ -10,6 +10,7 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronRight,
+  PanelLeftClose,
   Pencil,
   Plus,
   RotateCcw,
@@ -47,6 +48,7 @@ import {
   listCollections,
   moveChartPickerRows,
   moveChartPickerRowsToNewCollection,
+  nestChartPickerCollection,
   renameChartPickerCollection,
   renameChartPickerRow,
   searchChartPickerRows,
@@ -69,8 +71,12 @@ import {
   loadChartPickerRows,
   replaceCachedChartPickerRows,
   shouldRefreshChartPickerRows,
+  subscribeChartPickerRows,
   syncChartPickerRowsFromStorage,
 } from "@/lib/chart-picker/rows-cache";
+import { matchesTagFilter, NO_TAG_FILTER, tagFilterActive, type TagFilter } from "@/lib/tags";
+import { useChartEventsStore } from "@/stores/chart-events-store";
+import { LibraryTagsButton, TagFilterDrawer, useLiveLibraryRows, useTagFilterLabel } from "./library-tags";
 import { perfNow, recordChartPerf } from "@/lib/chart/perf";
 import { resolveShellHost } from "@/lib/shell-host";
 import { safeShellUnlisten } from "@/lib/shell/unlisten";
@@ -90,7 +96,10 @@ import { useChartPickerWorkbenchStore, usePickerPreference, usePickerSession } f
 
 import { ChartSearchMultiChoice } from "./chart-search-multi-choice";
 import { ColumnResizeHandle, useResizableTableColumns } from "./resizable-table-columns";
-import { ListToggleDrawer } from "./list-controls";
+import { CollectionTree } from "./collection-tree";
+import { buildCollectionTree, expandCollectionSelection, flattenCollectionTree } from "@/lib/collection-tree";
+import { subscribeChartCollectionsChanged } from "@/lib/chart-picker/collections-events";
+import { sidebarRowPaddingLeft } from "@/lib/sidebar-tree-indent";
 import { LIST_BUTTON_PROPS } from "@/lib/list-tokens";
 
 type Mode = "open-radix" | "synastry-partner";
@@ -115,6 +124,7 @@ type CollectionDialogState =
       kind: "new";
       value: string;
       rows?: ChartPickerRow[];
+      parent?: string;
     }
   | {
       kind: "rename";
@@ -133,6 +143,7 @@ const COLUMN_DEFS: Array<{
   { key: "place", labelKey: "picker.colLocation" },
   { key: "gender", labelKey: "picker.colGender" },
   { key: "collection", labelKey: "picker.colCollection" },
+  { key: "tags", labelKey: "picker.colTags" },
   { key: "modified", labelKey: "picker.colModified" },
   { key: "lastOpened", labelKey: "picker.colLastOpened" },
 ];
@@ -319,6 +330,9 @@ export function SystemChartPicker({
     return () => window.removeEventListener("focus", restore);
   }, []);
   const [rows, setRows] = React.useState<ChartPickerRow[]>([]);
+  const liveRows = useLiveLibraryRows(rows);
+  const [tagFilter, setTagFilter] = React.useState<TagFilter>(NO_TAG_FILTER);
+  const [tagsOpen, setTagsOpen] = React.useState(false);
   const [directory, setDirectory] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
@@ -342,6 +356,10 @@ export function SystemChartPicker({
     });
   }, [setCollectionPaths]);
   const [collectionDrawerOpen, setCollectionDrawerOpen] = usePickerPreference("collectionDrawerOpen");
+  const [expandedCollectionPaths, setExpandedCollectionPaths] = usePickerPreference("expandedCollectionPaths");
+  const [collectionSectionOpen, setCollectionSectionOpen] = React.useState(true);
+  const [tagDrawerOpen, setTagDrawerOpen] = usePickerPreference("tagDrawerOpen");
+  const tagFilterLabel = useTagFilterLabel(tagFilter);
   const [collectionDialog, setCollectionDialog] = React.useState<CollectionDialogState | null>(null);
   const [collectionDialogError, setCollectionDialogError] = React.useState<string | null>(null);
   const [mutatingRows, setMutatingRows] = React.useState(false);
@@ -362,12 +380,16 @@ export function SystemChartPicker({
 
   const applyRowsPayload = React.useCallback(
     (payload: ChartPickerRowsPayload) => {
+      useChartEventsStore.getState().applyTagCatalog(payload.tagCatalog ?? [], payload.catalogVersion);
       setRows(payload.rows);
       setDirectory(payload.directory);
       setError(null);
     },
     [],
   );
+
+  // A tag edit (here, or from the Events Library section) swaps cached rows in place.
+  React.useEffect(() => subscribeChartPickerRows(applyRowsPayload), [applyRowsPayload]);
 
   React.useEffect(() => {
     prewarmPickerShellApi();
@@ -389,6 +411,13 @@ export function SystemChartPicker({
       });
     return () => controller.abort();
   }, []);
+
+  // Another window or surface changed the tree: swap it in place, selection and expansion kept.
+  React.useEffect(() => subscribeChartCollectionsChanged(() => {
+    void refreshCollections().catch((err) => {
+      console.warn("[chart-picker-collections-broadcast]", err);
+    });
+  }), [refreshCollections]);
 
   React.useLayoutEffect(() => {
     let cancelled = false;
@@ -453,14 +482,21 @@ export function SystemChartPicker({
     };
   }, [applyRowsPayload, rows.length]);
 
+  // Selecting a parent shows its own charts plus every descendant's.
+  const filterCollectionPaths = React.useMemo(
+    () => activeCollectionPaths === null ? null : expandCollectionSelection(collections, activeCollectionPaths),
+    [activeCollectionPaths, collections],
+  );
+
   const visibleRows = React.useMemo(() => {
     const q = deferredFilter.trim().toLowerCase();
     const excluded = new Set(excludeNames);
-    const base = rows.filter((row) => {
+    const base = liveRows.filter((row) => {
       if (excluded.has(row.name)) return false;
-      if (activeCollectionPaths !== null && !activeCollectionPaths.has(row.source)) {
+      if (filterCollectionPaths !== null && !filterCollectionPaths.has(row.source)) {
         return false;
       }
+      if (!matchesTagFilter(row.tags ?? [], tagFilter)) return false;
       if (!q) return true;
       return [
         row.name,
@@ -470,6 +506,7 @@ export function SystemChartPicker({
         row.place,
         genderLabel(t, row),
         row.collection,
+        ...(row.tags ?? []).map((tag) => tag.name),
         row.modified,
         row.lastOpened,
       ]
@@ -478,7 +515,7 @@ export function SystemChartPicker({
         .includes(q);
     });
     return sortRows(base, sort);
-  }, [rows, deferredFilter, sort, excludeNames, activeCollectionPaths, t]);
+  }, [liveRows, deferredFilter, sort, excludeNames, filterCollectionPaths, tagFilter, t]);
 
   const controlHeight = useThemeStore(
     (state) => state.theme?.appTokens["--aries-control-height"] ?? "",
@@ -562,19 +599,9 @@ export function SystemChartPicker({
     return null;
   }, [collectionDialog, menuCollections, t]);
 
-  const toggleCollectionFilter = React.useCallback(
-    (collection: ChartCollection, active: boolean) => {
-      setActiveCollectionPaths((current) => {
-        const next =
-          current === null
-            ? new Set(menuCollections.map((item) => item.path))
-            : new Set(current);
-        if (active) next.add(collection.path);
-        else next.delete(collection.path);
-        return next.size === menuCollections.length ? null : next;
-      });
-    },
-    [menuCollections, setActiveCollectionPaths],
+  const menuCollectionNodes = React.useMemo(
+    () => flattenCollectionTree(buildCollectionTree(menuCollections)),
+    [menuCollections],
   );
 
   const selectRow = React.useCallback(
@@ -864,7 +891,7 @@ export function SystemChartPicker({
         const moveTargets = collectionDialog.rows ?? [];
         const result = moveTargets.length
           ? await moveChartPickerRowsToNewCollection(moveTargets, name)
-          : await createChartPickerCollection(name);
+          : await createChartPickerCollection(name, undefined, collectionDialog.parent ?? null);
         if (moveTargets.length) {
           refreshRows(result.rows);
         } else {
@@ -924,6 +951,63 @@ export function SystemChartPicker({
     t,
   ]);
 
+  const [collectionTreeError, setCollectionTreeError] = React.useState<string | null>(null);
+
+  // Optimistic: the tree moves at once; the daemon's list reconciles or the move reverts.
+  const nestCollection = React.useCallback((source: string, parent: string | null) => {
+    let previous: ChartCollection[] = [];
+    setCollectionTreeError(null);
+    setCollections((current) => {
+      previous = current;
+      return current.map((collection) =>
+        collection.path === source ? { ...collection, parentPath: parent } : collection,
+      );
+    });
+    if (parent && !expandedCollectionPaths.includes(parent)) {
+      setExpandedCollectionPaths((paths) => [...paths, parent]);
+    }
+    nestChartPickerCollection(source, parent)
+      .then((result) => setCollections(result.collections))
+      .catch((err) => {
+        console.warn("[chart-picker-collection-nest]", err);
+        setCollections(previous);
+        setCollectionTreeError(t("picker.collectionChangeFailed"));
+      });
+  }, [expandedCollectionPaths, setExpandedCollectionPaths, t]);
+
+  const renameCollectionInPlace = React.useCallback(async (path: string, name: string) => {
+    if (mutatingRows) return;
+    setCollectionTreeError(null);
+    const folded = normalizedCollectionName(name).toLocaleLowerCase();
+    if (menuCollections.some((collection) => collection.path !== path && collection.name.toLocaleLowerCase() === folded)) {
+      setCollectionTreeError(t("picker.collectionNameExists"));
+      return;
+    }
+    setMutatingRows(true);
+    try {
+      const result = await renameChartPickerCollection(path, name);
+      refreshRows(result.rows);
+      setCollections((current) =>
+        current.map((collection) => (collection.path === result.source ? result.collection : collection)),
+      );
+      setActiveCollectionPaths((current) => {
+        if (current === null || !current.has(result.source)) return current;
+        const next = new Set(current);
+        next.delete(result.source);
+        next.add(result.destination);
+        return next;
+      });
+      void refreshCollections().catch((err) => {
+        console.warn("[chart-picker-collections-refresh]", err);
+      });
+    } catch (err) {
+      console.warn("[chart-picker-collection-mutation]", err);
+      setCollectionTreeError(t("picker.collectionChangeFailed"));
+    } finally {
+      setMutatingRows(false);
+    }
+  }, [menuCollections, mutatingRows, refreshCollections, refreshRows, setActiveCollectionPaths, t]);
+
   const deleteSelected = React.useCallback(() => deleteRows(selectedRows), [deleteRows, selectedRows]);
 
   const contextRows = React.useMemo(() => {
@@ -942,6 +1026,10 @@ export function SystemChartPicker({
         target?.tagName === "TEXTAREA" ||
         target?.isContentEditable;
       if (editing && event.key !== "Escape") return;
+      // The collection tree owns its arrows, Enter/F2 rename and Delete.
+      if (target?.closest("[data-collection-tree]") && event.key !== "Escape") return;
+      // The tag chooser closes itself on Escape; the picker stays open.
+      if (tagsOpen) return;
       if (event.key === "Escape") {
         if (renameDialog) {
           setRenameDialog(null);
@@ -989,6 +1077,7 @@ export function SystemChartPicker({
     renameDialog,
     deleteDialog,
     collectionDialog,
+    tagsOpen,
   ]);
 
   const canOpen = selectedRows.length > 0;
@@ -1007,7 +1096,7 @@ export function SystemChartPicker({
       {persistenceError ? <div role="alert" className="px-[var(--aries-pane-content-padding)] text-destructive">{t("picker.preferencesFailed")}</div> : null}
       {view === "list" ? (
         <>
-          <header data-slot="dialog-header" data-tauri-drag-region="" className="flex shrink-0 items-center gap-[var(--aries-pane-control-gap-x)] border-b border-border/40 px-[var(--aries-dialog-padding)] pb-[var(--aries-pane-header-padding-y)] pt-[var(--aries-dialog-padding)] select-none">
+          <header data-slot="dialog-header" data-tauri-drag-region="" className="flex shrink-0 items-center gap-[var(--aries-pane-control-gap-x)] border-b border-border/40 px-[var(--aries-pane-wide-inset)] py-[var(--aries-dialog-section-padding-y)] select-none">
             <h1 data-tauri-drag-region="" className="min-w-0 flex-1 truncate text-[length:var(--aries-font-size-large)] font-medium tracking-tight">
               {directory || t("picker.chartCollections")}
             </h1>
@@ -1022,7 +1111,7 @@ export function SystemChartPicker({
               <X />
             </Button>
           </header>
-          <div className="flex shrink-0 items-center gap-[var(--aries-pane-title-gap)] px-[var(--aries-pane-wide-inset)] pb-[var(--aries-pane-header-padding-y)]">
+          <div className="flex shrink-0 items-center gap-[var(--aries-pane-title-gap)] px-[var(--aries-pane-wide-inset)] py-[var(--aries-pane-header-padding-y)]">
             <div className="relative w-[var(--aries-control-search-width)]">
               <Search className="pointer-events-none absolute left-[var(--aries-control-padding-x-compact)] top-1/2 size-[var(--aries-control-icon-size)] -translate-y-1/2 text-muted-foreground" />
               <Input
@@ -1040,46 +1129,91 @@ export function SystemChartPicker({
             >
               {t("picker.collectionFilter")}: {activeCollectionLabel}
             </Button>
-            <div className="text-[length:var(--aries-font-size-base)] text-muted-foreground">
+            <Button
+              type="button"
+              {...LIST_BUTTON_PROPS.command}
+              onClick={() => setTagDrawerOpen((open) => !open)}
+              aria-expanded={tagDrawerOpen}
+              aria-pressed={tagFilterActive(tagFilter)}
+              className="min-w-0 max-w-[var(--aries-control-search-width)]"
+            >
+              <span className="truncate">{tagFilterLabel ? `${t("chartEvents.tags")}: ${tagFilterLabel}` : t("chartEvents.tags")}</span>
+            </Button>
+            <div className="shrink-0 whitespace-nowrap tabular-nums text-[length:var(--aries-font-size-base)] text-muted-foreground">
               {t("picker.rowCount", { visible: visibleRows.length, total: rows.length })}
               {selectedRows.length ? t("picker.selectedSuffix", { count: selectedRows.length }) : ""}
             </div>
           </div>
-          {collectionDrawerOpen ? (
+          {tagDrawerOpen ? (
             <div className="shrink-0 px-[var(--aries-pane-wide-inset)] pb-[var(--aries-pane-header-padding-y)]">
-              <ListToggleDrawer
-                label={t("picker.collectionFilter")}
-                items={menuCollections.map((collection) => ({
-                  ...collection,
-                  id: collection.path,
-                  label: collection.name,
-                  marker: String(collection.count),
-                }))}
-                isActive={(collection) =>
-                  activeCollectionPaths === null ||
-                  activeCollectionPaths.has(collection.path)
-                }
-                onToggle={toggleCollectionFilter}
-                deselectAllLabel={t("listFilters.deselectAll")}
-                selectAllLabel={t("listFilters.selectAll")}
-                onDeselectAll={() => setActiveCollectionPaths(new Set())}
-                onSelectAll={() => setActiveCollectionPaths(null)}
-                actions={[
-                  {
-                    id: "new-collection",
-                    label: t("picker.newCollectionMenu"),
-                    icon: <Plus className="size-[var(--aries-control-icon-size)]" />,
-                    onClick: () => {
-                      setCollectionDialog({ kind: "new", value: "" });
-                      setCollectionDialogError(null);
-                    },
-                  },
-                ]}
-              />
+              <TagFilterDrawer rows={liveRows} value={tagFilter} onChange={setTagFilter}
+                onNewTag={() => setTagsOpen(true)} newTagDisabled={!selectedRows.length || mutatingRows} />
             </div>
           ) : null}
 
-          <main ref={listRef} className="mx-[var(--aries-pane-wide-inset)] min-h-0 flex-1 overflow-auto border border-border bg-background">
+          <div className="mx-[var(--aries-pane-wide-inset)] flex min-h-0 flex-1 gap-[var(--aries-pane-title-gap)]">
+          {collectionDrawerOpen ? (
+            <aside className="flex w-[var(--aries-control-search-width)] shrink-0 flex-col overflow-y-auto">
+              <div className="flex h-[var(--aries-sidebar-section-header-height)] shrink-0 items-center gap-[var(--aries-control-gap-compact)]">
+                <button
+                  type="button"
+                  className="flex h-full min-w-0 flex-1 items-center gap-[var(--aries-control-gap-compact)] rounded-[var(--morinus-row-radius)] text-left text-[length:var(--aries-font-size-base)] text-[color:var(--aries-text-muted)] hover:bg-[color:var(--aries-sidebar-row-soft)]"
+                  style={{ paddingLeft: sidebarRowPaddingLeft(0) }}
+                  aria-expanded={collectionSectionOpen}
+                  onClick={() => setCollectionSectionOpen((open) => !open)}
+                >
+                  {collectionSectionOpen ? (
+                    <ChevronDown className="size-[var(--aries-sidebar-action-icon-size)] shrink-0" />
+                  ) : (
+                    <ChevronRight className="size-[var(--aries-sidebar-action-icon-size)] shrink-0" />
+                  )}
+                  <span className="min-w-0 truncate">{t("picker.collectionTree.heading")}</span>
+                </button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("picker.newCollectionMenu")}
+                  title={t("picker.newCollectionMenu")}
+                  onClick={() => {
+                    setCollectionDialog({ kind: "new", value: "" });
+                    setCollectionDialogError(null);
+                  }}
+                >
+                  <Plus className="size-[var(--aries-control-icon-size)]" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("picker.collectionTree.hide")}
+                  title={t("picker.collectionTree.hide")}
+                  onClick={() => setCollectionDrawerOpen(false)}
+                >
+                  <PanelLeftClose className="size-[var(--aries-control-icon-size)]" />
+                </Button>
+              </div>
+              {collectionTreeError ? (
+                <div role="alert" className="px-[var(--morinus-row-pad-x)] text-[length:var(--aries-font-size-small)] text-destructive">
+                  {collectionTreeError}
+                </div>
+              ) : null}
+              {collectionSectionOpen ? (
+                <CollectionTree
+                  collections={menuCollections}
+                  selectedPaths={activeCollectionPaths}
+                  onSelectionChange={(paths) => setActiveCollectionPaths(paths === null ? null : new Set(paths))}
+                  expandedPaths={expandedCollectionPaths}
+                  onExpandedChange={setExpandedCollectionPaths}
+                  onNest={collections.length ? nestCollection : undefined}
+                  onRename={(path, name) => void renameCollectionInPlace(path, name)}
+                  onNewInside={(parent) => {
+                    setCollectionDialog({ kind: "new", value: "", parent });
+                    setCollectionDialogError(null);
+                  }}
+                />
+              ) : null}
+            </aside>
+          ) : null}
+          <main ref={listRef} className="min-h-0 min-w-0 flex-1 overflow-auto border border-border bg-background">
             {loading ? (
               <div className="px-[var(--aries-pane-content-padding)] py-[var(--aries-pane-state-padding)] text-[length:var(--aries-font-size-small)] text-muted-foreground">
                 {t("picker.loadingCharts")}
@@ -1230,11 +1364,12 @@ export function SystemChartPicker({
                         {t("picker.newCollectionMenu")}
                       </ContextMenuItem>
                       <ContextMenuSeparator />
-                      {menuCollections.map((collection) => (
+                      {menuCollectionNodes.map(({ item: collection, depth }) => (
                         <ContextMenuItem
                           key={collection.path}
                           disabled={contextRows.every((row) => row.source === collection.path)}
                           onClick={() => void moveRows([...contextRows], collection.path)}
+                          style={depth ? { paddingLeft: sidebarRowPaddingLeft(depth) } : undefined}
                         >
                           <span className="min-w-0 flex-1 truncate">{collection.name}</span>
                           <span className="tabular-nums text-muted-foreground">{collection.count}</span>
@@ -1242,6 +1377,13 @@ export function SystemChartPicker({
                       ))}
                     </ContextMenuSubContent>
                   </ContextMenuSub>
+                  <ContextMenuItem
+                    disabled={contextRow === null || !contextRows.some((row) => row.chartId) || mutatingRows}
+                    // Let the menu close and restore focus before the footer's tag chooser opens.
+                    onClick={() => { window.setTimeout(() => setTagsOpen(true), 0); }}
+                  >
+                    {t("chartEvents.tags")}
+                  </ContextMenuItem>
                   <ContextMenuSeparator />
                   <ContextMenuItem
                     onClick={() => void deleteRows(contextRows)}
@@ -1254,8 +1396,12 @@ export function SystemChartPicker({
               </ContextMenu>
             )}
           </main>
+          </div>
 
           <footer className="flex shrink-0 items-center justify-end gap-[var(--aries-pane-title-gap)] px-[var(--aries-pane-wide-inset)] py-[var(--aries-pane-title-gap)]">
+            <div className="mr-auto">
+              <LibraryTagsButton rows={selectedRows} open={tagsOpen} onOpenChange={setTagsOpen} disabled={mutatingRows} />
+            </div>
             {canSynastry ? (
               <Button
                 variant="outline"
@@ -1577,6 +1723,7 @@ function PickerRow({
       <TableCell className="px-[var(--aries-control-padding-x-compact)]">{row.place}</TableCell>
       <TableCell className="whitespace-nowrap px-[var(--aries-control-padding-x-compact)]">{genderLabel(t, row)}</TableCell>
       <TableCell className="px-[var(--aries-control-padding-x-compact)]">{row.collection}</TableCell>
+      <TableCell className="px-[var(--aries-control-padding-x-compact)]">{row.tags?.map((tag) => tag.name).join(", ")}</TableCell>
       <TableCell className="whitespace-nowrap px-[var(--aries-control-padding-x-compact)] tabular-nums">{row.modified}</TableCell>
       <TableCell className="whitespace-nowrap px-[var(--aries-control-padding-x-compact)] tabular-nums">{row.lastOpened}</TableCell>
     </TableRow>
@@ -2167,8 +2314,10 @@ function sortRows(rows: ChartPickerRow[], sort: SortState): ChartPickerRow[] {
     });
     return sorted;
   }
+  const sortValue = (row: ChartPickerRow) => sort.column === "tags"
+    ? (row.tags ?? []).map((tag) => tag.name).join(", ") : row[sort.column];
   sorted.sort((a, b) => {
-    const value = compareValues(a[sort.column], b[sort.column]);
+    const value = compareValues(sortValue(a), sortValue(b));
     return sort.ascending ? value : -value;
   });
   return sorted;

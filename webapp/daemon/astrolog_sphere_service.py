@@ -25,6 +25,7 @@ import common
 import houses
 import mtexts
 import planets
+import untimed_chart
 import util
 from webapp.daemon.astrolabe_service import (
     _body_color_hex,
@@ -61,6 +62,7 @@ _HOUSE_SYSTEM_LABELS = {
     "B": "Alcabitus",
     "O": "Porphyrius",
     "N": "Whole Sign",
+    "Z": "Whole Sign",
 }
 
 # mtexts keys for the house-system labels that are common nouns (translatable);
@@ -70,6 +72,7 @@ _HOUSE_SYSTEM_LABEL_KEYS = {
     "W": "HSWholeSign",
     "F": "HSFortuneWholeSign",
     "N": "HSWholeSign",
+    "Z": "HSWholeSign",
     "Q": "HSTrueAscendant",
 }
 
@@ -391,6 +394,11 @@ class AstrologSphereService:
             return self._build(radix, display_opts, float(rotation), float(tilt))
 
     def _build(self, chrt, opts, rotation: float, tilt: float) -> dict:
+        # The sphere is the chart's local horizon and meridian at its RAMC:
+        # off for an untimed chart ('mundane_view'); the view shows why.
+        unavailable = untimed_chart.unavailable_payload("mundane_view", chrt)
+        if unavailable is not None:
+            return unavailable
         latitude = float(chrt.place.lat)
         longitude = float(chrt.place.lon)
         ramc = float(chrt.houses.ascmc2[houses.Houses.MC][houses.Houses.RA])

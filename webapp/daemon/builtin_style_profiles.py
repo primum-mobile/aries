@@ -26,6 +26,7 @@ THEME_SIGNAL_COLORS = {
     "NASA Atlas": (221, 8, 6),
     "Astro Zone": (17, 43, 205),
     "Neo Tokyo": (221, 8, 6),
+    "Neo Tokyo Night": (255, 118, 101),
     "Starved Rock": (68, 164, 172),
     "Taurus": (185, 230, 180),
     "Nocturne": (67, 220, 150),

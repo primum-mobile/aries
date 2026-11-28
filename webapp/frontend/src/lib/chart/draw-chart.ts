@@ -1,4 +1,4 @@
-import { drawingAngles, drawingCusps, finitePointAngle, mundaneHouseBand, pointAngle, positionSignGlyph, positionSignIndex, referenceScaleFrame } from "./chart-coordinates";
+import { drawingAngles, drawingCusps, finitePointAngle, mundaneHouseBand, pointAngle, positionSignGlyph, positionSignIndex, referenceScaleFrame, zodiacalGhostMarks, zodiacalGhostPlacements, type ZodiacalGhostGeometry } from "./chart-coordinates";
 import { resolveWheelArrowGeometry } from "./wheel-render-style";
 import { hasRelationshipCornerInformation, informationDisplayChart, informationCornerClass, traditionalCenterInformationGeometry } from "./chart-overlay-lines";
 import { ringEnabled, type WheelRingArchetypeId } from "./wheel-composition";
@@ -17,8 +17,11 @@ import { CanvasDraw, polar, type LineOpts, type TextOpts } from "./canvas-draw";
 import { radialInkGapDistance, type InkContour } from "./text-ink-gap";
 import { fitOuterLabelPrefix, outerLabelCandidates } from "./outer-label-names";
 import { DEFAULT_MORINUS_TEXT_FONT } from "./chart-fonts";
+import { DEFAULT_SYMBOL_FONT, SYMBOL_FONT_SAMPLE_TEXT, fontStackFamilies, glyphSetFaceSettled, isAssetGlyphSetFamily } from "./symbol-font";
+import { layoutBiwheel, paintBiwheelGroup, type BiwheelAngleId, type BiwheelBody, type BiwheelClassicFrame, type BiwheelLinePaint, type BiwheelInput, type BiwheelLayout, type BiwheelMeasure } from "./biwheel-style-wheel";
+import { normalizeBiwheelStyle, resolveBiwheelDesign, type BiwheelStyleId } from "./biwheel-style-params";
 import { VINTAGE_LINE_CLASSES, VINTAGE_MAGAZINE, VINTAGE_TEXT_CLASSES, canvasInkMeasure, layoutVintageWheel, paintVintageDynamic, paintVintageGeometry, type VintageAspect, type VintageClassOverrides, type VintageLineClass, type VintageLineOverride, type VintageMeasure, type VintageTextClass, type VintageTextOverride, type VintageWheelInput, type VintageWheelLayout } from "./vintage-magazine-wheel";
-import { profiledPlanetColor } from "./palette";
+import { mixPaletteColorsOklab, profiledPlanetColor } from "./palette";
 import {
   fillTextureMipChain,
   selectFillTextureLevelIndex,
@@ -29,11 +32,11 @@ import {
   resolveMinorDignityDecoration,
   triplicityElementColor,
   type MinorDignityDecoration,
-  projectWheelAuthoringStyle,
+  projectWheelAuthoringStyle as projectWheelAuthoringStyleUncached,
   resolveWheelLinePaint,
   resolveWheelFillPaint,
   resolveWheelOverlayMetrics,
-  resolveWheelRingSet,
+  resolveWheelRingSet as resolveWheelRingSetUncached,
   resolveWheelRenderStyle,
   resolveWheelContentSizingReference,
   resolveWheelBandGlyphSize,
@@ -44,7 +47,7 @@ import {
   resolveWheelSecondaryRingClassIds,
   resolveWheelStrokeMetrics,
   resolveMorinusStroke,
-  resolveWheelTypographyMetrics,
+  resolveWheelTypographyMetrics as resolveWheelTypographyMetricsUncached,
   resolveWheelTypographyPaint,
   subdivisionGlyphColor,
   type WheelRenderStyle,
@@ -56,6 +59,7 @@ import {
   type WheelAuthoringTypographyClass,
   type WheelChartOverlayClass,
   type WheelLinePaintRole,
+  WHEEL_PAINTED_RING_ROLES,
   type WheelRenderStyleSource,
   type WheelRingSet,
   type WheelTypographyProfile,
@@ -215,8 +219,57 @@ function isOuterGlyphFamily(family: string): boolean {
   return PROJECTED_GLYPH_FAMILIES.has(family)
     || OUTER_BODY_GLYPH_FAMILIES.has(family);
 }
-let bodyShiftCache = new WeakMap<Chart, Map<string, Map<LayoutKey, number>>>();
-let bodyLayoutCache = new WeakMap<Chart, Map<string, BodyLayout>>();
+// Body collision layouts are keyed by chart content, not chart identity: a
+// transit step brings a new radix object with identical content, and its
+// spread must not be solved again. Outer map: body chart content, then the
+// framework chart's content; inner map: the per-call geometry key.
+type ChartContentCache<V> = Map<string, Map<string, Map<string, V>>>;
+let bodyShiftCache: ChartContentCache<Map<LayoutKey, number>> = new Map();
+let bodyLayoutCache: ChartContentCache<BodyLayout> = new Map();
+const CHART_CONTENT_CACHE_BOUND = 16;
+
+/** Chart fields body layout never reads (aspect, star, midpoint and caption
+ * data). Every other field, including any added later, enters the key. */
+const BODY_LAYOUT_IGNORED_CHART_FIELDS = new Set<string>([
+  "aspects", "bodyAspects", "bodyAspectRefs", "clickAspectFlags", "drishti",
+  "fixedStars", "midpoints", "surveilMarks", "arabicParts", "meta", "overlay",
+]);
+const bodyLayoutSignatures = new WeakMap<Chart, string>();
+
+/** Exact content signature of everything body layout can read from a chart. */
+function bodyLayoutChartSignature(chart: Chart): string {
+  let signature = bodyLayoutSignatures.get(chart);
+  if (signature === undefined) {
+    const read: Record<string, unknown> = {};
+    for (const [field, value] of Object.entries(chart)) {
+      if (!BODY_LAYOUT_IGNORED_CHART_FIELDS.has(field)) read[field] = value;
+    }
+    signature = exactKey(read);
+    bodyLayoutSignatures.set(chart, signature);
+  }
+  return signature;
+}
+
+function chartContentCache<V>(
+  caches: ChartContentCache<V>,
+  chart: Chart,
+  frameworkChart: Chart,
+): Map<string, V> {
+  const chartKey = bodyLayoutChartSignature(chart);
+  // Most calls lay a chart out against itself; skip the second signature.
+  const frameworkKey = frameworkChart === chart ? "" : bodyLayoutChartSignature(frameworkChart);
+  let byFramework = caches.get(chartKey);
+  if (!byFramework) {
+    byFramework = new Map();
+    boundedMapSet(caches, chartKey, byFramework, CHART_CONTENT_CACHE_BOUND);
+  }
+  let cache = byFramework.get(frameworkKey);
+  if (!cache) {
+    cache = new Map();
+    boundedMapSet(byFramework, frameworkKey, cache, CHART_CONTENT_CACHE_BOUND);
+  }
+  return cache;
+}
 let bodyLeaderObstacles = new WeakMap<Map<LayoutKey, number>, Map<string, Bounds[]>>();
 let outerNumberLayouts = new WeakMap<Map<LayoutKey, number>, Map<string, Map<BodyKey, OuterNumberLabel>>>();
 let outerItemNumberLayouts = new WeakMap<object, Map<string, Map<OuterRingItem, OuterNumberLabel>>>();
@@ -250,6 +303,118 @@ let cachedStyleRevision: DrawOptions["styleRevision"];
 let hitTextMeasureCanvas: HTMLCanvasElement | null = null;
 let hitTextInkMeasurer: CanvasDraw | null = null;
 
+/** Exact cache key: numbers at full precision; NaN, ±Infinity and -0 stay distinct. */
+function exactKey(value: unknown): string {
+  return JSON.stringify(value, (_key, entry: unknown) =>
+    typeof entry === "number" && (!Number.isFinite(entry) || Object.is(entry, -0))
+      ? `\u0000num:${Object.is(entry, -0) ? "-0" : String(entry)}`
+      : entry);
+}
+
+function freezeCachedInDev<T>(value: T): T {
+  // Cached setup values are shared by every layer and step. Development
+  // builds freeze them so an accidental mutation fails at its source.
+  if (process.env.NODE_ENV === "production") return value;
+  const visit = (entry: unknown) => {
+    if (!entry || typeof entry !== "object" || Object.isFrozen(entry)) return;
+    Object.freeze(entry);
+    for (const child of Object.values(entry as Record<string, unknown>)) visit(child);
+  };
+  visit(value);
+  return value;
+}
+
+/*
+ * Per-layer wheel setup (projection, ring set, bands, typography) is a pure
+ * function of the immutable resolved style and the geometry input. A time step
+ * changes neither, so every layer, hit pass and step reuses one solve. The
+ * style is keyed by identity only when frozen (resolved styles are deep-frozen
+ * and memoized by the canvas); the geometry input, whose options arrive as a
+ * new object each step, is keyed by content.
+ */
+const projectedStyleCache = new WeakMap<WheelRenderStyle, Map<string, WheelRenderStyle>>();
+const wheelRingSetCache = new WeakMap<WheelRenderStyle, Map<string, {
+  ringset: Readonly<WheelRingSet>;
+  bands?: readonly ResolvedWheelBand[];
+}>>();
+const wheelTypographyCache = new WeakMap<WheelRenderStyle, Map<string, ResolvedWheelTypographyMetrics>>();
+const WHEEL_SETUP_CACHE_BOUND = 8;
+
+function styleScopedCache<V>(
+  caches: WeakMap<WheelRenderStyle, Map<string, V>>,
+  style: WheelRenderStyle,
+): Map<string, V> {
+  let cache = caches.get(style);
+  if (!cache) {
+    cache = new Map();
+    caches.set(style, cache);
+  }
+  return cache;
+}
+
+export function cachedProjectedWheelStyle(
+  style: WheelRenderStyle,
+  targetWheelRadius: number,
+  profile: WheelTypographyProfile,
+): WheelRenderStyle {
+  if (!Object.isFrozen(style)) return projectWheelAuthoringStyleUncached(style, targetWheelRadius, profile);
+  const cache = styleScopedCache(projectedStyleCache, style);
+  const key = exactKey([targetWheelRadius, profile]);
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const result = projectWheelAuthoringStyleUncached(style, targetWheelRadius, profile);
+  boundedMapSet(cache, key, result, WHEEL_SETUP_CACHE_BOUND);
+  return result;
+}
+
+function wheelRingSetEntry(style: WheelRenderStyle, input: WheelGeometryInput) {
+  if (!Object.isFrozen(style)) return null;
+  const cache = styleScopedCache(wheelRingSetCache, style);
+  const key = exactKey(input);
+  let entry = cache.get(key);
+  if (!entry) {
+    entry = {ringset: freezeCachedInDev(resolveWheelRingSetUncached(style, input))};
+    boundedMapSet(cache, key, entry, WHEEL_SETUP_CACHE_BOUND);
+  }
+  return entry;
+}
+
+export function cachedWheelRingSet(style: WheelRenderStyle, input: WheelGeometryInput): Readonly<WheelRingSet> {
+  return wheelRingSetEntry(style, input)?.ringset ?? resolveWheelRingSetUncached(style, input);
+}
+
+/** Bands of the cached ring set for the same style and input. */
+export function cachedWheelBands(style: WheelRenderStyle, input: WheelGeometryInput): readonly ResolvedWheelBand[] {
+  const entry = wheelRingSetEntry(style, input);
+  if (!entry) return resolveWheelBandLayout(style, input, resolveWheelRingSetUncached(style, input)).bands;
+  entry.bands ??= freezeCachedInDev(resolveWheelBandLayout(style, input, entry.ringset).bands);
+  return entry.bands;
+}
+
+export function cachedWheelTypographyMetrics(
+  style: WheelRenderStyle,
+  profile: WheelTypographyProfile,
+  maxRadius: number,
+  geometryInput?: Pick<WheelGeometryInput, "mode" | "hasOuterRing" | "outerRingMode">,
+): ResolvedWheelTypographyMetrics {
+  if (!Object.isFrozen(style)) return resolveWheelTypographyMetricsUncached(style, profile, maxRadius, geometryInput);
+  const cache = styleScopedCache(wheelTypographyCache, style);
+  // The solver reads only mode and hasOuterRing from the geometry input.
+  const key = exactKey([profile, maxRadius, geometryInput?.mode ?? null, geometryInput?.hasOuterRing ?? null]);
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const result = freezeCachedInDev(resolveWheelTypographyMetricsUncached(style, profile, maxRadius, geometryInput));
+  boundedMapSet(cache, key, result, WHEEL_SETUP_CACHE_BOUND);
+  return result;
+}
+
+// Every paint layer, hit pass and adapter in this file resolves setup through
+// the cached forms under the shared production names.
+const projectWheelAuthoringStyle = cachedProjectedWheelStyle;
+const resolveWheelRingSet = cachedWheelRingSet;
+const resolveWheelTypographyMetrics = cachedWheelTypographyMetrics;
+
+
 function measuredInkBounds(draw: TextMeasurer, text: string, opts: TextOpts, origin: Bounds): Bounds {
   let ink = draw.textbounds?.(text, opts);
   if (!ink && typeof document !== "undefined") {
@@ -273,8 +438,8 @@ function measuredInkContour(draw: TextMeasurer, text: string, opts: TextOpts): I
 function applyStyleRevision(styleRevision: DrawOptions["styleRevision"]): void {
   if (styleRevision === undefined || styleRevision === cachedStyleRevision) return;
   cachedStyleRevision = styleRevision;
-  bodyShiftCache = new WeakMap();
-  bodyLayoutCache = new WeakMap();
+  bodyShiftCache = new Map();
+  bodyLayoutCache = new Map();
   bodyLeaderObstacles = new WeakMap();
   outerNumberLayouts = new WeakMap();
   outerItemNumberLayouts = new WeakMap();
@@ -296,6 +461,15 @@ function cacheNumber(value: number): string {
 
 function cachePoint(point: Pt): string {
   return `${cacheNumber(point[0])},${cacheNumber(point[1])}`;
+}
+
+/** Full-precision key part, for caches that live across time steps. */
+function exactCacheNumber(value: number): string {
+  return Object.is(value, -0) ? "-0" : String(value);
+}
+
+function exactCachePoint(point: Pt): string {
+  return `${exactCacheNumber(point[0])},${exactCacheNumber(point[1])}`;
 }
 
 function boundedMapSet<K, V>(map: Map<K, V>, key: K, value: V, max = 64): void {
@@ -379,7 +553,18 @@ function angleArrowheadsVisible(chart: Chart): boolean {
 }
 
 function cusplessAscMcLabelsVisible(chart: Chart): boolean {
-  return chart.options.showCusplessAscMcLabels !== false;
+  return !fixedZodiacWheel(chart) && chart.options.showCusplessAscMcLabels !== false;
+}
+
+/** The "None" house system: 15° Aries fixed on the left and no angles drawn,
+ * so stepping time moves only the bodies. House-built layouts (House Wheel,
+ * Cusp Wheel, ascensional scenes) keep their own frame. */
+/** Longitude a fixed-zodiac wheel seats at the left edge: mid-Aries keeps the
+ * sign band symmetric about the horizontal (Aries above and below the axis). */
+const FIXED_ZODIAC_LEFT_LONGITUDE = 15;
+
+function fixedZodiacWheel(chart: Chart): boolean {
+  return chart.options.fixedZodiacWheel === true && !chart.coordinateFrame && !isCuspBandWheel(chart);
 }
 
 // Continuous proportional scaling — port of graphchart.py:_scaled_line_w
@@ -651,10 +836,6 @@ function bodyColor(
   return planet?.color ?? palette.positions;
 }
 
-function snappedGlyphBounds(bounds: Bounds): Bounds {
-  return { ...bounds, x: Math.round(bounds.x), y: Math.round(bounds.y) };
-}
-
 function bodyMinorDignityDecoration(
   chart: Chart,
   planet: ChartPlanet | undefined,
@@ -673,7 +854,7 @@ function bodyMinorDignityDecoration(
   const motionBounds = planet.motion ? resolveMotionMarkerBounds(draw, planet.motion, font,
     motionMarkerSize(chart, planet.motion, outer ? typography.outerMotionSize : typography.motionSize, outer),
     style, outer ? "bodies.outer.motion" : "bodies.inner.motion", bounds, size) : undefined;
-  const ink = measuredInkBounds(draw, glyph, paintOpts, snappedGlyphBounds(bounds));
+  const ink = measuredInkBounds(draw, glyph, paintOpts, bounds);
   return resolveMinorDignityDecoration(planet, ink, size,
     { font, dignityColor: style.palette.domicil,
       triplicityColor: triplicityElementColor(planet.primaryTriplicityElement, style.palette,
@@ -779,10 +960,27 @@ function semanticLinePaint(
   baseWidth: number,
   defaults: Omit<LineOpts, "fill" | "width"> = {},
   authoringClass?: WheelAuthoringLineClass,
+  zodiacFurnitureOf?: Chart,
 ): ReturnType<typeof resolveWheelLinePaint> & Pick<LineOpts, "pixelSnap"> {
   const paint = resolveWheelLinePaint(style, role, baseWidth, defaults, authoringClass);
-  return role === "angle" ? { ...paint, pixelSnap: false } : paint;
+  // Glyph stability under steps: a ring
+  // concentric with the wheel centre is fixed furniture and keeps the pixel
+  // grid; every other line (cusp, angle, leader, tick, spoke, aspect) turns
+  // with time and is stroked at its exact point, so it moves with its glyph.
+  // Zodiac furniture names its chart: it is still on a fixed-zodiac wheel.
+  if ((WHEEL_PAINTED_RING_ROLES as readonly string[]).includes(role)) return paint;
+  return { ...paint, ...(zodiacFurnitureOf ? zodiacFurnitureSnap(zodiacFurnitureOf) : { pixelSnap: false }) };
 }
+
+/** Zodiac furniture (spokes, ticks, term/decan boundaries, sign/term/decan
+ * glyphs) turns on a time step whenever the frame follows the Ascendant; on a
+ * fixed-zodiac wheel it is still and keeps the pixel grid. */
+function zodiacFurnitureSnap(chart: Chart): { pixelSnap: boolean } {
+  return { pixelSnap: fixedZodiacWheel(chart) };
+}
+
+/** Text that moves with time is painted at its sub-pixel origin. */
+const MOVING_TEXT = { pixelSnap: false } as const;
 
 function roundedDegMinInSign(lon: number): [number, number] {
   const signDeg = normalize(lon) % 30;
@@ -903,6 +1101,7 @@ function isAngloQuadrantWheel(chart: Chart): boolean {
  */
 function wheelFrame(chart: Chart): WheelFrame {
   if (chart.coordinateFrame) return identityFrame(0);
+  if (fixedZodiacWheel(chart)) return identityFrame(FIXED_ZODIAC_LEFT_LONGITUDE);
   return wheelFrameForTheme(
     chart.options.wheelComposition
       ? chart.options.wheelComposition.projection === "houses" ? 3 : 0
@@ -934,6 +1133,9 @@ function hasWheelRing(chart: Chart, kind: WheelRingArchetypeId): boolean {
     : kind === "decans" ? Boolean(chart.options.showDecans) && !isCuspBandWheel(chart)
     : kind === "zodiac" || kind === "degree" || kind === "cuspRuler" ? !isCuspBandWheel(chart)
     : kind === "houses" ? Boolean(chart.options.showHouses) : true;
+  // The composition's houses ring is the user's toggle; a house system without
+  // cusp lines (Angles only, None) withholds them whatever the toggle says.
+  if (kind === "houses" && chart.options.houseLinesAvailable === false) return false;
   return ringEnabled(chart.options.wheelComposition, kind, fallback);
 }
 
@@ -1078,7 +1280,7 @@ function drawCircles(
       });
       if (band.id === "zodiac") drawRotatedLines(draw, center, asc, 30, band.inner, band.outer, {
         fill: style.elementColors.zodiacSpoke,
-        ...semanticLinePaint(style, "zodiacSpoke", style.strokes.hairline),
+        ...semanticLinePaint(style, "zodiacSpoke", style.strokes.hairline, {}, undefined, chart),
       });
       if (band.id === "degree") {
         const {base, tip} = wheelDegreeTickEnds(chart.options.wheelComposition, band.outer, band.inner);
@@ -1091,8 +1293,7 @@ function drawCircles(
           const share = tickIndex === 0 ? 1 : tickIndex === 1 ? 2 / 3 : 1 / 3;
           draw.line([polar(center, base, degree, asc), polar(center,
             base + (tip - base) * share, degree, asc)], {
-            fill: palette.frame, ...semanticLinePaint(style, "degreeTick", style.strokes.hairline, {},
-              tickClasses[tickIndex]),
+            fill: palette.frame, ...semanticLinePaint(style, "degreeTick", style.strokes.hairline, {}, tickClasses[tickIndex], chart),
           });
         }
       }
@@ -1197,7 +1398,7 @@ function drawCircles(
           polar(center, ringset.rDecansInner ?? ringset.rCuspOuter ?? ringset.rInner, deg, asc),
           polar(center, ringset.r30, deg, asc),
         ],
-        { fill: style.elementColors.zodiacSpoke, ...semanticLinePaint(style, "zodiacSpoke", thick) },
+        { fill: style.elementColors.zodiacSpoke, ...semanticLinePaint(style, "zodiacSpoke", thick, {}, undefined, chart) },
       );
     }
   } else if (hasWheelRing(chart, "zodiac")) {
@@ -1208,7 +1409,7 @@ function drawCircles(
       30,
       ringset.rInner,
       ringset.r30,
-      { fill: style.elementColors.zodiacSpoke, ...semanticLinePaint(style, "zodiacSpoke", thick) },
+      { fill: style.elementColors.zodiacSpoke, ...semanticLinePaint(style, "zodiacSpoke", thick, {}, undefined, chart) },
     );
   }
   if (!isAngloWheel(chart) && hasWheelRing(chart, "degree")) {
@@ -1220,15 +1421,16 @@ function drawCircles(
         degreeTickPenWidth(style, chartSize),
         {},
         "zodiac.tick.inner.10deg",
+        chart,
       ),
     });
     drawRotatedLines(draw, center, asc, 5, ringset.r0, ringset.r5, {
       fill: palette.frame,
-      ...semanticLinePaint(style, "degreeTick", hairline, {}, "zodiac.tick.inner.5deg"),
+      ...semanticLinePaint(style, "degreeTick", hairline, {}, "zodiac.tick.inner.5deg", chart),
     });
     drawRotatedLines(draw, center, asc, 1, ringset.r0, ringset.r1, {
       fill: palette.frame,
-      ...semanticLinePaint(style, "degreeTick", hairline, {}, "zodiac.tick.inner.1deg"),
+      ...semanticLinePaint(style, "degreeTick", hairline, {}, "zodiac.tick.inner.1deg", chart),
     });
   }
 
@@ -1256,6 +1458,7 @@ function drawCircles(
                 : deg % 5 === 0
                   ? "zodiac.tick.outer.5deg"
                   : "zodiac.tick.outer.1deg",
+              chart,
             ),
           },
         );
@@ -1276,16 +1479,17 @@ function drawCircles(
             degreeTickPenWidth(style, chartSize),
             {},
             "zodiac.tick.outer.10deg",
+            chart,
           ),
         },
       );
       drawRotatedLines(draw, center, asc, 5, ringset.rOuter0, ringset.rOuter5, {
         fill: palette.frame,
-        ...semanticLinePaint(style, "degreeTick", hairline, {}, "zodiac.tick.outer.5deg"),
+        ...semanticLinePaint(style, "degreeTick", hairline, {}, "zodiac.tick.outer.5deg", chart),
       });
       drawRotatedLines(draw, center, asc, 1, ringset.rOuter0, ringset.rOuter1, {
         fill: palette.frame,
-        ...semanticLinePaint(style, "degreeTick", hairline, {}, "zodiac.tick.outer.1deg"),
+        ...semanticLinePaint(style, "degreeTick", hairline, {}, "zodiac.tick.outer.1deg", chart),
       });
     }
   }
@@ -1960,7 +2164,7 @@ function drawTermsLines(
       const p2 = polar(center, ringset.rTermsInner ?? ringset.rDecans, deg, asc);
       draw.line([p1, p2], {
         fill: style.elementColors.termBoundary,
-        ...semanticLinePaint(style, "termBoundary", style.strokes.hairline),
+        ...semanticLinePaint(style, "termBoundary", style.strokes.hairline, {}, undefined, chart),
       });
     }
   }
@@ -1992,7 +2196,7 @@ function drawTerms(
       draw.text(
         [pt[0] - paint.size / 2, pt[1] - paint.size / 2],
         segment.rulerGlyph ?? "",
-        typographyTextOpts(paint),
+        {...typographyTextOpts(paint), ...zodiacFurnitureSnap(chart)},
       );
     }
   }
@@ -2018,7 +2222,7 @@ function drawDecanLines(
     const p2 = polar(center, ringset.rDecans, deg, asc);
     draw.line([p1, p2], {
       fill: style.elementColors.decanBoundary,
-      ...semanticLinePaint(style, "decanBoundary", style.strokes.hairline),
+      ...semanticLinePaint(style, "decanBoundary", style.strokes.hairline, {}, undefined, chart),
     });
   }
 }
@@ -2081,6 +2285,7 @@ function drawAngloCuspRuler(
             : deg % 5 === 0
               ? "zodiac.tick.angloCuspRuler.5deg"
               : "zodiac.tick.angloCuspRuler.1deg",
+          chart,
         ),
       },
     );
@@ -2112,7 +2317,7 @@ function drawDecans(
       draw.text(
         [pt[0] - paint.size / 2, pt[1] - paint.size / 2],
         ruler.rulerGlyph,
-        typographyTextOpts(paint),
+        {...typographyTextOpts(paint), ...zodiacFurnitureSnap(chart)},
       );
     }
   }
@@ -2237,7 +2442,7 @@ function drawSigns(
     draw.text(
       [pt[0] - paint.size / 2, pt[1] - paint.size / 2],
       signGlyph(i, chart.options.signVariant),
-      typographyTextOpts(paint),
+      {...typographyTextOpts(paint), ...zodiacFurnitureSnap(chart)},
     );
   }
 }
@@ -2256,7 +2461,7 @@ function drawMundaneHouseBandLabels(
     const pt = polar(center, ringset.rSign, drawingCusps(chart)[i] + 15, asc);
     const text = HOUSE_GLYPHS_ROMAN[i];
     const [w, h] = draw.textsize(text, opts);
-    draw.text([pt[0] - w / 2, pt[1] - h / 2], text, opts);
+    draw.text([pt[0] - w / 2, pt[1] - h / 2], text, {...opts, ...MOVING_TEXT});
   }
 }
 
@@ -2380,6 +2585,7 @@ function drawAscMC(
   style: WheelRenderStyle,
   bodyLayout?: BodyLayout,
 ) {
+  if (fixedZodiacWheel(chart)) return;
   const width = isAngloWheel(chart)
     ? style.strokes.hairline
     : ascmcPenWidth(style, chart, chartSize);
@@ -2574,7 +2780,7 @@ function arrangeBodies(
     // them must never move planets or change their existing tick lines.
     const boxes = [glyphRect];
     const minorOutline = !angleLabel ? bodyMinorDignityDecoration(chart,
-      planets.get(entry.key as PlanetId), snappedGlyphBounds(glyphRect), glyphPaint.size, style, outerTypography, draw, typography, glyph, typographyTextOpts(glyphPaint)) : undefined;
+      planets.get(entry.key as PlanetId), glyphRect, glyphPaint.size, style, outerTypography, draw, typography, glyph, typographyTextOpts(glyphPaint)) : undefined;
     if (minorOutline) boxes.push(minorOutline.bounds);
     if (!anglo) return remember(boxes);
     if (entry.key === "__asc" || entry.key === "__mc") {
@@ -2684,6 +2890,19 @@ function arrangeBodies(
     return expandedLeft.some((a) =>
       expandedRight.some((b) => overlap(a.x, a.y, a.w, a.h, b.x, b.y, b.w, b.h)),
     );
+  };
+  // Signed depth of the deepest box contact: ≥ 0 exactly when
+  // `boxSetsOverlap` reports an overlap, negative by the clearance otherwise.
+  const boxSetsPenetration = (left: LayoutRect[], right: LayoutRect[], extraGap = 0) => {
+    let deepest = Number.NEGATIVE_INFINITY;
+    for (const a of left) {
+      for (const b of right) {
+        const across = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) + extraGap;
+        const along = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) + extraGap;
+        deepest = Math.max(deepest, Math.min(across, along));
+      }
+    }
+    return deepest;
   };
 
   // Angles are hard semantic boundaries. Ordinary house cusps are paint only:
@@ -3414,6 +3633,12 @@ function arrangeBodies(
     }
     return [...byRoot.values()].filter((cluster) => cluster.length > 1);
   };
+  // Every search that moves a body resolves to this fine resolution, never to
+  // whole 0.1° ticks: a tick-resolution answer is a staircase of the inputs and
+  // makes spread glyphs jump a tick at a time as a stepped chart turns.
+  const clearRefinementIterations = 14;
+  const fineShiftDegrees =
+    style.collision.shiftStepDegrees / 2 ** clearRefinementIterations;
   const recenterCollisionClusters = (clusters: number[][]) => {
     if (!layoutIsCoherent()) return;
     for (const cluster of clusters) {
@@ -3459,9 +3684,7 @@ function arrangeBodies(
       // group across fixed structural geometry or another label.
       let clearDelta = 0;
       let blockedDelta = targetDelta;
-      while (
-        Math.abs(blockedDelta - clearDelta) > style.collision.shiftStepDegrees
-      ) {
+      while (Math.abs(blockedDelta - clearDelta) > fineShiftDegrees) {
         const candidate = (clearDelta + blockedDelta) / 2;
         if (deltaIsClear(candidate)) clearDelta = candidate;
         else blockedDelta = candidate;
@@ -3474,7 +3697,7 @@ function arrangeBodies(
     for (const cluster of clusters) {
       const baseShifts = cluster.map((idx) => shifts.get(ordered[idx].key) ?? 0);
       const maximumShift = Math.max(...baseShifts.map(Math.abs));
-      if (maximumShift < style.collision.shiftStepDegrees) continue;
+      if (maximumShift < fineShiftDegrees) continue;
 
       const applyScale = (scale: number) => {
         cluster.forEach((idx, clusterIdx) =>
@@ -3483,11 +3706,13 @@ function arrangeBodies(
       };
 
       // A solved cluster can be collision-free yet wider than this frame
-      // requires. First prove that one canonical 0.1-degree contraction is
-      // safe; an already-tight cluster then remains bit-stable on every pass.
+      // requires. First prove that one fine contraction is safe; an
+      // already-tight cluster then stays as solved at the cost of one probe.
+      // The contraction is fine, not a 0.1° tick, so the cluster's width
+      // follows the geometry continuously instead of in tick-sized jumps.
       const oneStepScale = Math.max(
         0,
-        1 - style.collision.shiftStepDegrees / maximumShift,
+        1 - fineShiftDegrees / maximumShift,
       );
       applyScale(oneStepScale);
       if (!layoutIsCoherent()) {
@@ -3499,10 +3724,7 @@ function arrangeBodies(
       let clearScale = oneStepScale;
       applyScale(blockedScale);
       if (layoutIsCoherent()) continue;
-      while (
-        (clearScale - blockedScale) * maximumShift >
-        style.collision.shiftStepDegrees
-      ) {
+      while ((clearScale - blockedScale) * maximumShift > fineShiftDegrees) {
         const candidate = (blockedScale + clearScale) / 2;
         applyScale(candidate);
         if (layoutIsCoherent()) clearScale = candidate;
@@ -3543,27 +3765,82 @@ function arrangeBodies(
 
   // The old solver advanced by 0.1° and remeasured every box at every tick,
   // turning a single dense conflict into thousands of Canvas text probes. Find
-  // the same first clear tick with exponential bracketing plus integer binary
+  // the first clear tick with exponential bracketing plus integer binary
   // search. Local angular separation is monotonic until these neighboring boxes
-  // clear, so this preserves the 0.1° endpoint with logarithmic probe count.
+  // clear, so this brackets the 0.1° endpoint with logarithmic probe count.
+  //
+  // A whole-tick answer is a staircase of the inputs: as a stepped chart turns
+  // by a fraction of a degree, true position + n·0.1° jumps a whole tick each
+  // time n changes, and spread glyphs wiggle against the rest of the wheel.
+  // The answer is therefore refined inside the last tick to the real-valued
+  // attempt at which the boxes just clear, a fixed number of halvings that
+  // always ends on the clear side. The result is a pure, continuous function
+  // of this frame's geometry and never further than one tick from the old one.
   const firstClearAttempt = (
     collidesAt: (attempt: number) => boolean,
     maxAttempts = style.collision.maxShiftAttempts,
+    // Optional signed depth of the collision at an attempt (≥ 0 overlapping,
+    // < 0 clear), continuous in the attempt; enables a faster exact refinement.
+    penetrationAt?: (attempt: number) => number,
   ): number => {
     if (maxAttempts <= 0) return 0;
+    // Capacities are real (a sector wall need not sit on a tick); the integer
+    // search runs to the next whole tick and probes the wall itself there.
+    const ceiling = Math.ceil(maxAttempts - 1e-9);
+    const collidesAtTick = (attempt: number) =>
+      collidesAt(Math.min(attempt, maxAttempts));
     let low = 0;
-    let high = Math.min(1, maxAttempts);
-    while (high < maxAttempts && collidesAt(high)) {
+    let high = Math.min(1, ceiling);
+    while (high < ceiling && collidesAtTick(high)) {
       low = high;
-      high = Math.min(maxAttempts, high * 2);
+      high = Math.min(ceiling, high * 2);
     }
-    if (collidesAt(high)) return maxAttempts;
+    if (collidesAtTick(high)) return maxAttempts;
     while (low + 1 < high) {
       const mid = Math.floor((low + high) / 2);
-      if (collidesAt(mid)) low = mid;
+      if (collidesAtTick(mid)) low = mid;
       else high = mid;
     }
-    return high;
+    let blocked = low;
+    let clear = Math.min(high, maxAttempts);
+    if (!penetrationAt) {
+      for (let iteration = 0; iteration < clearRefinementIterations; iteration += 1) {
+        const mid = (blocked + clear) / 2;
+        if (collidesAt(mid)) blocked = mid;
+        else clear = mid;
+      }
+      return clear;
+    }
+    // Box penetration is piecewise linear in the attempt, so false position
+    // (Illinois variant) lands on the contact point in a few probes where
+    // halving needs fourteen; the spread runs on every step and cascades call
+    // this many times. A point counts as clear only with a margin far below a
+    // pixel, so the boolean overlap test agrees with it exactly.
+    const clearMargin = 1e-9;
+    const contactTolerancePx = 1e-4;
+    const fineAttempts = fineShiftDegrees / style.collision.shiftStepDegrees;
+    let blockedDepth = penetrationAt(blocked);
+    let clearDepth = penetrationAt(clear);
+    let retained = 0;
+    for (let iteration = 0; iteration < 2 * clearRefinementIterations; iteration += 1) {
+      if (clear - blocked <= fineAttempts || clearDepth > -contactTolerancePx) break;
+      let candidate =
+        clear - clearDepth * (clear - blocked) / (clearDepth - blockedDepth);
+      if (!(candidate > blocked && candidate < clear)) candidate = (blocked + clear) / 2;
+      const depth = penetrationAt(candidate);
+      if (depth > -clearMargin) {
+        blocked = candidate;
+        blockedDepth = depth;
+        if (retained === 1) clearDepth /= 2;
+        retained = 1;
+      } else {
+        clear = candidate;
+        clearDepth = depth;
+        if (retained === -1) blockedDepth /= 2;
+        retained = -1;
+      }
+    }
+    return clear;
   };
 
   const maximumSectorSafeAttempts = (
@@ -3576,11 +3853,13 @@ function arrangeBodies(
       ? bounds.maximum - baseShift
       : baseShift - bounds.minimum;
     if (!Number.isFinite(available)) return style.collision.maxShiftAttempts;
+    // Real-valued: flooring to whole ticks would freeze a body up to 0.1° short
+    // of its wall and release it a whole tick at once as the wall moves.
     return Math.max(
       0,
       Math.min(
         style.collision.maxShiftAttempts,
-        Math.floor((available - 1e-9) / style.collision.shiftStepDegrees),
+        (available - 1e-9) / style.collision.shiftStepDegrees,
       ),
     );
   };
@@ -3711,6 +3990,10 @@ function arrangeBodies(
         return boxSetsOverlap(boxesAt(leftIdx), boxesAt(rightIdx), extraGap);
       },
       maximumAttempts,
+      (attempt) => {
+        applyAttempt(attempt);
+        return boxSetsPenetration(boxesAt(leftIdx), boxesAt(rightIdx), extraGap);
+      },
     );
     applyAttempt(attempts);
     if (
@@ -3960,46 +4243,42 @@ function getBodyShifts(
     ? typography.outerLayoutUnit
     : typography.layoutUnit;
   const key = [
-    cachePoint(center),
-    cacheNumber(asc.rotation),
+    exactCachePoint(center),
+    exactCacheNumber(asc.rotation),
     asc.projection.id,
-    cacheNumber(rPlanet),
+    exactCacheNumber(rPlanet),
     fontSymbols,
     fontUi,
-    cacheNumber(bodySize),
-    cacheNumber(layoutUnit),
-    cacheNumber(
+    exactCacheNumber(bodySize),
+    exactCacheNumber(layoutUnit),
+    exactCacheNumber(
       outerTypography ? typography.outerMotionSize : typography.motionSize,
     ),
-    cacheNumber(motionMarkerRadius ?? -1),
+    exactCacheNumber(motionMarkerRadius ?? -1),
     chart.options.showOuterPositions ? "outer-positions:on" : "outer-positions:off",
     chart.options.showOuterMinutes === false ? "outer-minutes:off" : "outer-minutes:on",
     chart.options.showPositionMinutes === false ? "position-minutes:off" : "position-minutes:on",
-    outerPositionCircleRadii(outerPositionRings).map(cacheNumber).join(","),
-    cacheNumber(typography.outerPositionSize),
-    cacheNumber(style.labels.motionGapMin),
-    cacheNumber(style.labels.motionGapScale),
-    cacheNumber(style.labels.motionRadialNudgeScale),
-    cacheNumber(style.labels.motionTangentNudgeScale),
+    outerPositionCircleRadii(outerPositionRings).map(exactCacheNumber).join(","),
+    exactCacheNumber(typography.outerPositionSize),
+    exactCacheNumber(style.labels.motionGapMin),
+    exactCacheNumber(style.labels.motionGapScale),
+    exactCacheNumber(style.labels.motionRadialNudgeScale),
+    exactCacheNumber(style.labels.motionTangentNudgeScale),
     includeAngles ? "angles:on" : "angles:off",
     includePositionStacks ? "stacks:on" : "stacks:off",
     includeSharedAngles ? "shared-angles:on" : "shared-angles:off",
     includeHouseCuspRays ? "cusp-rays:on" : "cusp-rays:off",
     usePrimaryGlyphSize ? "primary-glyph-size:on" : "primary-glyph-size:off",
-    cacheNumber(drawingAngles(frameworkChart).asc),
-    cacheNumber(drawingAngles(frameworkChart).dsc),
-    cacheNumber(drawingAngles(frameworkChart).mc),
-    cacheNumber(drawingAngles(frameworkChart).ic),
-    cacheNumber(drawingCusps(frameworkChart)[0]),
-    cacheNumber(drawingCusps(frameworkChart)[9]),
+    exactCacheNumber(drawingAngles(frameworkChart).asc),
+    exactCacheNumber(drawingAngles(frameworkChart).dsc),
+    exactCacheNumber(drawingAngles(frameworkChart).mc),
+    exactCacheNumber(drawingAngles(frameworkChart).ic),
+    exactCacheNumber(drawingCusps(frameworkChart)[0]),
+    exactCacheNumber(drawingCusps(frameworkChart)[9]),
     frameworkChart.angles.ascDegMin ? "framework-asc-label:on" : "framework-asc-label:off",
     frameworkChart.angles.mcDegMin ? "framework-mc-label:on" : "framework-mc-label:off",
   ].join("|");
-  let chartCache = bodyShiftCache.get(chart);
-  if (!chartCache) {
-    chartCache = new Map();
-    bodyShiftCache.set(chart, chartCache);
-  }
+  const chartCache = chartContentCache(bodyShiftCache, chart, frameworkChart);
   const cached = chartCache.get(key);
   if (cached) return cached;
   const shifts = arrangeBodies(
@@ -4079,11 +4358,6 @@ function measureAngloComponentBounds(
   if (!isAngloWheel(chart)) return bounds;
   const planets = planetById(chart);
   const position = style.typography.ratios.angloBodyPosition;
-  const snappedTextBounds = (box: Bounds): Bounds => ({
-    ...box,
-    x: Math.round(box.x),
-    y: Math.round(box.y),
-  });
 
   for (const key of layoutKeys(
     chart, includeAngles, includeSharedAngles, frameworkChart,
@@ -4128,7 +4402,9 @@ function measureAngloComponentBounds(
           w: glyphW,
           h: glyphH,
         };
-    const paintedGlyphBounds = snappedTextBounds(rawGlyphBounds);
+    // Glyphs move with time and paint at their sub-pixel point; their
+    // components are measured at that same point.
+    const paintedGlyphBounds = rawGlyphBounds;
     const components: Bounds[] = [paintedGlyphBounds];
     const minorOutline = !angleLabel ? bodyMinorDignityDecoration(chart,
       planets.get(key as PlanetId), paintedGlyphBounds, glyphPaint.size, style, false, draw, typography, glyph, typographyTextOpts(glyphPaint)) : undefined;
@@ -4139,7 +4415,7 @@ function measureAngloComponentBounds(
         && !angleSharesHouseCusp(frameworkChart, key)) {
         components.push(...layoutAngloBodyPosition(draw, center, { rPlanet }, lon,
           displayedLon, asc, 0, degMin.degText, degMin.minText, chart, style.palette,
-          fontUi, fontSymbols, typography, style, true).map(snappedTextBounds));
+          fontUi, fontSymbols, typography, style, true));
       }
     }
     if (!angleLabel) {
@@ -4187,8 +4463,7 @@ function measureAngloComponentBounds(
             w: rowW,
             h: rowH,
           };
-          const paintedRowBounds = snappedTextBounds(rowBounds);
-          components.push(paintedRowBounds);
+          components.push(rowBounds);
         }
       }
       const marker =
@@ -4206,8 +4481,7 @@ function measureAngloComponentBounds(
           rawGlyphBounds,
           glyphPaint.size,
         );
-        const paintedMarkerBounds = snappedTextBounds(markerBounds);
-        components.push(paintedMarkerBounds);
+        components.push(markerBounds);
       }
     }
     bounds.set(key, components);
@@ -4251,29 +4525,29 @@ function getBodyLayout(
   const outerTypography = layoutInputs?.outerTypography ?? false;
   const usePrimaryGlyphSize = layoutInputs?.usePrimaryGlyphSize ?? false;
   const key = [
-    cachePoint(center),
-    cacheNumber(asc.rotation),
+    exactCachePoint(center),
+    exactCacheNumber(asc.rotation),
     asc.projection.id,
-    cacheNumber(rPlanet),
-    cacheNumber(rPos),
-    cacheNumber(rRetr),
+    exactCacheNumber(rPlanet),
+    exactCacheNumber(rPos),
+    exactCacheNumber(rRetr),
     fontSymbols,
     fontUi,
-    cacheNumber(typography.bodySize),
-    cacheNumber(typography.layoutUnit),
-    cacheNumber(typography.motionSize),
-    cacheNumber(typography.syzygyScale),
-    cacheNumber(typography.angloBodyPosition.degreeSize),
-    cacheNumber(typography.angloBodyPosition.signSize),
-    cacheNumber(typography.angloBodyPosition.minuteSize),
+    exactCacheNumber(typography.bodySize),
+    exactCacheNumber(typography.layoutUnit),
+    exactCacheNumber(typography.motionSize),
+    exactCacheNumber(typography.syzygyScale),
+    exactCacheNumber(typography.angloBodyPosition.degreeSize),
+    exactCacheNumber(typography.angloBodyPosition.signSize),
+    exactCacheNumber(typography.angloBodyPosition.minuteSize),
     chart.options.showOuterPositions ? "outer-positions:on" : "outer-positions:off",
     chart.options.showOuterMinutes === false ? "outer-minutes:off" : "outer-minutes:on",
-    outerPositionCircleRadii(outerPositionRings).map(cacheNumber).join(","),
-    cacheNumber(typography.outerPositionSize),
-    cacheNumber(style.labels.motionGapMin),
-    cacheNumber(style.labels.motionGapScale),
-    cacheNumber(style.labels.motionRadialNudgeScale),
-    cacheNumber(style.labels.motionTangentNudgeScale),
+    outerPositionCircleRadii(outerPositionRings).map(exactCacheNumber).join(","),
+    exactCacheNumber(typography.outerPositionSize),
+    exactCacheNumber(style.labels.motionGapMin),
+    exactCacheNumber(style.labels.motionGapScale),
+    exactCacheNumber(style.labels.motionRadialNudgeScale),
+    exactCacheNumber(style.labels.motionTangentNudgeScale),
     isCompactWheel(chart) ? "theme:compact" : isAngloWheel(chart) ? "theme:anglo" : "theme:classic",
     chart.options.showTerms ? "terms:on" : "terms:off",
     chart.options.showDecans ? "decans:on" : "decans:off",
@@ -4288,18 +4562,14 @@ function getBodyLayout(
     includeHouseCuspRays ? "cusp-rays:on" : "cusp-rays:off",
     outerTypography ? "outer-typography:on" : "outer-typography:off",
     usePrimaryGlyphSize ? "primary-glyph-size:on" : "primary-glyph-size:off",
-    cacheNumber(drawingAngles(frameworkChart).asc),
-    cacheNumber(drawingAngles(frameworkChart).dsc),
-    cacheNumber(drawingAngles(frameworkChart).mc),
-    cacheNumber(drawingAngles(frameworkChart).ic),
-    cacheNumber(drawingCusps(frameworkChart)[0]),
-    cacheNumber(drawingCusps(frameworkChart)[9]),
+    exactCacheNumber(drawingAngles(frameworkChart).asc),
+    exactCacheNumber(drawingAngles(frameworkChart).dsc),
+    exactCacheNumber(drawingAngles(frameworkChart).mc),
+    exactCacheNumber(drawingAngles(frameworkChart).ic),
+    exactCacheNumber(drawingCusps(frameworkChart)[0]),
+    exactCacheNumber(drawingCusps(frameworkChart)[9]),
   ].join("|");
-  let chartCache = bodyLayoutCache.get(chart);
-  if (!chartCache) {
-    chartCache = new Map();
-    bodyLayoutCache.set(chart, chartCache);
-  }
+  const chartCache = chartContentCache(bodyLayoutCache, chart, frameworkChart);
   const cached = chartCache.get(key);
   if (cached) return cached;
   const bodyShifts = anglo
@@ -4422,8 +4692,7 @@ function getBodyLeaderObstacles(
     const opts = typographyTextOpts(paint);
     const pt = polar(center, rings.rPlanet, lon + (shifts.get(body) ?? 0), asc);
     const [w, h] = draw.textsize(glyph, opts);
-    const nominal = {x: Math.round(pt[0] - paint.size / 2),
-      y: Math.round(pt[1] - paint.size / 2), w, h};
+    const nominal = {x: pt[0] - paint.size / 2, y: pt[1] - paint.size / 2, w, h};
     bounds.push(measuredInkBounds(draw, glyph, opts, nominal));
     const planet = planets.get(body as PlanetId);
     const decoration = bodyMinorDignityDecoration(chart, planet, nominal,
@@ -4449,6 +4718,9 @@ function clipBodyLeader(start: Pt, end: Pt, obstacles: readonly Bounds[], pad: n
     });
     if (contact) stop = Math.min(stop, contact[0]);
   }
+  // A clipped end computed exactly on the padded edge can land a rounding
+  // error (~1e-14 px) inside it; stop a nanopixel short so it never touches.
+  if (stop < 1) stop = Math.max(0, stop - 1e-9 / Math.max(Math.hypot(dx, dy), 1e-9));
   if (stop * Math.hypot(dx, dy) < 1e-6) return undefined;
   return {start, end: stop === 1 ? end : [start[0] + dx * stop, start[1] + dy * stop] as Pt};
 }
@@ -4512,6 +4784,92 @@ function drawPlanetLines(
   }
 }
 
+// Untimed chart: the Moon's possible positions that local day, a dotted arc
+// concentric with the wheel along the Moon's body track.
+// Dots use the style system's dotted pattern (zero-length dash, round caps).
+const MOON_DAY_RANGE_DOT_SCALE = 1.6;   // dot diameter / leader width
+const MOON_DAY_RANGE_GAP_SCALE = 2.4;   // gap between dots / dot diameter
+const MOON_DAY_RANGE_MIN_DOT_PX = 1.5;
+const MOON_DAY_RANGE_STEP_DEG = 0.5;
+const MOON_DAY_RANGE_RING_INSET = 0.25; // share of the leader strip inside the ring line
+
+/** Dotted paint for the arc from a base leader width: [dot width, dash]. */
+function moonDayRangeDots(baseWidth: number): { width: number; dash: number[] } {
+  const width = Math.max(MOON_DAY_RANGE_MIN_DOT_PX, baseWidth * MOON_DAY_RANGE_DOT_SCALE);
+  return { width, dash: [0, width * MOON_DAY_RANGE_GAP_SCALE] };
+}
+
+/** The forward arc `{start, span}` of a daemon `options.moonDayRange`, or null
+ * when absent or not a plausible day of lunar motion. */
+export function moonDayRangeArc(
+  range: Chart["options"]["moonDayRange"],
+): { start: number; span: number } | null {
+  if (!range || !Number.isFinite(range.start) || !Number.isFinite(range.end)) return null;
+  const span = normalize(range.end - range.start);
+  return span > 0 && span < 180 ? { start: normalize(range.start), span } : null;
+}
+
+/** Sampled wheel points of the arc, so it follows every wheel frame and projection. */
+function moonDayRangePoints(center: Pt, radius: number, arc: { start: number; span: number },
+  asc: WheelFrame): [Pt, Pt, ...Pt[]] {
+  const steps = Math.max(1, Math.ceil(arc.span / MOON_DAY_RANGE_STEP_DEG));
+  const points = Array.from({ length: steps + 1 }, (_, index) =>
+    polar(center, radius, arc.start + (arc.span * index) / steps, asc));
+  return points as [Pt, Pt, ...Pt[]];
+}
+
+/** The inner chart's Moon day range, a dotted arc concentric with the wheel just
+ * inside the body ring line, in the Moon glyph's colour. */
+function drawMoonDayRange(
+  draw: CanvasDraw,
+  center: Pt,
+  ringset: RingSet,
+  asc: WheelFrame,
+  chart: Chart,
+  chartSize: number,
+  palette: ChartPalette,
+  typography: ResolvedWheelTypographyMetrics,
+  style: WheelRenderStyle,
+  fontSymbols: string,
+  fontUi: string,
+) {
+  const arc = moonDayRangeArc(chart.options.moonDayRange);
+  if (!arc || !hasWheelRing(chart, "bodies")) return;
+  const planets = planetById(chart);
+  if (bodyLongitude(chart, planets, "moon") == null) return;
+  const color = semanticTypographyPaint(style, bodyGlyphClassId("moon", false), {
+    font: bodyGlyphFont(chart, "moon", fontSymbols, fontUi),
+    size: typography.bodySize,
+    color: bodyColor(chart, planets, "moon", palette),
+  }).color;
+  const leaderWidth = isAngloWheel(chart) ? style.strokes.angloStructural : mediumPenWidth(style, chartSize);
+  const width = semanticLinePaint(style, "bodyLeader", leaderWidth).width ?? leaderWidth;
+  // Just inside the ring line, where every body leader starts at its true
+  // longitude: the Moon's leader root marks the cast Moon at the arc's middle.
+  // Further in, leaders slant toward displaced glyphs and the arc reads lopsided.
+  const radius = ringset.rInner - (ringset.rInner - ringset.rLLine) * MOON_DAY_RANGE_RING_INSET;
+  draw.line(moonDayRangePoints(center, radius, arc, asc), {
+    fill: color, ...moonDayRangeDots(width),
+    lineCap: "round", lineJoin: "round", pixelSnap: false,
+  });
+}
+
+/** Vintage wheel: the same trace at the Moon's rim tick, in that tick's paint. */
+function drawVintageMoonDayRange(draw: CanvasDraw, chart: Chart, input: VintageWheelInput,
+  layout: ReturnType<typeof layoutVintageWheel>) {
+  const arc = moonDayRangeArc(chart.options.moonDayRange);
+  const tick = layout.bodies.find(body => body.key === "moon");
+  if (!arc || !input.showBodies || !tick?.ticks[0]) return;
+  const { start, end } = tick.ticks[0];
+  const radius = (Math.hypot(start[0] - input.center[0], start[1] - input.center[1])
+    + Math.hypot(end[0] - input.center[0], end[1] - input.center[1])) / 2;
+  draw.line(moonDayRangePoints(input.center, radius, arc, input.frame), {
+    fill: tick.tickPaint.color, ...moonDayRangeDots(tick.tickPaint.width),
+    opacity: tick.tickPaint.opacity,
+    lineCap: "round", lineJoin: "round", pixelSnap: false,
+  });
+}
+
 function drawAngloAngleLabelLines(
   draw: CanvasDraw,
   center: Pt,
@@ -4522,7 +4880,7 @@ function drawAngloAngleLabelLines(
   palette: ChartPalette,
   style: WheelRenderStyle,
 ) {
-  if (!isAngloWheel(chart)) return;
+  if (!isAngloWheel(chart) || fixedZodiacWheel(chart)) return;
   const ruler = chart.options.wheelComposition
     ? resolvedWheelLayout(ringset)?.bands.find(band => band.id === "cuspRuler" && band.visible) : undefined;
   const rulerEnds = ruler ? wheelCuspRulerTickEnds(chart.options.wheelComposition, ruler) : null;
@@ -4636,7 +4994,7 @@ function drawAngloOuterAngleLines(
   style: WheelRenderStyle,
   compositionChart: Chart = chart,
 ) {
-  if (!isAngloWheel(chart) || !hasWheelRing(compositionChart, "outerBodies")) return;
+  if (!isAngloWheel(chart) || fixedZodiacWheel(compositionChart) || !hasWheelRing(compositionChart, "outerBodies")) return;
   const entries: Array<[AngleLayoutKey, number]> = [
     ["__asc", drawingAngles(chart).asc],
     ["__mc", drawingAngles(chart).mc],
@@ -4697,7 +5055,7 @@ function drawAngloOuterAngleLabels(
     draw.text(
       [pt[0] - w / 2, pt[1] - h / 2],
       label,
-      typographyTextOpts(paint),
+      {...typographyTextOpts(paint), ...MOVING_TEXT},
     );
   }
 }
@@ -5174,7 +5532,7 @@ function drawAspectSymbols(
         (p1[1] + p2[1]) / 2 - offset,
       ],
       glyph,
-      typographyTextOpts(paint),
+      {...typographyTextOpts(paint), ...MOVING_TEXT},
     );
   }
 }
@@ -5263,6 +5621,7 @@ function paintPositionedText(draw: CanvasDraw, components: readonly PositionedTe
       style: component.style,
       tracking: component.tracking,
       opacity: component.opacity,
+      ...MOVING_TEXT,
     });
   }
 }
@@ -5858,7 +6217,7 @@ function getOuterNumberLayout(
     const glyphContour = radial ? measuredInkContour(draw, glyph, typographyTextOpts(paint)) : undefined;
     let bounds = glyphBounds;
     const collisionBounds = [glyphBounds];
-    const outline = bodyMinorDignityDecoration(chart, planets.get(key as PlanetId), snappedGlyphBounds(nominal), paint.size, style, true, draw, typography, glyph, typographyTextOpts(paint));
+    const outline = bodyMinorDignityDecoration(chart, planets.get(key as PlanetId), nominal, paint.size, style, true, draw, typography, glyph, typographyTextOpts(paint));
     if (outline) {
       bounds = unionLabelBounds(bounds, outline.bounds);
       collisionBounds.push(...outline.markers.map(marker => marker.bounds));
@@ -5953,6 +6312,15 @@ function fitOuterNumberLabels<Key>(
     const useInk = ink && [ink.x, ink.w, ink.h].every(Number.isFinite) && ink.w > 0 && ink.h > 0;
     const [w, h] = useInk ? [ink.w, ink.h] : measured;
     const inkOffsetX = useInk ? ink.x : 0;
+    const minuteGeometry = second ? (() => {
+      const [minuteW, minuteH] = draw.textsize(second.text, typographyTextOpts(second.paint));
+      const pairGap = Math.max(1, degreePaint.size / 8);
+      const step = Math.min(
+        Math.abs(ux) > 1e-9 ? ((w + minuteW) / 2 + pairGap) / Math.abs(ux) : Infinity,
+        Math.abs(uy) > 1e-9 ? ((h + minuteH) / 2 + pairGap) / Math.abs(uy) : Infinity,
+      );
+      return { dx: (w - minuteW) / 2 + ux * step, dy: (h - minuteH) / 2 + uy * step, w: minuteW, h: minuteH };
+    })() : undefined;
     const numberContour = radial ? measuredInkContour(draw, text, textOpts) : undefined;
     const fitInk = Boolean(glyphContour && glyphContour.length >= 3 && numberContour && numberContour.length >= 3);
     const preferred = pt[0] >= center[0] ? 1 : -1;
@@ -5976,11 +6344,20 @@ function fitOuterNumberLabels<Key>(
     const nearby = obstacles.filter(box => Math.abs(box.y + box.h / 2 - pt[1]) < object.h * 3);
     yCandidates.push(...nearby.flatMap(box => [box.y - gap - h, box.y + box.h + gap])
       .sort((a, b) => Math.abs(a - nominalY) - Math.abs(b - nominalY)).slice(0, 12));
+    if (minuteGeometry) {
+      const { dy, h: minuteH } = minuteGeometry;
+      yCandidates.push(...nearby.flatMap(box => [box.y - gap - minuteH - dy, box.y + box.h + gap - dy]));
+    }
     if (radialTarget && radialDirection && Math.abs(radialDirection[0]) > 1e-9) {
       // At shallow angles an entire text-row step is a large radial jump.
       // Include the exact clearance of nearby left/right obstacle edges.
       yCandidates.push(...nearby.flatMap(box => [box.x - gap - w, box.x + box.w + gap]
         .map(x => nominalY + (x - radialTarget[0]) * radialDirection[1] / radialDirection[0])));
+      if (minuteGeometry) {
+        const { dx, w: minuteW } = minuteGeometry;
+        yCandidates.push(...nearby.flatMap(box => [box.x - gap - minuteW - dx, box.x + box.w + gap - dx]
+          .map(x => nominalY + (x - radialTarget[0]) * radialDirection[1] / radialDirection[0])));
+      }
     }
     if (radialTarget && radialDirection && Math.abs(radialDirection[1]) > 1e-9) {
       // Likewise the exact step along the ray that clears each painted circle.
@@ -5996,6 +6373,12 @@ function fitOuterNumberLabels<Key>(
       if (radialDirection && ((y - nominalY) * radialDirection[1] < -1e-9
         || (Math.abs(radialDirection[1]) < 1e-9 && Math.abs(y - nominalY) > 1e-9))) continue;
       let intervals: [number, number][] = [[1, viewport.width - w - 1]];
+      if (minuteGeometry) {
+        const { dx, dy, w: minuteW, h: minuteH } = minuteGeometry;
+        if (y + dy < 1 || y + dy + minuteH > viewport.height - 1) continue;
+        intervals = [[Math.max(1, 1 - dx), Math.min(viewport.width - w - 1, viewport.width - minuteW - dx - 1)]];
+        if (intervals[0][0] > intervals[0][1]) continue;
+      }
       const nearY = Math.max(y - center[1], center[1] - y - h, 0);
       const farY = Math.max(Math.abs(y - center[1]), Math.abs(y + h - center[1]));
       for (const r of [innerLimit, ...circles.filter(r => r > innerLimit)]) {
@@ -6019,9 +6402,15 @@ function fitOuterNumberLabels<Key>(
         });
       };
       for (const box of obstacles) {
-        if (fitInk && box === glyphBounds) continue; // Its outline already owns the exact gap.
-        if (y < box.y + box.h + gap && y + h > box.y - gap) {
+        // The measured contours already own the gap from the degree to its glyph.
+        if (!(fitInk && box === glyphBounds) && y < box.y + box.h + gap && y + h > box.y - gap) {
           exclude(box.x - gap - w, box.x + box.w + gap);
+        }
+        if (minuteGeometry) {
+          const { dx, dy, w: minuteW, h: minuteH } = minuteGeometry;
+          if (y + dy < box.y + box.h + gap && y + dy + minuteH > box.y - gap) {
+            exclude(box.x - gap - minuteW - dx, box.x + box.w + gap - dx);
+          }
         }
       }
       // Clip the existing strokes to this text row, then exclude their x span.
@@ -6071,17 +6460,12 @@ function fitOuterNumberLabels<Key>(
     const components: PositionedText[] = [{ ...best.box, text,
       ...positionedTextPaint(paint), inkOffsetX, classId: first.classId }];
     let labelBounds = best.box;
-    if (second) {
-      // A tight, fixed step keeps the pair visibly one reading.
-      const [sw, sh] = draw.textsize(second.text, typographyTextOpts(second.paint));
-      const pairGap = Math.max(1, degreePaint.size / 8);
-      const step = Math.min(
-        Math.abs(ux) > 1e-9 ? ((best.box.w + sw) / 2 + pairGap) / Math.abs(ux) : Infinity,
-        Math.abs(uy) > 1e-9 ? ((best.box.h + sh) / 2 + pairGap) / Math.abs(uy) : Infinity,
-      );
+    if (second && minuteGeometry) {
+      // The planned offset keeps both values together on the same spoke.
+      const { dx, dy, w: sw, h: sh } = minuteGeometry;
       const box = {
-        x: Math.max(1, Math.min(viewport.width - sw - 1, best.box.x + best.box.w / 2 + ux * step - sw / 2)),
-        y: Math.max(1, Math.min(viewport.height - sh - 1, best.box.y + best.box.h / 2 + uy * step - sh / 2)),
+        x: Math.max(1, Math.min(viewport.width - sw - 1, best.box.x + dx)),
+        y: Math.max(1, Math.min(viewport.height - sh - 1, best.box.y + dy)),
         w: sw, h: sh,
       };
       components.push({ ...box, text: second.text, ...positionedTextPaint(second.paint), classId: second.classId });
@@ -6145,14 +6529,14 @@ function drawPlanets(
       bodyGlyphSize(key, 1, typography.syzygyScale),
     );
     const [glyphW, glyphH] = draw.textsize(glyph, typographyTextOpts(glyphPaint));
-    const glyphBounds = { x: Math.round(pt[0] - glyphPaint.size / 2),
-      y: Math.round(pt[1] - glyphPaint.size / 2), w: glyphW, h: glyphH };
+    const glyphBounds = { x: pt[0] - glyphPaint.size / 2,
+      y: pt[1] - glyphPaint.size / 2, w: glyphW, h: glyphH };
     const outline = bodyMinorDignityDecoration(chart, planets.get(key as PlanetId),
       glyphBounds, glyphPaint.size, style, outer, draw, typography, glyph, typographyTextOpts(glyphPaint));
     draw.text(
       [pt[0] - glyphPaint.size / 2, pt[1] - glyphPaint.size / 2],
       glyph,
-      { ...typographyTextOpts(glyphPaint), markers: outline?.markers },
+      { ...typographyTextOpts(glyphPaint), markers: outline?.markers, ...MOVING_TEXT },
     );
 
     if (outer && compositionChart.options.showOuterPositions) {
@@ -6272,7 +6656,7 @@ function drawPlanets(
       draw.text(
         [markerBounds.x, markerBounds.y],
         marker,
-        typographyTextOpts(motionPaint),
+        {...typographyTextOpts(motionPaint), ...MOVING_TEXT},
       );
     }
   }
@@ -6378,7 +6762,7 @@ function drawAscMCPos(
         draw.text(
           [labelPt[0] - labelWidth / 2, labelPt[1] - labelHeight / 2],
           angleLabel,
-          typographyTextOpts(paint),
+          {...typographyTextOpts(paint), ...MOVING_TEXT},
         );
       }
       if (!chart.options.showPositions || anglePositionProvidedByCusp(chart, layoutKey)) continue;
@@ -6616,6 +7000,7 @@ function drawOuterAscMC(
   palette: ChartPalette,
   style: WheelRenderStyle,
 ) {
+  if (fixedZodiacWheel(chart)) return;
   if (!ringset.rOuterASCMC || !ringset.rOuterMin || !ringset.rOuterArrow) {
     return;
   }
@@ -6790,7 +7175,7 @@ function drawInterChartAspectSymbols(
         (p1[1] + p2[1]) / 2 - offset,
       ],
       glyph,
-      typographyTextOpts(paint),
+      {...typographyTextOpts(paint), ...MOVING_TEXT},
     );
   }
 }
@@ -7646,6 +8031,7 @@ function drawOuterRingItems(
         style: run.style,
         tracking: run.tracking,
         opacity: run.opacity,
+        ...MOVING_TEXT,
       });
       cursor += runWidth;
     }
@@ -7689,7 +8075,7 @@ function drawOuterRingItems(
       draw.text(
         [markerPt[0] - markerOffset, markerPt[1] - markerOffset],
         item.motion,
-        typographyTextOpts(motionPaint),
+        {...typographyTextOpts(motionPaint), ...MOVING_TEXT},
       );
     }
   }
@@ -7861,6 +8247,60 @@ function drawSurveilMarks(
       ),
     });
     paintPositionedText(draw, layout.source ? [layout.marker, layout.source] : [layout.marker]);
+  }
+}
+
+// PDs-in-Chart Z ghosts: one ink for line, dot, glyph and Z — the conjunction
+// role mixed into the bright text (design-lab `paint/zodiacal-ghost.ts`).
+const ZODIACAL_GHOST_SIGNAL = 0.7;
+const ZODIACAL_GHOST_OPACITY = 0.9;
+
+/** PDs-in-Chart terrestrial wheel: Z ghosts of the zodiacal conjunctions near
+ * the current arc, design "A — index line". A promissor ghost stands on the
+ * moving ring as a foot tick and an index line across the band to the radix
+ * scale, where the significator's tick stands, with a small glyph and Z beside
+ * it; a significator ghost is the mirrored foot on the radix scale and glyph.
+ * Geometry: `zodiacalGhostMarks`. Everyday glyphs are never moved. */
+function drawZodiacalGhosts(
+  draw: CanvasDraw,
+  center: Pt,
+  asc: WheelFrame,
+  snapshot: ChartRenderSnapshot,
+  rings: Readonly<Record<"inner" | "outer", boolean>>,
+  geometry: ZodiacalGhostGeometry,
+  palette: ChartPalette,
+  fontSymbols: string,
+  fontUi: string,
+) {
+  const ghosts = snapshot.ascensionalScene?.zodiacalGhosts;
+  if (!ghosts || !snapshot.primaryChart.coordinateFrame) return;
+  const placements = zodiacalGhostPlacements(ghosts.points).filter((ghost) => rings[ghost.ring]);
+  if (!placements.length) return;
+  const fill = mixPaletteColorsOklab(palette.aspects[0], palette.textBright, ZODIACAL_GHOST_SIGNAL)
+    ?? palette.textBright;
+  const opacity = ZODIACAL_GHOST_OPACITY;
+  const mark = ghosts.mark?.trim() ?? "";
+  const line: LineOpts = { fill, opacity, width: geometry.lineWidth, pixelSnap: false };
+  const at = (radius: number, angle: number) => polar(center, radius, angle, asc);
+  for (const ghost of zodiacalGhostMarks(placements, geometry)) {
+    draw.line([at(ghost.foot[0], ghost.angle), at(ghost.foot[1], ghost.angle)], line);
+    if (ghost.index) {
+      // The index line lands on the radix scale, where the significator's tick stands.
+      draw.line([at(ghost.index[0], ghost.angle), at(ghost.index[1], ghost.angle)], line);
+      draw.circle(at(ghost.index[1], ghost.angle), ghost.dotRadius, { fill, opacity, pixelSnap: false });
+    }
+    if (!ghost.label) continue;
+    const [x, y] = at(ghost.label.radius, ghost.label.angle);
+    const glyphOpts: TextOpts = {
+      font: ghost.glyphFont === "morinus" ? fontSymbols : fontUi, size: ghost.label.size, fill, opacity, ...MOVING_TEXT,
+    };
+    const [w, h] = draw.textsize(ghost.glyph, glyphOpts);
+    draw.textAtInkTop([x - w / 2, y - h / 2], ghost.glyph, glyphOpts);
+    if (mark) {
+      const markSize = ghost.label.markSize;
+      draw.textAtInkTop([x + w / 2 + markSize * 0.1, y - h / 2 - markSize * 0.35], mark,
+        { font: fontUi, size: markSize, fill, opacity, ...MOVING_TEXT });
+    }
   }
 }
 
@@ -9149,6 +9589,217 @@ function applyVintageHitGeometry(
   }
 }
 
+/**
+ * The Classic or Hamburg bi-wheel style for this snapshot, or null when the
+ * ordinary renderer paints it: the Standard style, a singleton, a tri- or
+ * quad-wheel, or an ascensional scene.
+ */
+function activeBiwheelStyle(snapshot: ChartRenderSnapshot): Exclude<BiwheelStyleId, "standard"> | null {
+  const chart = snapshot.primaryChart;
+  const style = normalizeBiwheelStyle(chart.options.biwheelStyle);
+  if (style === "standard" || !snapshot.comparisonChart || (snapshot.rings?.length ?? 0) > 0) return null;
+  return chart.coordinateFrame ? null : style;
+}
+
+/** The radix alone, as its singleton wheel paints it: Classic borrows that
+ * wheel's frame so switching between the two keeps one diameter. */
+const BIWHEEL_SINGLETONS = new WeakMap<ChartRenderSnapshot, ChartRenderSnapshot>();
+function biwheelSingleton(snapshot: ChartRenderSnapshot): ChartRenderSnapshot {
+  const cached = BIWHEEL_SINGLETONS.get(snapshot);
+  if (cached) return cached;
+  const singleton: ChartRenderSnapshot = {...snapshot, comparisonChart: null, outerRingMode: "none", outerRingItems: {}};
+  BIWHEEL_SINGLETONS.set(snapshot, singleton);
+  return singleton;
+}
+
+function biwheelLinePaint(color: string, paint: ReturnType<typeof semanticLinePaint>): BiwheelLinePaint {
+  return {color: paint.outline ?? color, width: paint.width ?? 1, dash: paint.dash, opacity: paint.opacity ?? 1,
+    ...(paint.lineCap ? {lineCap: paint.lineCap} : {})};
+}
+
+/**
+ * Classic's rim (the singleton wheel's, so both have one diameter) and the
+ * cusp wheel's line and text paints. Base widths and token choices are fixed,
+ * whatever geometry the singleton uses; Chart Style role edits still apply.
+ */
+function biwheelClassicFrame(snapshot: ChartRenderSnapshot, style: WheelRenderStyle, maxRadius: number): BiwheelClassicFrame {
+  const rings = resolveWheelRingSet(style, wheelGeometryInputForSnapshot(biwheelSingleton(snapshot), maxRadius));
+  const palette = style.palette as ChartPalette;
+  const colors = style.elementColors;
+  const hairline = style.strokes.hairline;
+  const structural = style.strokes.angloStructural;
+  const textColor = (classId: WheelAuthoringTypographyClass, color: string) =>
+    semanticTypographyPaint(style, classId, {font: style.typography.families.ui, size: 10, color}).color;
+  return {
+    rim: rings.r30,
+    cuspTickScale: style.geometry.anglo.houseCuspTickScale,
+    lines: {
+      rim: biwheelLinePaint(colors.zodiacOuterRing, semanticLinePaint(style, "zodiacOuterRing", hairline)),
+      cuspInner: biwheelLinePaint(colors.innerBoundaryRing, semanticLinePaint(style, "innerBoundaryRing", hairline)),
+      bandSplit: biwheelLinePaint(colors.innerBoundaryRing, semanticLinePaint(style, "innerBoundaryRing", hairline)),
+      hubOuter: biwheelLinePaint(colors.angloHouseBoundaryRing, semanticLinePaint(style, "houseBoundaryRing", hairline)),
+      hubInner: biwheelLinePaint(colors.angloBaseRing, semanticLinePaint(style, "baseRing", hairline)),
+      houseCusp: biwheelLinePaint(colors.houseCusp, semanticLinePaint(style, "houseCusp", hairline, {}, "houses.inner.cusp")),
+      axis: biwheelLinePaint(colors.angleRay, semanticLinePaint(style, "angle", structural)),
+      cuspTick: biwheelLinePaint(palette.angles,
+        semanticLinePaint(style, "subdivision", structural, {}, "zodiac.tick.angloHouseCusp")),
+      bodyTick: biwheelLinePaint(colors.angloBodyLeader, semanticLinePaint(style, "bodyLeader", structural)),
+    },
+    text: {
+      houseNumber: textColor("houses.inner.label", colors.angloHouseLabel),
+      cuspPosition: textColor("houses.inner.position.degree", palette.positions),
+      natalPosition: textColor("bodies.inner.position.degree", palette.positions),
+      transitPosition: textColor("bodies.outer.position", palette.positions),
+    },
+  };
+}
+
+const BIWHEEL_ANGLE_LABELS: Record<BiwheelAngleId, string> = { asc: "Asc", dsc: "Dsc", mc: "MC", ic: "IC" };
+
+function biwheelAnglePositions(chart: Chart, palette: ChartPalette) {
+  if (chart.options.timeUnknown || fixedZodiacWheel(chart)) return [];
+  const angles = drawingAngles(chart);
+  return (["asc", "dsc", "mc", "ic"] as const).flatMap(angleId => {
+    const lon = angles[angleId];
+    if (!Number.isFinite(lon)) return [];
+    const degMin = angleId === "asc" || angleId === "dsc" ? chart.angles.ascDegMin : chart.angles.mcDegMin;
+    return [{angleId, lon, label: BIWHEEL_ANGLE_LABELS[angleId], degText: degMin?.degText, minText: degMin?.minText,
+      signGlyph: positionSignGlyph(chart, lon, signGlyph), signColor: positionSignFill(chart, palette, positionSignIndex(chart, lon))}];
+  });
+}
+
+function biwheelBodies(chart: Chart, role: "primary" | "outer", style: WheelRenderStyle, compositionChart: Chart): BiwheelBody[] {
+  // Ring membership is the framework (primary) chart's wheel, as for the
+  // ordinary renderer's drawPlanets: the comparison payload's own composition
+  // is not the wheel on screen (presets and themes rewrite only the primary's).
+  if (!hasWheelRing(compositionChart, role === "outer" ? "outerBodies" : "bodies")) return [];
+  const palette = style.palette as ChartPalette;
+  const planets = planetById(chart);
+  const fontUi = style.typography.families.ui;
+  const bodies: BiwheelBody[] = bodyKeys(chart).flatMap(key => {
+    const lon = bodyLongitude(chart, planets, key);
+    if (lon == null) return [];
+    const degMin = bodyDegMin(chart, planets, key);
+    return [{role, key, lon, glyph: bodyGlyph(chart, planets, key),
+      glyphIsText: bodyGlyphFont(chart, key, style.typography.families.bodySymbols, fontUi) === fontUi,
+      color: bodyColor(chart, planets, key, palette), degText: degMin?.[0], minText: degMin?.[1],
+      signGlyph: positionSignGlyph(chart, lon, signGlyph), signColor: positionSignFill(chart, palette, positionSignIndex(chart, lon)),
+      retro: !key.startsWith("__") && planets.get(key as PlanetId)?.motion === "R"}];
+  });
+  // Angles are always text.
+  for (const angle of biwheelAnglePositions(chart, palette)) {
+    bodies.push({role, key: `__${angle.angleId}`, angleId: angle.angleId, lon: angle.lon, glyph: angle.label, glyphIsText: true,
+      color: palette.angles, degText: angle.degText, minText: angle.minText, signGlyph: angle.signGlyph, signColor: angle.signColor, retro: false});
+  }
+  return bodies;
+}
+
+function biwheelInput(snapshot: ChartRenderSnapshot, center: Pt, frameRadius: number, asc: WheelFrame, style: WheelRenderStyle): BiwheelInput {
+  const chart = snapshot.primaryChart;
+  const comparison = snapshot.comparisonChart ?? chart;
+  const palette = style.palette as ChartPalette;
+  const rulerColor = (seId: number, kind: "term" | "decan") => subdivisionGlyphColor(style, kind,
+    chart.planets.find(p => p.seId === seId)?.color ?? palette.planets[seId] ?? palette.peregrin,
+    chart.options.usePlanetColorsForSubdivisions !== false);
+  const cuspDegMin = chart.houses.cuspDegMin ?? [];
+  const cusps = hasWheelRing(chart, "houses") && !chart.options.timeUnknown && !fixedZodiacWheel(chart)
+    ? drawingCusps(chart).map((lon, index) => ({houseIndex: index + 1, lon, degText: cuspDegMin[index]?.degText,
+        minText: cuspDegMin[index]?.minText, signGlyph: positionSignGlyph(chart, lon, signGlyph),
+        signColor: positionSignFill(chart, palette, positionSignIndex(chart, lon))})).filter(cusp => Number.isFinite(cusp.lon))
+    : [];
+  const terms = hasWheelRing(chart, "terms") && chart.options.terms?.length
+    ? chart.options.terms.flatMap((sign, signIndex) => sign.map(segment => ({
+        boundaryLon: segment.boundaryLon ?? signIndex * 30 + segment.size,
+        rulerLon: segment.rulerLon ?? signIndex * 30 + segment.size / 2,
+        glyph: segment.rulerGlyph ?? "", color: rulerColor(segment.rulerSeId, "term")})))
+    : null;
+  const decans = hasWheelRing(chart, "decans") && chart.options.decans?.length
+    ? chart.options.decans.flatMap(decan => (decan.rulers ?? []).map(ruler => ({
+        rulerLon: ruler.rulerLon, glyph: ruler.rulerGlyph, color: rulerColor(ruler.rulerSeId, "decan")})))
+    : null;
+  return {
+    center, frameRadius, frame: asc,
+    natal: biwheelBodies(chart, "primary", style, chart),
+    transit: biwheelBodies(comparison, "outer", style, chart),
+    axes: biwheelAnglePositions(chart, palette),
+    cusps,
+    signs: Array.from({length: 12}, (_, index) => ({glyph: signGlyph(index, chart.options.signVariant),
+      color: chart.options.signColors?.[index] ?? palette.signs})),
+    terms, decans,
+    showPositions: chart.options.showPositions !== false,
+    showMinutes: showChartPositionMinutes(chart),
+    showOuterPositions: chart.options.showOuterPositions !== false,
+    showOuterMinutes: chart.options.showOuterMinutes !== false,
+    fonts: {ui: style.typography.families.ui, symbols: style.typography.families.bodySymbols},
+    colors: {frame: palette.frame, houses: palette.houses, positions: palette.positions, houseNums: palette.houseNums,
+      angles: palette.angles, background: palette.background},
+  };
+}
+
+/** One retained layout: the geometry layer, the dynamic layer and the hit
+ * regions of a frame read the same layout instead of solving it three times. */
+let biwheelLayoutCache: {key: string; snapshot: ChartRenderSnapshot; input: BiwheelInput; layout: BiwheelLayout} | null = null;
+
+function resolveBiwheelScene(
+  snapshot: ChartRenderSnapshot, biwheelStyle: Exclude<BiwheelStyleId, "standard">, sourceStyle: WheelRenderStyle,
+  style: WheelRenderStyle, center: Pt, chartSize: number, maxRadius: number, asc: WheelFrame, measure: BiwheelMeasure,
+): {input: BiwheelInput; layout: BiwheelLayout} {
+  const {design, params, revision} = resolveBiwheelDesign(biwheelStyle);
+  // The bi-wheel paints inside the footprint the chart's outer envelope reserves.
+  const frameRadius = resolveChartOuterPaintEnvelope(snapshot, sourceStyle).paintRadiusScale * chartSize / 2;
+  const key = [design, revision, wheelStyleRevisionKey(style), cachePoint(center), cacheNumber(frameRadius), cacheNumber(chartSize)].join("|");
+  if (biwheelLayoutCache && biwheelLayoutCache.snapshot === snapshot && biwheelLayoutCache.key === key) return biwheelLayoutCache;
+  const input = {...biwheelInput(snapshot, center, frameRadius, asc, style),
+    ...(design === "classic" ? {classic: biwheelClassicFrame(snapshot, style, maxRadius)} : {})};
+  const layout = layoutBiwheel(input, design, params, measure);
+  biwheelLayoutCache = {key, snapshot, input, layout};
+  return biwheelLayoutCache;
+}
+
+/**
+ * Classic / Hamburg hit targets keep their semantic payloads and take the
+ * bi-wheel layout's geometry; targets of rings it does not paint (signs,
+ * terms, aspects, Chart Style targets) are removed.
+ */
+function applyBiwheelHitGeometry(regions: ChartHitRegion[], layout: BiwheelLayout) {
+  const bodies = new Map(layout.bodies.map(body => [`${body.role}:${body.key}`, body]));
+  const boxRegion = (region: ChartHitRegion, anchor: Pt, box: {x: number; y: number; w: number; h: number}) =>
+    ({...region, x: anchor[0], y: anchor[1], r: Math.max(box.w, box.h) / 2,
+      left: box.x, top: box.y, width: box.w, height: box.h}) as ChartHitRegion;
+  for (let index = regions.length - 1; index >= 0; index -= 1) {
+    const region = regions[index];
+    const role = "chartRole" in region && region.chartRole === "outer" ? "outer" : "primary";
+    const bodyKey = region.kind === "planet" ? region.planetId
+      : ["fortune", "vertex", "syzygy", "eclipse"].includes(region.kind) ? `__${region.kind}`
+      : region.kind === "angle" ? `__${region.angleId}` : null;
+    const body = bodyKey ? bodies.get(`${role}:${bodyKey}`) : undefined;
+    if (body) {
+      const target = boxRegion(region, body.anchor, body.box) as ChartHitRegion & {leaderSegments?: unknown; shape?: unknown};
+      if (region.kind === "angle") delete target.shape;
+      else target.leaderSegments = body.leader;
+      regions[index] = target;
+    } else if (region.kind === "angle" && role === "primary") {
+      // Hamburg names the natal angles at their heavy axes.
+      const axis = layout.axes.find(item => item.angleId === region.angleId);
+      if (!axis) { regions.splice(index, 1); continue; }
+      regions[index] = axis.label
+        ? boxRegion({...region, shape: undefined} as ChartHitRegion, [axis.label.x + axis.label.w / 2, axis.label.y + axis.label.h / 2], axis.label)
+        : {...region, shape: "line", x: axis.end[0], y: axis.end[1], x1: axis.start[0], y1: axis.start[1], x2: axis.end[0], y2: axis.end[1]};
+    } else if (region.kind === "house" && role === "primary") {
+      const number = layout.houseNumbers.find(item => item.houseIndex === region.houseIndex);
+      if (number) regions[index] = {...region, x: number.anchor[0], y: number.anchor[1]};
+      else regions.splice(index, 1);
+    } else if (region.kind === "cusp" && role === "primary") {
+      const cusp = layout.cusps.find(item => item.houseIndex === region.houseIndex);
+      if (!cusp) { regions.splice(index, 1); continue; }
+      regions[index] = {...region, x: cusp.end[0], y: cusp.end[1], x1: cusp.start[0], y1: cusp.start[1], x2: cusp.end[0], y2: cusp.end[1]};
+    } else if (region.kind === "style_target" || bodyKey || ["house", "cusp", "aspect", "midband_empty", "sign", "term",
+      "decan", "subdivision", "secondary_ring", "drishti", "declination"].includes(region.kind)) {
+      regions.splice(index, 1);
+    }
+  }
+}
+
 export type ChartOuterPaintEnvelope = Readonly<{
   targetScale: number;
   paintRadiusScale: number;
@@ -9161,6 +9812,8 @@ export function resolveChartOuterPaintEnvelope(
   snapshot: ChartRenderSnapshot,
   sourceStyle: WheelRenderStyle,
 ): ChartOuterPaintEnvelope {
+  // Classic takes the singleton wheel's footprint: one diameter for both.
+  if (activeBiwheelStyle(snapshot) === "classic") return resolveChartOuterPaintEnvelope(biwheelSingleton(snapshot), sourceStyle);
   const chart = snapshot.primaryChart;
   const profile = wheelTypographyProfile(chart);
   const referenceRadius = Number.isFinite(sourceStyle.authoringOverrides.referenceRadius)
@@ -9308,6 +9961,17 @@ export function paintProjectedOuterRing(
     fontSymbols, typography, opts.width, style, opts, capture);
 }
 
+/** Outer radius of the sign band (the zodiac's outer line) as drawSnapshotLayer
+ * paints it for these options: the square drawing circumscribes it. */
+export function wheelSignBandOuterRadius(snapshot: ChartRenderSnapshot, opts: DrawOptions): number {
+  const chartSize = opts.chartSize ?? Math.min(opts.width, opts.height);
+  const drawStyle = resolveDrawStyle(opts);
+  const profile = wheelTypographyProfile(snapshot.primaryChart);
+  const maxRadius = scaledWheelRadius(drawStyle, profile, chartSize);
+  const projected = projectWheelAuthoringStyle(drawStyle, maxRadius, profile);
+  return resolveWheelRingSet(projected, wheelGeometryInputForSnapshot(snapshot, maxRadius)).r30;
+}
+
 export function drawSnapshotLayer(
   draw: CanvasDraw,
   snapshot: ChartRenderSnapshot,
@@ -9355,12 +10019,37 @@ export function drawSnapshotLayer(
   // Resolved bands, so a glyph can be capped by the ring that holds it rather
   // than spilling into its neighbours when scaled up.
   const wheelBandInput = wheelGeometryInputForSnapshot(snapshot, maxRadius);
-  const wheelBands: readonly ResolvedWheelBand[] = resolveWheelBandLayout(
-    style,
-    wheelBandInput,
-    ringset,
-  ).bands;
+  const wheelBands: readonly ResolvedWheelBand[] = cachedWheelBands(style, wheelBandInput);
   draw.clear();
+  // Classic / Hamburg bi-wheels paint their own frame, ruler and bands in the
+  // canvas material; outer rings and aspects have no room in these designs.
+  const biwheelStyle = activeBiwheelStyle(snapshot);
+  if (biwheelStyle) {
+    if (layer === "outer-label") return;
+    const {input, layout} = resolveBiwheelScene(snapshot, biwheelStyle, drawStyle, style, center, chartSize, maxRadius, asc,
+      (text, font, size) => draw.textsize(text, {font, size})[0]);
+    if (layer === "fill") {
+      const profile = wheelTypographyProfile(chart);
+      const sun = wheelFillSunAngleDegrees(chart);
+      draw.fillBackground(palette.background);
+      paintCanvasBackgroundMaterial(draw, style, profile, width, height, sun);
+      // Classic paints the singleton wheel's fields on its own band edges.
+      const fields = layout.fields;
+      if (fields) {
+        paintFillRegion(draw, style, profile, "fills.chartField", center, fields.rim, 0, sun);
+        paintFillRegion(draw, style, profile, "fills.cuspDegreeBand", center, fields.rim, fields.cusp, sun);
+        paintFillRegion(draw, style, profile, "fills.glyphField", center, fields.cusp, fields.hub, sun);
+        if (hasWheelRing(chart, "houses")) {
+          paintFillRegion(draw, style, profile, "fills.houseField", center, fields.hub, fields.hubInner, sun);
+        }
+        paintFillRegion(draw, style, profile, "fills.centerField", center, fields.hubInner, 0, sun);
+      }
+      return;
+    }
+    if (layer === "geometry" && opts.geometryOwnsBackground !== false) draw.fillBackground(palette.background);
+    paintBiwheelGroup(draw.ctx, input, layout, layer);
+    return;
+  }
   if (layer === "fill") {
     drawRetainedFillLayer(draw, chart, style, center, ringset, width, height);
     return;
@@ -9396,6 +10085,7 @@ export function drawSnapshotLayer(
       return;
     }
     const vintageAspectList = chart.options.showAspects ? resolveAspectsForDraw(chart, opts.clickAspectState) : null;
+    drawVintageMoonDayRange(draw, chart, vintageInput, vintageLayout);
     paintVintageDynamic(draw.ctx, vintageInput, vintageLayout,
       vintageAspectList ? vintageAspects(chart, vintageAspectList, palette, style) : []);
     if (hasOuterRing) {
@@ -9617,6 +10307,9 @@ export function drawSnapshotLayer(
     drawPlanetLines(
       draw, center, ringset, asc, chart, bodyShifts, chartSize, palette, typography, style,
     );
+    drawMoonDayRange(
+      draw, center, ringset, asc, chart, chartSize, palette, typography, style, fontBodySymbols, fontUi,
+    );
     drawAngloAngleLabelLines(
       draw, center, ringset, asc, chart, bodyShifts, palette, style,
     );
@@ -9756,6 +10449,22 @@ export function drawSnapshotLayer(
         typography.outerAngleLabelSize,
         style,
       );
+    }
+    if (snapshot.ascensionalScene?.zodiacalGhosts) {
+      const ghostOuterGlyphSize = restrainedAngloComparison ? typography.bodySize : typography.outerSize;
+      const ghostRim = wheelOuterAttachmentRadius(ringset);
+      const ghostLane = outerGlyphLane(ringset, ghostOuterGlyphSize, typography, style);
+      drawZodiacalGhosts(draw, center, asc, snapshot, {
+        inner: hasWheelRing(chart, "bodies"),
+        outer: Boolean(comparisonChart && comparisonBodyShifts && hasWheelRing(chart, "outerBodies")),
+      }, {
+        rim: ghostRim,
+        radix: ringset.rInner,
+        outerLaneGap: ghostLane.centerRadius - ghostOuterGlyphSize / 2 - ghostRim,
+        innerLeaderGap: ringset.rInner - ringset.rLLine,
+        outerGlyphSize: ghostOuterGlyphSize,
+        lineWidth: Math.max(1, style.strokes.hairline),
+      }, palette, fontBodySymbols, fontUi);
     }
     drawTerms(
       draw, center, ringset, asc, chart, palette, fontTermSymbols,
@@ -10037,6 +10746,8 @@ export type ChartHitRegion = {
       kind: "declination";
       seId: number;
       partner?: number;
+      /** A biwheel cross-grid pair: inner body against the outer chart's partner. */
+      scope?: "interchart";
       x: number;
       y: number;
       r: number;
@@ -10450,7 +11161,7 @@ export function computeHitRegions(
   // band had already shrunk — the desync appears precisely when a band is
   // squeezed, which is when someone is looking closely.
   const hitBandInput = wheelGeometryInputForSnapshot(snapshot, maxRadius);
-  const hitBands = resolveWheelBandLayout(style, hitBandInput, ringset).bands;
+  const hitBands = cachedWheelBands(style, hitBandInput);
   const hitSizingReference = wheelSizingReference(hitStyle, style, hitBandInput);
   const signSize = resolveWheelBandGlyphSize(
     style, wheelTypographyProfile(chart), "zodiac.signGlyph", typography.signSize, hitBands, hitSizingReference,
@@ -10546,7 +11257,7 @@ export function computeHitRegions(
     );
     const outline = bodyMinorDignityDecoration(bodyChart,
       (bodyChart === chart ? planets : comparisonPlanetMapForPaint)?.get(key as PlanetId),
-      snappedGlyphBounds(bounds), bounds.paintSize, style, outer, measurer, typography, glyph, bounds.paintOpts);
+      bounds, bounds.paintSize, style, outer, measurer, typography, glyph, bounds.paintOpts);
     if (outline) bounds = { ...bounds, ...unionLabelBounds(bounds, outline.bounds), paintSize: bounds.paintSize };
     if (outer && chart.options.showOuterPositions) {
       const positionShifts = bodyChart === chart ? bodyShifts : outerBodyShiftsForHits;
@@ -10888,7 +11599,8 @@ export function computeHitRegions(
     }
   }
 
-  const angleEntries: Array<["asc" | "mc" | "dsc" | "ic", number]> = [
+  // A fixed-zodiac wheel draws no angles, so it offers none to hover or click.
+  const angleEntries: Array<["asc" | "mc" | "dsc" | "ic", number]> = fixedZodiacWheel(chart) ? [] : [
     ["asc", drawingAngles(chart).asc],
     ["mc", drawingAngles(chart).mc],
     ["dsc", drawingAngles(chart).dsc],
@@ -10978,7 +11690,7 @@ export function computeHitRegions(
   // Outer-ring angles (drawOuterAscMC). graphchart registers them with
   // chart_role='outer', priority 30 at x2/y2 (graphchart.py:1843/1866-1877):
   // outer Asc/MC use rOuterASCMC; outer Dsc/IC extend to rOuterArrow.
-  if (comparisonChart) {
+  if (comparisonChart && !fixedZodiacWheel(comparisonChart)) {
     const outerAngles: Array<["asc" | "mc" | "dsc" | "ic", number]> = [
       ["asc", drawingAngles(comparisonChart).asc],
       ["mc", drawingAngles(comparisonChart).mc],
@@ -12596,6 +13308,11 @@ export function computeHitRegions(
     });
   }
 
+  const biwheelStyle = activeBiwheelStyle(snapshot);
+  if (biwheelStyle) {
+    applyBiwheelHitGeometry(regions, resolveBiwheelScene(snapshot, biwheelStyle, hitStyle, style, center, chartSize, maxRadius, asc,
+      (text, font, size) => measurer.textsize(text, {font, size})[0]).layout);
+  }
   if (style.presentation === "vintage-magazine" && !comparisonChart) {
     const vintageInput = vintageWheelInput(chart, center, ringset.r30, asc, style);
     applyVintageHitGeometry(regions, chart, layoutVintageWheel(vintageInput, vintageMeasureFrom(measurer)), vintageInput,
@@ -12784,7 +13501,7 @@ function chartFontKey(
   additionalFonts: readonly string[] = [],
 ): string {
   const text = (fontText || DEFAULT_MORINUS_TEXT_FONT).replace(/\s+/g, " ").trim();
-  const symbols = (fontSymbols || '"AriesMorinus"').replace(/\s+/g, " ").trim();
+  const symbols = (fontSymbols || DEFAULT_SYMBOL_FONT).replace(/\s+/g, " ").trim();
   const extras = [...new Set(
     additionalFonts
       .map((font) => font.replace(/\s+/g, " ").trim())
@@ -12828,15 +13545,24 @@ export async function awaitFonts(
     await pending;
     return;
   }
-  const loadPromise = Promise.allSettled([
-    document.fonts.load(`32px ${symbolFont || '"AriesMorinus"'}`),
+  // Imported glyph sets register at runtime; wait for those the stack names
+  // so the first paint is not a fallback paint that never repaints.
+  const assetSets = fontStackFamilies(symbolFont || DEFAULT_SYMBOL_FONT).filter(isAssetGlyphSetFamily);
+  const loadAll = () => Promise.allSettled([
+    // One load per stack fetches every face of it the sample text reaches:
+    // the per-kind glyph sets (unicode-range limited) and AriesMorinus.
+    document.fonts.load(`32px ${symbolFont || DEFAULT_SYMBOL_FONT}`, SYMBOL_FONT_SAMPLE_TEXT),
     ...roleFonts.map((font) => document.fonts.load(`32px ${font}`)),
     document.fonts.load('14px "FreeSans"'),
     document.fonts.load('700 14px "FreeSans"'),
     document.fonts.load('14px "AriesDignityFace"', "𝑭"),
     document.fonts.load(`14px ${textFont}`),
     document.fonts.load(`700 14px ${textFont}`),
-  ]).then(() => {
+  ]);
+  const loadPromise = (assetSets.length
+    ? Promise.all(assetSets.map((family) => glyphSetFaceSettled(family))).then(loadAll)
+    : loadAll()
+  ).then(() => {
     loadedChartFontKeys.add(key);
     pendingChartFontLoads.delete(key);
   }).catch((err) => {

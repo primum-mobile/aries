@@ -20,7 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from webapp.daemon.wheel_composition import effective_composition
+from webapp.daemon.wheel_composition import effective_composition, resolve_display_rings
 
 import astrology
 import build_info
@@ -45,6 +45,7 @@ import options
 import planets
 import radixsignals
 import symbolic_time
+import untimed_chart
 import util
 import arabicparts
 from aries.ui import tokens as _tokens
@@ -202,10 +203,12 @@ _HSYSTEM_KEYS = {
     "E": "HSEqual", "W": "HSWholeSign", "F": "HSFortuneWholeSign", "X": "HSAxial", "Q": "HSTrueAscendant", "M": "HSMorinus",
     "H": "HSHorizontal", "T": "HSPagePolich", "B": "HSAlcabitus", "O": "HSPorphyrius",
     "N": "HSNoHouses",
+    "Z": "HSNoHouses",
 }
 _HSYSTEM_FALLBACKS = {
     "Q": "True Ascendant",
     "N": "Angles only",
+    "Z": "None (15° Aries left)",
 }
 
 
@@ -385,7 +388,7 @@ def chart_datetime_tuple(chrt):
 def format_chart_datetime(chrt):
     yv, mv, dv, hv, miv, sv = [int(v) for v in chart_datetime_tuple(chrt)]
     try:
-        month_name = common.common.months[mv - 1]
+        month_name = common.common.months_day[mv - 1]
     except Exception:
         month_name = str(mv).zfill(2)
     date_txt = dateformat.date_text_named_month(
@@ -411,7 +414,7 @@ def format_datetime_tuple(dt_tuple, bc=False, options=None):
     (date_txt, time_txt)."""
     yv, mv, dv, hv, miv, sv = [int(v) for v in tuple(dt_tuple)[:6]]
     try:
-        month_name = common.common.months[mv - 1]
+        month_name = common.common.months_day[mv - 1]
     except Exception:
         month_name = str(mv).zfill(2)
     date_txt = dateformat.date_text_named_month(yv, month_name, dv, options, bc=bc)
@@ -645,11 +648,50 @@ def deg_min_payload(lon):
     return {"degText": str(deg), "minText": str(minute).zfill(2)}
 
 
-def export_planets(chrt):
+def _point_supported(chrt, family):
+    """The one untimed rule for a point family of *chrt* (untimed_chart).
+
+    Asked per chart: a transit or return ring keeps its own angles while an
+    untimed radix (or a chart derived from it) omits angles, Vertex, Fortune,
+    Lots, house cusps and house positions."""
+    return untimed_chart.point_unsupported_reason(chrt, family) is None
+
+
+def _moon_day_range_option(chrt):
+    """``{"moonDayRange": {"start", "end"}}`` for an own untimed chart, else
+    ``{}`` (the key is omitted, never null)."""
+    span = untimed_chart.moon_day_range(chrt)
+    if span is None:
+        return {}
+    return {"moonDayRange": {"start": span[0], "end": span[1]}}
+
+
+def _house_number(chrt, lon):
+    """1-based house of *lon*, or None when unknown or unsupported."""
+    if not _point_supported(chrt, "house"):
+        return None
+    try:
+        house_idx = chrt.houses.getHousePos(
+            lon,
+            chrt.options,
+            useorbs=bool(getattr(chrt.options, "traditionalaspects", False)),
+        )
+        return int(house_idx) + 1
+    except Exception:
+        return None
+
+
+def export_planets(chrt, *, point_options=None):
     from webapp.daemon import inspector_service
     from webapp.daemon.display_palette import minor_dignity_display_facts
 
-    planet_ids = chrt.get_visible_aspect_planet_ids(include_chiron=True)
+    planet_ids = (
+        chrt.get_visible_aspect_planet_ids(include_chiron=True)
+        if point_options is None else common.get_visible_chart_planet_ids(
+            chrt, point_options, include_descnode=True, include_chiron=True
+        )
+    )
+    houses_supported = _point_supported(chrt, "house")
     data = []
     for pid in planet_ids:
         body = chrt.get_planet_body(pid)
@@ -660,15 +702,7 @@ def export_planets(chrt):
             dignity = DIGNITY_MAP.get(chrt.dignity(pid), "peregrin")
         except Exception:
             dignity = "peregrin"
-        try:
-            house_idx = chrt.houses.getHousePos(
-                planet_data[0],
-                chrt.options,
-                useorbs=bool(getattr(chrt.options, "traditionalaspects", False)),
-            )
-            house_num = int(house_idx) + 1
-        except Exception:
-            house_num = None
+        house_num = _house_number(chrt, planet_data[0]) if houses_supported else None
         speed_lon = float(planet_data[3])
         # Resolved color/glyph/motion straight from the canonical daemon helpers
         # so the skin renders values rather than re-deriving them.
@@ -683,7 +717,7 @@ def export_planets(chrt):
         # returns 'SR'/'SD'). No separate station field is emitted.
         color = css_rgb(inspector_service._body_colour(chrt, pid, chrt.options))
         glyph = common.common.get_planet_glyph(int(pid))
-        motion = inspector_service._motion_marker(chrt, pid, speed_lon, chrt.options, False)
+        motion = inspector_service._motion_marker(chrt, pid, speed_lon, point_options or chrt.options, False)
         entry = {
             "id": PLANET_ID_MAP[pid],
             "seId": int(pid),
@@ -697,12 +731,15 @@ def export_planets(chrt):
             "glyph": glyph,
             "motion": motion,
         }
+        if not houses_supported:
+            # Untimed chart: no house position, the key is omitted.
+            entry.pop("house")
         entry.update(deg_min_payload(planet_data[0]))
         data.append(entry)
     return data
 
 
-def export_vertex(chrt):
+def export_vertex(chrt, *, point_options=None):
     """Vertex as a drawable body, gated by options.showvertex.
 
     Mirrors the desktop's CHART_OBJECT_VERTEX body handling
@@ -711,21 +748,16 @@ def export_vertex(chrt):
     clrperegrin, no speed / no motion marker. House via getHousePos like any
     point. Additive: returns None when showvertex is off so the payload shape is
     unchanged for callers that don't show the Vertex."""
-    if not getattr(chrt.options, "showvertex", False):
+    if not getattr(point_options or chrt.options, "showvertex", False):
+        return None
+    # The Vertex is angle-derived: none for an untimed chart (wheel included).
+    if not _point_supported(chrt, "vertex"):
         return None
     try:
         lon = float(chrt.houses.ascmc[houses.Houses.VERTEX])
     except Exception:
         return None
-    try:
-        house_idx = chrt.houses.getHousePos(
-            lon,
-            chrt.options,
-            useorbs=bool(getattr(chrt.options, "traditionalaspects", False)),
-        )
-        house_num = int(house_idx) + 1
-    except Exception:
-        house_num = None
+    house_num = _house_number(chrt, lon)
     entry = {
         "id": "vertex",
         "seId": int(common.CHART_OBJECT_VERTEX),
@@ -767,15 +799,7 @@ def export_syzygy(chrt):
     lon = _ensure_syzygy_lon(chrt)
     if lon is None:
         return None
-    try:
-        house_idx = chrt.houses.getHousePos(
-            lon,
-            chrt.options,
-            useorbs=bool(getattr(chrt.options, "traditionalaspects", False)),
-        )
-        house_num = int(house_idx) + 1
-    except Exception:
-        house_num = None
+    house_num = _house_number(chrt, lon)
     entry = {
         "id": "syzygy",
         "longitude": lon,
@@ -785,6 +809,8 @@ def export_syzygy(chrt):
         "glyphFont": "text",
         "color": css_rgb(chrt.options.clrsigns),
     }
+    if not _point_supported(chrt, "house"):
+        entry.pop("house")
     entry.update(deg_min_payload(lon))
     return entry
 
@@ -822,15 +848,7 @@ def export_recent_eclipse(chrt):
         event, exact_jd, lon = eclipses.selected_prenatal_eclipse_point(chrt)
     except Exception:
         return None
-    try:
-        house_idx = chrt.houses.getHousePos(
-            lon,
-            chrt.options,
-            useorbs=bool(getattr(chrt.options, "traditionalaspects", False)),
-        )
-        house_num = int(house_idx) + 1
-    except Exception:
-        house_num = None
+    house_num = _house_number(chrt, lon)
 
     syzygy_lon = _syzygy_lon(chrt)
     coincides = False
@@ -852,6 +870,8 @@ def export_recent_eclipse(chrt):
         "isSolar": is_solar,
         "coincidesWithSyzygy": coincides,
     }
+    if not _point_supported(chrt, "house"):
+        entry.pop("house")
     entry.update(deg_min_payload(lon))
     return entry
 
@@ -871,6 +891,8 @@ def export_vertex_aspects(chrt):
     if not getattr(chrt.options, "showvertex", False):
         return []
     if not getattr(chrt.options, "showaspectstovertex", False):
+        return []
+    if not _point_supported(chrt, "vertex"):
         return []
     try:
         vlon = float(chrt.houses.ascmc[houses.Houses.VERTEX])
@@ -976,6 +998,7 @@ def export_aspects(chrt):
         getattr(chrt.options, "showlof", True)
         and getattr(chrt.options, "showaspectstolof", False)
         and getattr(chrt, "fortune", None) is not None
+        and _point_supported(chrt, "fortune")
     )
     for idx, p1 in enumerate(planet_ids):
         if p1 in (astrology.SE_MEAN_NODE, astrology.SE_TRUE_NODE) and not getattr(chrt.options, "aspectstonodes", False):
@@ -1143,7 +1166,16 @@ def _is_node_aspect_key(key):
     return key in ("nnode", "snode")
 
 
+# Exported angle key -> untimed_chart point family.
+_ANGLE_FAMILY_BY_KEY = {"asc": "asc", "mc": "mc", "dc": "dsc", "ic": "ic"}
+
+
 def _angle_longitudes(chrt):
+    """The chart's four angles as technique endpoints.
+
+    Empty, never raising, when the angles cannot be read or the chart is
+    untimed (untimed_chart): every aspect, click and technique consumer of
+    this registry then omits them."""
     try:
         asc = float(chart_mod.semantic_angle_longitude(chrt, "asc"))
         mc = float(chart_mod.semantic_angle_longitude(chrt, "mc"))
@@ -1151,15 +1183,17 @@ def _angle_longitudes(chrt):
         ic = float(chart_mod.semantic_angle_longitude(chrt, "ic"))
     except Exception:
         return ()
-    return (
-        ("asc", asc),
-        ("mc", mc),
-        ("dc", dc),
-        ("ic", ic),
+    return tuple(
+        (key, lon)
+        for key, lon in (("asc", asc), ("mc", mc), ("dc", dc), ("ic", ic))
+        if _point_supported(chrt, _ANGLE_FAMILY_BY_KEY[key])
     )
 
 
 def _cusp_longitudes(chrt):
+    # House cusps count from the (unknown) Ascendant: none for an untimed chart.
+    if not _point_supported(chrt, "cusp"):
+        return ()
     cusps = getattr(getattr(chrt, "houses", None), "cusps", ())
     return tuple(
         (f"cusp{i}", float(cusps[i]))
@@ -1319,7 +1353,11 @@ def export_body_aspects(chrt, click_point_items=None):
     # chart's existing angle matrix; DSC/IC are computed against their own
     # opposite longitudes with the same Asc/MC orb row, so click-selecting a
     # planet on the DSC shows a conjunction to the DSC, not an opposition to ASC.
-    has_lof = getattr(chrt.options, "showlof", True) and getattr(chrt, "fortune", None) is not None
+    has_lof = (
+        getattr(chrt.options, "showlof", True)
+        and getattr(chrt, "fortune", None) is not None
+        and _point_supported(chrt, "fortune")
+    )
     if has_lof:
         _ensure("fortune")
     syzygy_lon = _ensure_syzygy_lon(chrt) if getattr(chrt.options, "showprenatalsyzygy", False) else None
@@ -1400,7 +1438,7 @@ def export_body_aspects(chrt, click_point_items=None):
     # Planet ↔ Vertex. In wx, selecting a planet force-draws its Vertex aspect
     # when the Vertex is visible, and selecting the Vertex force-draws all of its
     # point aspects (graphchart.py:2386-2405, :2534-2562).
-    if getattr(chrt.options, "showvertex", False):
+    if getattr(chrt.options, "showvertex", False) and _point_supported(chrt, "vertex"):
         try:
             vertex_lon = float(chrt.houses.ascmc[houses.Houses.VERTEX])
         except Exception:
@@ -1497,14 +1535,21 @@ def overlay_planet_glyph(planet_idx):
 
 def overlay_planet_run(chrt, planet_idx, color_chart=None):
     from webapp.daemon import inspector_service
+    from webapp.daemon.display_palette import chart_body_color_role
     color_source = color_chart if color_chart is not None else chrt
-
-    return {
+    rgb = inspector_service._body_colour(color_source, int(planet_idx), chrt.options)
+    run = {
         "char": overlay_planet_glyph(planet_idx),
         "kind": "planet",
         "seId": int(planet_idx),
-        "color": css_rgb(inspector_service._body_colour(color_source, int(planet_idx), chrt.options)),
+        "color": css_rgb(rgb),
     }
+    # The live paint role beside the literal, as the Inspector and the tables
+    # send it, so a theme or palette change repaints the overlay glyph too.
+    role = chart_body_color_role(chrt.options, color_source, int(planet_idx), resolved_color=rgb)
+    if role:
+        run["colorRole"] = role
+    return run
 
 
 def _planetary_hours_for_overlay(chrt):
@@ -1555,13 +1600,24 @@ def _planetary_hours_for_overlay(chrt):
             return None
 
 
-def export_overlay(chrt, overlay_render_mode="full", *, radix=None, display_datetime=None, cursor_jd=None):
+def export_overlay(chrt, overlay_render_mode="full", *, radix=None, display_datetime=None,
+                   cursor_jd=None, sky=None, point_options=None):
+    """Corner overlay rows.
+
+    ``sky`` is the real sky at the displayed date for a chart whose own cast
+    moment is symbolic (PDs in Chart). It exposes ``time``/``place`` for the
+    planetary day and hour and a lazy ``chart()`` for the signal rows, so the
+    step frame never casts a chart.
+    """
     rows = []
     overlay_radix = radix if radix is not None else chrt
     header_color_chart = overlay_radix if overlay_radix is not None else chrt
 
+    def signal_chart():
+        return sky.chart() if sky is not None else chrt
+
     if getattr(chrt.options, "planetarydayhour", True) and chrt.htype != chart_mod.Chart.PROFECTION:
-        ph = _planetary_hours_for_overlay(chrt)
+        ph = _planetary_hours_for_overlay(sky if sky is not None else chrt)
         if ph is not None:
             ar = (1, 4, 2, 5, 3, 6, 0)
             idx_day = ar[int(ph.weekday)]
@@ -1631,17 +1687,18 @@ def export_overlay(chrt, overlay_render_mode="full", *, radix=None, display_date
     # stations plus phasis/cazimi/eclipses. Keep Cazimi/eclipse scans out of
     # the stepping path; only the settled full snapshot computes them.
     signal_rows = []
+    signal_options = point_options or chrt.options
     if overlay_render_mode == "deferred":
         signal_rows = radixsignals.get_radix_signal_display_rows(
-            chrt,
-            options=chrt.options,
+            signal_chart(),
+            options=signal_options,
         )
     elif overlay_render_mode == "full":
         signal_rows = radixsignals.get_radix_overlay_display_rows(
-            chrt,
+            signal_chart(),
             phasis_mode=int(getattr(chrt.options, "phasismode", 2)),
             cazimi_mode=int(getattr(chrt.options, "cazimimode", 0)),
-            options=chrt.options,
+            options=signal_options,
         )
     station_labels = None
     if overlay_render_mode == "full":
@@ -1673,7 +1730,7 @@ def export_overlay(chrt, overlay_render_mode="full", *, radix=None, display_date
 
     # Like stations, the row exists only while the Moon is actually void.
     void_course_label = (
-        void_of_course.display_text(chrt, chrt.options)
+        void_of_course.display_text(signal_chart(), chrt.options)
         if overlay_render_mode == "full" and getattr(chrt.options, "showvoidcourse", False)
         else None
     )
@@ -1790,10 +1847,12 @@ def export_chart(
 	overlay_radix=None,
 	overlay_display_datetime=None,
 	overlay_cursor_jd=None,
+	overlay_sky=None,
 	display_options=None,
 	comparison_whole_sign=False,
 	include_body_aspects=True,
     include_zodiacal_contacts=True,
+    point_options=None,
 ):
     def phase(name, fn):
         return _timed_export(perf, f"{perf_prefix}.{name}", fn)
@@ -1812,7 +1871,7 @@ def export_chart(
     runtime_txt, age_txt, view_label = phase("runtime_title", lambda: format_runtime_title_parts(chrt, chrt.options))
     build_stamp = BUILD_STAMP_LABEL
     house_system_lines = phase("house_system_lines", lambda: _export_house_system_lines(chrt))
-    planets_payload = phase("planets", lambda: export_planets(chrt))
+    planets_payload = phase("planets", lambda: export_planets(chrt, point_options=point_options))
     aspects_payload = phase("aspects", lambda: export_aspects(chrt) + export_vertex_aspects(chrt)) if include_zodiacal_contacts else []
     drishti_payload = phase(
         "drishti",
@@ -1825,11 +1884,15 @@ def export_chart(
         if include_body_aspects and not is_varga
         else {}
     )
-    house_lines_available = bool(_export_house_system_code(chrt) != "N" or comparison_whole_sign)
-    show_houses = bool(
-        getattr(render_options, "houses", getattr(chrt.options, "houses", False))
-        and house_lines_available
+    house_system_code = _export_house_system_code(chrt)
+    house_lines_available = bool(
+        house_system_code not in houses.Houses.NO_CUSP_SYSTEMS
+        or (comparison_whole_sign and house_system_code == houses.Houses.ANGLES_ONLY)
     )
+    # Houses/terms/decans: the user's choice for the wheel type on screen,
+    # else the theme's (wheel_composition.resolve_display_rings).
+    display_rings = resolve_display_rings(render_options)
+    show_houses = bool(display_rings["houses"] and house_lines_available)
     anglo_dense_label_layout = str(
         getattr(render_options, "anglo_dense_label_layout", "routed-cusps")
         or "leader-columns"
@@ -1848,6 +1911,8 @@ def export_chart(
 			radix=overlay_radix,
 			display_datetime=overlay_display_datetime,
 			cursor_jd=overlay_cursor_jd,
+			sky=overlay_sky,
+			point_options=point_options,
 		),
 	)
     palette_payload = phase("palette", lambda: {
@@ -1898,7 +1963,7 @@ def export_chart(
         "ascmcSize": int(getattr(chrt.options, "ascmcsize", 5)),
         "chartRingThickness": int(getattr(chrt.options, "chartringthickness", 3)),
         "showLoF": bool(getattr(chrt.options, "showlof", True)),
-        "showVertex": bool(getattr(chrt.options, "showvertex", False)),
+        "showVertex": bool(getattr(point_options or chrt.options, "showvertex", False)),
         "showPrenatalSyzygy": bool(getattr(chrt.options, "showprenatalsyzygy", False)),
         "showPrenatalEclipse": bool(getattr(chrt.options, "showprenataleclipse", False)),
         "showAspectsToVertex": bool(getattr(chrt.options, "showaspectstovertex", False)),
@@ -1906,6 +1971,12 @@ def export_chart(
         "showFixstarsToLoF": bool(getattr(chrt.options, "showfixstarslof", False)),
         "showHouses": show_houses,
         "houseLinesAvailable": house_lines_available,
+        # "None" house system: 15° Aries fixed on the left, no angles drawn.
+        "fixedZodiacWheel": house_system_code == houses.Houses.FIXED_ZODIAC,
+        # "Birth time unknown" (untimed_chart): chart-scoped greying reads this.
+        "timeUnknown": untimed_chart.is_untimed(chrt),
+        # The Moon's possible positions that local day (own untimed chart only).
+        **_moon_day_range_option(chrt),
         "showOuterHouseLines": bool(
             getattr(render_options, "showouterhouselines", True)
         ),
@@ -1934,7 +2005,7 @@ def export_chart(
         ),
         "aspectThicknessMode": bool(getattr(chrt.options, "aspect_thickness_mode", False)),
         "aspectOpacityMode": bool(getattr(chrt.options, "aspect_opacity_mode", False)),
-        "showTerms": bool(getattr(chrt.options, "showterms", False)),
+        "showTerms": display_rings["terms"],
         "showAngleArrowheads": bool(getattr(chrt.options, "showanglearrowheads", True)),
         "showCusplessAscMcLabels": bool(getattr(chrt.options, "showcusplessascmclabels", True)),
         "multiwheelShowPositions": bool(
@@ -1946,6 +2017,7 @@ def export_chart(
         "multiwheelUseSignColors": bool(
             getattr(chrt.options, "multiwheel_sign_colors", False)
         ),
+        "biwheelStyle": options.normalize_biwheel_style(getattr(chrt.options, "biwheel_style", None)),
         "multiwheelShowAngleLabels": bool(
             getattr(chrt.options, "multiwheel_show_angle_labels", True)
         ),
@@ -1964,7 +2036,7 @@ def export_chart(
                 chrt.options.terms[int(getattr(chrt.options, "selterm", 0))]
             )
         ],
-        "showDecans": bool(getattr(chrt.options, "showdecans", False)),
+        "showDecans": display_rings["decans"],
         "selectedDecanSet": int(getattr(chrt.options, "seldecan", 0)),
         "decans": [
             _export_decan_sign(sign_index, sign_decans)
@@ -2071,16 +2143,25 @@ def export_chart(
     if corner_lines is not None:
         payload["meta"]["cornerLines"] = corner_lines
 
-    if getattr(chrt.options, "showlof", True) and getattr(chrt, "fortune", None) is not None:
+    if (
+        getattr(chrt.options, "showlof", True)
+        and getattr(chrt, "fortune", None) is not None
+        and _point_supported(chrt, "fortune")
+    ):
         lof_lon = phase("fortune_lon", lambda: float(chrt.fortune.fortune[fortune.Fortune.LON]))
         payload["fortune"] = {
             "longitude": lof_lon,
             "glyph": common.common.fortune,
             "color": css_rgb(chrt.options.clrsigns),
         }
+        # The engine's house position, as for every body (the square figure
+        # places the Lot in its house).
+        house_num = _house_number(chrt, lof_lon)
+        if house_num is not None:
+            payload["fortune"]["house"] = house_num
         payload["fortune"].update(deg_min_payload(lof_lon))
 
-    vertex = phase("vertex", lambda: export_vertex(chrt))
+    vertex = phase("vertex", lambda: export_vertex(chrt, point_options=point_options))
     if vertex is not None:
         payload["vertex"] = vertex
 
@@ -2165,6 +2246,9 @@ def ensure_midpoints(chrt):
 
 
 def ensure_arabic_parts(chrt):
+    # Lots are unsupported for an untimed chart: never computed or exported.
+    if not _point_supported(chrt, "lot"):
+        return []
     parts = getattr(getattr(chrt, "parts", None), "parts", None)
     if parts:
         return parts
@@ -2331,8 +2415,11 @@ def export_asteroid_items(chrt, role="primary", *, filter_hits=True, display_opt
 
 def export_hybrid_items(chrt, role="primary", *, filter_hits=True, display_options=None):
     items = []
+    lots_supported = _point_supported(chrt, "lot")
     for index, item in enumerate(collect_hybrid_ring_items(chrt, filter_hits=filter_hits, display_options=display_options)):
         family = str(item.get("family") or "hybrid_hit")
+        if family == "arabic_part" and not lots_supported:
+            continue
         label = str(item.get("name") or family)
         try:
             lon = float(item["lon"])
@@ -2444,7 +2531,11 @@ def export_arabic_part_items(chrt, role="primary"):
     items = []
     ensure_arabic_parts(chrt)
     parts_obj = getattr(chrt, "parts", None)
-    parts_list = list(getattr(parts_obj, "parts", None) or [])
+    parts_list = (
+        list(getattr(parts_obj, "parts", None) or [])
+        if _point_supported(chrt, "lot")
+        else []
+    )
     active_config_indices = []
     for config_index, configured_part in enumerate(getattr(chrt.options, "arabicparts", ()) or ()):
         try:
@@ -2465,6 +2556,7 @@ def export_arabic_part_items(chrt, role="primary"):
         getattr(chrt, "fortune", None) is not None
         and bool(getattr(chrt.options, "showlof", False))
         and bool(getattr(chrt.options, "showlofouterring", False))
+        and _point_supported(chrt, "fortune")
     ):
         try:
             part_entries.append(
@@ -2536,7 +2628,11 @@ def export_parallel_transit_items(chrt):
         if planet.get("motion"):
             items[-1]["motion"] = planet.get("motion")
 
-    if getattr(chrt.options, "showlof", True) and getattr(chrt, "fortune", None) is not None:
+    if (
+        getattr(chrt.options, "showlof", True)
+        and getattr(chrt, "fortune", None) is not None
+        and _point_supported(chrt, "fortune")
+    ):
         try:
             lof_lon = float(chrt.fortune.fortune[fortune.Fortune.LON])
         except Exception:
@@ -2931,7 +3027,11 @@ def export_overlay_family_items(chrt, kind, role="primary"):
                 )
             )
 
-    if getattr(chrt.options, "showlof", True) and getattr(chrt, "fortune", None) is not None:
+    if (
+        getattr(chrt.options, "showlof", True)
+        and getattr(chrt, "fortune", None) is not None
+        and _point_supported(chrt, "fortune")
+    ):
         fortune_label = str(mtexts.txts.get("LotOfFortune", "Fortuna"))
         item = export_ring_item(
             f"{suffix}-fortune",
@@ -2960,6 +3060,8 @@ def export_overlay_family_items(chrt, kind, role="primary"):
         ("asc", houses.Houses.ASC, mtexts.txts.get("StripAsc", "A")),
         ("mc", houses.Houses.MC, mtexts.txts.get("StripMC", "M")),
     ):
+        if not _point_supported(chrt, angle_key):
+            continue
         item = export_ring_item(
             f"{suffix}-{angle_key}",
             kind,
@@ -3141,7 +3243,11 @@ def technique_aspect_endpoints(chrt, options=None):
         )
 
     try:
-        fortune_lon = float(chrt.fortune.fortune[fortune.Fortune.LON])
+        fortune_lon = (
+            float(chrt.fortune.fortune[fortune.Fortune.LON])
+            if _point_supported(chrt, "fortune")
+            else None
+        )
     except Exception:
         fortune_lon = None
     if fortune_lon is not None:
@@ -3155,7 +3261,11 @@ def technique_aspect_endpoints(chrt, options=None):
         )
 
     try:
-        vertex_lon = float(chrt.houses.ascmc[houses.Houses.VERTEX])
+        vertex_lon = (
+            float(chrt.houses.ascmc[houses.Houses.VERTEX])
+            if _point_supported(chrt, "vertex")
+            else None
+        )
     except Exception:
         vertex_lon = None
     if vertex_lon is not None:
@@ -3244,7 +3354,11 @@ def _interchart_point_endpoints(chrt, options):
                     "orbs": angle_orbs,
                 }
             )
-    if getattr(options, "showlof", True) and getattr(chrt, "fortune", None) is not None:
+    if (
+        getattr(options, "showlof", True)
+        and getattr(chrt, "fortune", None) is not None
+        and _point_supported(chrt, "fortune")
+    ):
         try:
             endpoints.append(
                 {
@@ -3338,6 +3452,31 @@ def _interchart_selection_keys(inner_endpoint, outer_endpoint, options):
     if _endpoint_selectable_for_pair(outer_endpoint, inner_endpoint, options):
         keys.append(f"outer:{outer_endpoint['key']}")
     return keys
+
+
+def _is_pd_in_chart(chrt):
+    """A celestial PDs-in-Chart chart (``pd_in_chart.compute_celestial_pd_chart``)."""
+    return getattr(chrt, "_pd_natal_sky", None) is not None
+
+
+def export_pd_row_interchart_aspect_data(primary, comparison):
+    """A PD chart's lines to its radix: the PD list's rows near its arc.
+
+    The list decides, never the drawn longitudes: the same rows, window and
+    solid rule as the terrestrial wheel (``ascensional_scene.pd_row_lines``),
+    between the markers this wheel draws.  Click selection filters them.
+    """
+    from webapp.daemon import ascensional_scene
+
+    def keys(chrt):
+        return {
+            str(endpoint["key"])
+            for endpoint in _interchart_click_endpoints(chrt, primary.options, include_cusps=True)
+        }
+
+    aspects = ascensional_scene.zodiac_pd_row_aspects(comparison, keys(primary), keys(comparison))
+    aspects.sort(key=lambda row: (str(row["inner"]), str(row["outer"]), int(row["type"])))
+    return {"aspects": aspects, "bodyAspects": {}}
 
 
 def export_interchart_aspects(primary, comparison):
@@ -3608,9 +3747,11 @@ def export_snapshot(
     perf=None,
     overlay_display_datetime=None,
     overlay_cursor_jd=None,
+    overlay_sky=None,
     parallel_transit=None,
     rings=None,
     include_zodiacal_contacts=True,
+    primary_point_options=None,
 ):
     # ``rings`` is the ordered multi-wheel membership, innermost first, and is
     # supplied only for three or more rings (webapp/daemon/chart_rings.py). The
@@ -3698,7 +3839,10 @@ def export_snapshot(
         else _timed_export(
             perf,
             "interchart_aspect_data",
-            lambda: export_interchart_aspect_data(primary, comparison),
+            # A PD chart's lines are its list rows, not chart-orb geometry.
+            lambda: (export_pd_row_interchart_aspect_data(primary, comparison)
+                     if _is_pd_in_chart(comparison) and not _is_pd_in_chart(primary)
+                     else export_interchart_aspect_data(primary, comparison)),
         )
     )
     multiwheel_conjunctions = _timed_export(
@@ -3749,8 +3893,10 @@ def export_snapshot(
                 overlay_radix=overlay_radix,
                 overlay_display_datetime=overlay_display_datetime if comparison is None else None,
                 overlay_cursor_jd=overlay_cursor_jd if comparison is None else None,
+                overlay_sky=overlay_sky if comparison is None else None,
                 display_options=export_options,
                 comparison_whole_sign=comparison_whole_sign,
+                point_options=primary_point_options,
             ),
         )
     comparison_payload = (
@@ -3772,6 +3918,7 @@ def export_snapshot(
                 overlay_radix=overlay_radix,
                 overlay_display_datetime=overlay_display_datetime,
                 overlay_cursor_jd=overlay_cursor_jd,
+                overlay_sky=overlay_sky,
                 display_options=export_options,
                 comparison_whole_sign=comparison_whole_sign,
             ),

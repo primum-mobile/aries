@@ -71,6 +71,42 @@ class SafeColorList(list):
 SETTINGS_JSON_NAME = 'settings.json'
 SETTINGS_SCHEMA_VERSION = 1
 
+BIWHEEL_STYLES = ('standard', 'classic', 'hamburg')
+
+
+def normalize_biwheel_style(value):
+	"""The three bi-wheel style ids; anything else is the shipped 'classic'."""
+	return value if isinstance(value, str) and value in BIWHEEL_STYLES else 'classic'
+# settings.json stores only values that differ from the shipped defaults, so a
+# changed default would silently reach every install that had kept the old
+# one. Each entry pins the previous shipped values for a settings.json written
+# before that revision; fresh installs record the current revision.
+SETTINGS_DEFAULTS_REVISION = 1
+_RETIRED_SHIPPED_DEFAULTS = (
+	# 2026-11-15: legacy Morinus Asc/MC and ring widths, plain aspect lines.
+	(1, {
+		'ascmcsize': 3,
+		'chartringthickness': 1,
+		'aspect_thickness_mode': True,
+		'aspect_opacity_mode': True,
+	}),
+)
+
+
+def _with_retired_defaults(document):
+	"""Stored settings plus the old shipped value of every default changed
+	since this settings.json was written, so extant installs keep them."""
+	stored = dict(document['settings'])
+	try:
+		revision = int(document.get('defaultsRevision', 0))
+	except (TypeError, ValueError):
+		revision = 0
+	for introduced, previous in _RETIRED_SHIPPED_DEFAULTS:
+		if revision < introduced:
+			for name, value in previous.items():
+				stored.setdefault(name, _encode_setting(value))
+	return stored
+
 
 def _encode_setting(value):
 	"""JSON form of an option value that decodes back to the same Python types."""
@@ -258,6 +294,7 @@ class Options:
 	)
 	DATE_CONVENTION_CURRENT = 'current'
 	DATE_CONVENTION_DMY = 'dmy'
+	DATE_CONVENTION_MDY = 'mdy'
 	ANGLO_DENSE_LABEL_LAYOUT_LEADER_COLUMNS = 'leader-columns'
 	ANGLO_DENSE_LABEL_LAYOUT_ROUTED_CUSPS = 'routed-cusps'
 	ANGLO_DENSE_LABEL_LAYOUT_SIGN_LOCKED = 'sign-locked'
@@ -384,6 +421,12 @@ class Options:
 		self.def_theme = self.theme = 0
 		self.wheel_compositions = {}
 		self.def_wheel_compositions = {}
+		# The user's houses/terms/decans on/off per wheel type, set from the
+		# chart menus and shortcuts: {layout: {ring: bool}}, sparse. It wins
+		# over the theme's ring in every theme (webapp/daemon/wheel_composition
+		# resolve_display_rings). settings.json only (no legacy .opt slot).
+		self.wheel_ring_choices = {}
+		self.def_wheel_ring_choices = {}
 		self.def_anglo_dense_label_layout = self.anglo_dense_label_layout = self.ANGLO_DENSE_LABEL_LAYOUT_ROUTED_CUSPS
 		self.def_ascmcsize = self.ascmcsize = 5
 		self.def_tablesize = self.tablesize = 0.75
@@ -455,11 +498,30 @@ class Options:
 		self.def_multiwheel_show_positions = self.multiwheel_show_positions = True
 		self.def_multiwheel_show_minutes = self.multiwheel_show_minutes = True
 		self.def_multiwheel_sign_colors = self.multiwheel_sign_colors = False
+		# Bi-wheel presentation: 'standard' | 'classic' | 'hamburg' (display only).
+		self.def_biwheel_style = self.biwheel_style = 'classic'
 		self.def_multiwheel_show_angle_labels = self.multiwheel_show_angle_labels = True
 		self.def_inspector_text_size = self.inspector_text_size = 'normal'
 		self.def_inspector_speculum_precision = self.inspector_speculum_precision = 'minutes'
+		# Tables in the app's text face ('standard') or the system monospace face ('mono').
+		self.def_table_font = self.table_font = 'standard'
+		# Custom step sizes from the bar's right-click menu ({'day': 3,
+		# 'year': 8}); a unit missing here steps once.
+		self.def_navbar_step_counts = {}
+		self.navbar_step_counts = {}
+		# Units the bar shows, per bar family ({'civil': ['hour', 'day',
+		# 'month']}); a family missing here shows its own default units.
+		self.def_navbar_units = {}
+		self.navbar_units = {}
+		# The editable date and time at the end of the bar (civil charts).
+		self.def_navbar_show_date = self.navbar_show_date = False
+		# Rectification step (seconds) of the Primary Directions strip and the
+		# Graphic Ephemeris Rect. control: one of 1, 5, 10, 60, 300, 600.
+		self.def_rectification_step_seconds = self.rectification_step_seconds = 60
 		self.def_ascensional_readout = self.ascensional_readout = 'mdo-quadrant'
 		self.def_ascensional_equatorial_signs = self.ascensional_equatorial_signs = False
+		self.def_square_traditional_points = self.square_traditional_points = True
+		self.def_single_charts_open_square = self.single_charts_open_square = False
 		# Annual precession rate for the optional ascensional precession
 		# correction: 'ecliptic' (Marr/Estadella) or 'equatorial' (Millard).
 		self.def_ascensional_precession_measure = self.ascensional_precession_measure = 'ecliptic'
@@ -482,6 +544,9 @@ class Options:
 		# Chart dashboard (Tab on singleton charts): modules yield space around
 		# the wheel. Display-only.
 		self.def_chart_dashboard = self.chart_dashboard = True
+		# Dashboard on biwheels, composite and Davison charts (Shift+Tab): off
+		# until the user switches it on once; then it persists. Display-only.
+		self.def_pair_dashboard = self.pair_dashboard = False
 		self.def_dashboard_aspect_grid = self.dashboard_aspect_grid = True
 		self.def_dashboard_declination = self.dashboard_declination = True
 		self.def_dashboard_moon = self.dashboard_moon = True
@@ -907,6 +972,17 @@ class Options:
 		self.zr_apply_spirit_shift = self.def_zr_apply_spirit_shift = True
 		self.zr_start_sign = self.def_zr_start_sign = 0
 
+		#Time Lord lists: technique choices shared by every chart (the list
+		#controls, the Graphic Ephemeris lane menus and Settings > Time Lords)
+		self.decennial_start_token = self.def_decennial_start_token = 'valens_apheta'
+		self.decennial_apheta_house_system = self.def_decennial_apheta_house_system = 'whole_sign'
+		self.decennial_overlap_resolution = self.def_decennial_overlap_resolution = 'table'
+		self.decennial_lower_level_method = self.def_decennial_lower_level_method = 'proportional'
+		self.triplicity_extended_depth = self.def_triplicity_extended_depth = False
+		self.profections_mainsigs = self.def_profections_mainsigs = True
+		self.profections_monthly_steps12 = self.def_profections_monthly_steps12 = True
+		self.profections_profect_from = self.def_profections_profect_from = 'asc'
+
 		#Syzygy
 		self.def_syzmoon = self.syzmoon = Options.MOON
 
@@ -983,6 +1059,9 @@ class Options:
 		#Languages
 		self.def_langid = self.langid = 0
 		self.def_fontfamily = self.fontfamily = fontprofiles.PROFILE_DEFAULT
+		# App-wide glyph sets per kind (webapp/daemon/glyph_set_service.py).
+		self.def_glyphplanets = self.glyphplanets = 'morinus'
+		self.def_glyphzodiac = self.glyphzodiac = 'morinus'
 
 		self.autosave = False
 		self.def_autosave = self.autosave
@@ -990,6 +1069,10 @@ class Options:
 		self.def_quickcharts_prompt = self.quickcharts_prompt
 		self.supplementary_location = 'radix'
 		self.def_supplementary_location = self.supplementary_location
+		# Untimed charts ("Birth time unknown") are cast at local noon or at
+		# sunrise (untimed_chart.CAST_MODES).
+		self.untimedcast = 'noon'
+		self.def_untimedcast = self.untimedcast
 		self.quickcharts_anchor_to_radix = self.QUICKCHARTS_ANCHOR_AUTO
 		self.def_quickcharts_anchor_to_radix = self.quickcharts_anchor_to_radix
 		self.timed_chart_show_radix_default = False
@@ -1010,6 +1093,10 @@ class Options:
 		self.def_prenatal_eclipse_mode = self.prenatal_eclipse_mode
 		self.secondary_progression_launch_mode = self.SECONDARY_LAUNCH_CHART
 		self.def_secondary_progression_launch_mode = self.secondary_progression_launch_mode
+		# Primary Directions launcher: PDs-in-Chart chart only, list only, or
+		# both (the default). Same Chart/Table/Both enum as progressions.
+		self.primary_directions_launch_mode = self.SECONDARY_LAUNCH_BOTH
+		self.def_primary_directions_launch_mode = self.primary_directions_launch_mode
 		self.aspectlist_prebirth_secondary_converse = True
 		self.def_aspectlist_prebirth_secondary_converse = self.aspectlist_prebirth_secondary_converse
 		# Ascensional Transits sidebar re-click behavior:
@@ -1082,14 +1169,48 @@ class Options:
 		self.def_workspace_sidebar_action_order = copy.deepcopy(self.workspace_sidebar_action_order)
 		# Sidebar launchers the user hid, per section title (canonical action ids).
 		# Display-only; settings.json only (no legacy .opt slot).
-		self.workspace_sidebar_hidden_actions = {}
+		# Shipped hidden launchers; Edit Sidebar lists them for re-enabling.
+		self.workspace_sidebar_hidden_actions = {'Research': ['triplicity_directions']}
 		self.def_workspace_sidebar_hidden_actions = copy.deepcopy(self.workspace_sidebar_hidden_actions)
 		self.workspace_sidebar_collapsed_sections = []
 		self.def_workspace_sidebar_collapsed_sections = self.workspace_sidebar_collapsed_sections[:]
+		# The bottom-pane document's open tiles, in order (the Speculum heads it
+		# and is not listed). Display-only; settings.json only (no legacy .opt slot).
+		from webapp.daemon.table_catalog import BOTTOM_PANE_DOCUMENT_DEFAULT
+		self.bottom_pane_document_tables = list(BOTTOM_PANE_DOCUMENT_DEFAULT)
+		self.def_bottom_pane_document_tables = self.bottom_pane_document_tables[:]
 		# Graphic Ephemeris view preferences shared by every chart (modulus,
-		# colours, layers, planets). Display-only; settings.json only.
-		self.graphic_ephemeris_view = {}
-		self.def_graphic_ephemeris_view = {}
+		# colours, layers, planets). Display-only; settings.json only. The
+		# default shows planets other than the Moon and
+		# the radix layer (off) keep the view's own defaults.
+		self.graphic_ephemeris_view = {
+			'color_radix_bands': False,
+			'color_radix_labels': True,
+			'display_mode': 'longitude',
+			'hover_line_colors': False,
+			'ink_mode': 'tiers',
+			'mirrored': False,
+			'modulus': 360,
+			'show_chart_events': True,
+			'show_circumambulation': True,
+			'show_equator': True,
+			'show_event_timeline': False,
+			'show_fast_contacts': True,
+			'show_grid': True,
+			'show_ingresses': False,
+			'show_lunations': True,
+			'show_now_line': True,
+			'show_oob_range': False,
+			'show_planet_contacts': True,
+			'show_profections': False,
+			'show_radix_bands': False,
+			'show_radix_reading_glyphs': False,
+			'show_sign_bands': False,
+			'show_zodiacal_releasing': False,
+			'time_lord_colors': 'chart',
+			'zr_depth': 3,
+		}
+		self.def_graphic_ephemeris_view = copy.deepcopy(self.graphic_ephemeris_view)
 		self.astrocartography_preferences = {
 			'schemaVersion': 1,
 			'spec': {
@@ -1165,6 +1286,10 @@ class Options:
 		# Synastry launcher opens composite first
 		self.synastry_opens_composite_first = False
 		self.def_synastry_opens_composite_first = self.synastry_opens_composite_first
+		# Side by side: what a synastry shows beside itself
+		# ('composite', 'inverted' synastry, or 'mundo' synastry)
+		self.side_by_side_relationship_counterpart = 'composite'
+		self.def_side_by_side_relationship_counterpart = self.side_by_side_relationship_counterpart
 		self.last_hor_dir = ''
 		self.def_last_hor_dir = self.last_hor_dir
 		self.revolutions_solaryearmode = 0
@@ -2075,6 +2200,7 @@ class Options:
 		self.theme = self.def_theme
 		self.anglo_dense_label_layout = self.def_anglo_dense_label_layout
 		self.wheel_compositions = {}
+		self.wheel_ring_choices = {}
 		self.ascmcsize = self.def_ascmcsize
 		self.tablesize = self.def_tablesize
 		self.chartringthickness = self.def_chartringthickness
@@ -2127,11 +2253,19 @@ class Options:
 		self.multiwheel_show_positions = self.def_multiwheel_show_positions
 		self.multiwheel_show_minutes = self.def_multiwheel_show_minutes
 		self.multiwheel_sign_colors = self.def_multiwheel_sign_colors
+		self.biwheel_style = self.def_biwheel_style
 		self.multiwheel_show_angle_labels = self.def_multiwheel_show_angle_labels
 		self.inspector_text_size = self.def_inspector_text_size
 		self.inspector_speculum_precision = self.def_inspector_speculum_precision
+		self.table_font = self.def_table_font
+		self.navbar_step_counts = dict(self.def_navbar_step_counts)
+		self.navbar_units = dict(self.def_navbar_units)
+		self.navbar_show_date = self.def_navbar_show_date
+		self.rectification_step_seconds = self.def_rectification_step_seconds
 		self.ascensional_readout = self.def_ascensional_readout
 		self.ascensional_equatorial_signs = self.def_ascensional_equatorial_signs
+		self.square_traditional_points = self.def_square_traditional_points
+		self.single_charts_open_square = self.def_single_charts_open_square
 		self.ascensional_precession_measure = self.def_ascensional_precession_measure
 		self.ascensional_precession_defaults = self.def_ascensional_precession_defaults.copy()
 		self.dignitylabelcolors = self.def_dignitylabelcolors
@@ -2145,6 +2279,7 @@ class Options:
 		self.showvoidcourse = self.def_showvoidcourse
 		self.voidcoursepolicy = self.def_voidcoursepolicy
 		self.chart_dashboard = self.def_chart_dashboard
+		self.pair_dashboard = self.def_pair_dashboard
 		self.dashboard_aspect_grid = self.def_dashboard_aspect_grid
 		self.dashboard_declination = self.def_dashboard_declination
 		self.dashboard_moon = self.def_dashboard_moon
@@ -2450,6 +2585,7 @@ class Options:
 		self.autosave = self.def_autosave
 		self.quickcharts_prompt = self.def_quickcharts_prompt
 		self.supplementary_location = self.def_supplementary_location
+		self.untimedcast = self.def_untimedcast
 		self.timed_chart_show_radix_default = self.def_timed_chart_show_radix_default
 		self.event_table_time_basis = self.def_event_table_time_basis
 		self.subcharts_open_compound_default = self.def_subcharts_open_compound_default
@@ -2457,6 +2593,7 @@ class Options:
 		self.chart_ring_count = self.def_chart_ring_count
 		self.chart_ring_zodiac = self.def_chart_ring_zodiac
 		self.secondary_progression_launch_mode = self.def_secondary_progression_launch_mode
+		self.primary_directions_launch_mode = self.def_primary_directions_launch_mode
 		self.aspectlist_prebirth_secondary_converse = self.def_aspectlist_prebirth_secondary_converse
 		self.at_reclick_behavior = self.def_at_reclick_behavior
 		self.solar_arc_angle_mode = self.def_solar_arc_angle_mode
@@ -2523,7 +2660,7 @@ class Options:
 			res = self._load_legacy()
 		else:
 			res = True
-			self._apply_stored_settings(document['settings'])
+			self._apply_stored_settings(_with_retired_defaults(document))
 			recorded = document.get('legacyFiles')
 			if isinstance(recorded, dict):
 				changed = {name for name, digest in on_disk.items() if recorded.get(name) != digest}
@@ -2641,6 +2778,9 @@ class Options:
 	def _normalize_preference_stores(self):
 		if type(self.voidcoursepolicy) is not int or self.voidcoursepolicy not in (0, 1, 2):
 			self.voidcoursepolicy = self.def_voidcoursepolicy
+		self.biwheel_style = normalize_biwheel_style(self.biwheel_style)
+		from webapp.daemon.wheel_composition import normalize_ring_choices
+		self.wheel_ring_choices = normalize_ring_choices(self.wheel_ring_choices)
 		self.astrocartography_preferences = self._normalize_astrocartography_preferences(self.astrocartography_preferences)
 		self.astrolabe_preferences = self._normalize_astrolabe_preferences(self.astrolabe_preferences)
 		self.sidebar_list_preferences = self._normalize_sidebar_list_preferences(self.sidebar_list_preferences)
@@ -2674,6 +2814,7 @@ class Options:
 				'about': 'Settings that differ from the shipped defaults. Anything not listed follows the defaults of the installed Aries version.',
 				'settings': changed,
 				'legacyFiles': hashes,
+				'defaultsRevision': SETTINGS_DEFAULTS_REVISION,
 			}
 			_write_file_atomically(
 				self.settingsjson,
@@ -2831,7 +2972,8 @@ class Options:
 				val = pickle.load(f)
 				val = str(val)
 				self.dateconvention = self.DATE_CONVENTION_DMY if val in ('dmy', 'euro') else (
-					self.DATE_CONVENTION_CURRENT if val == self.DATE_CONVENTION_CURRENT else self.def_dateconvention)
+					self.DATE_CONVENTION_MDY if val == self.DATE_CONVENTION_MDY else (
+						self.DATE_CONVENTION_CURRENT if val == self.DATE_CONVENTION_CURRENT else self.def_dateconvention))
 			except Exception:
 				self.dateconvention = self.def_dateconvention
 			try:
@@ -3055,6 +3197,14 @@ class Options:
 				} if isinstance(value, dict) else {}
 			except (EOFError, ValueError, TypeError):
 				self.ascensional_precession_defaults = {}
+			try:
+				self.square_traditional_points = bool(pickle.load(f))
+			except EOFError:
+				self.square_traditional_points = self.def_square_traditional_points
+			try:
+				self.single_charts_open_square = bool(pickle.load(f))
+			except EOFError:
+				self.single_charts_open_square = self.def_single_charts_open_square
 			if (
 				isinstance(self.ringorb_asteroids, bool) and
 				isinstance(self.ringorb_hybrid, bool) and
@@ -4217,6 +4367,8 @@ class Options:
 			pickle.dump(str(self.inspector_text_size), f)
 			pickle.dump(str(self.ascensional_precession_measure), f)
 			pickle.dump(self.ascensional_precession_defaults, f)
+			pickle.dump(bool(self.square_traditional_points), f)
+			pickle.dump(bool(self.single_charts_open_square), f)
 			f.close()
 			return True
 		except IOError:
@@ -4921,6 +5073,15 @@ class Options:
 			return True
 		except IOError:
 			self._report_save_error(optfile)
+			return False
+
+	def saveTimeLords(self):
+		"""Persist the settings.json-only Time Lord list choices."""
+		try:
+			self._persist_settings()
+			return True
+		except OSError:
+			self._report_save_error(self.settingsjson)
 			return False
 
 	def saveGraphicEphemerisView(self):

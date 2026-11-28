@@ -720,28 +720,6 @@ _CATALOG = json.loads(r'''{
       ],
       "variantApplicability": null
     },
-    "app.dialog.listMaxHeight": {
-      "cssVar": "--aries-dialog-list-max-height",
-      "scope": "app",
-      "type": "number",
-      "unit": "px",
-      "default": "224px",
-      "bounds": {
-        "min": 96,
-        "max": 560,
-        "step": 8
-      },
-      "label": "Dialog list maximum height",
-      "description": "Maximum height of a scrolling list embedded in an informational dialog.",
-      "tier": "component",
-      "affectedSurfaces": [
-        "About dialog contributor list"
-      ],
-      "safetyNotes": [
-        "Keep enough surrounding dialog content visible while allowing useful list scrolling."
-      ],
-      "variantApplicability": null
-    },
     "app.dialog.mapActionMinWidth": {
       "cssVar": "--aries-dialog-map-action-min-width",
       "scope": "app",
@@ -3323,6 +3301,28 @@ _CATALOG = json.loads(r'''{
       ],
       "variantApplicability": null
     },
+    "app.pane.actionsWidth": {
+      "cssVar": "--aries-pane-actions-width",
+      "scope": "app",
+      "type": "number",
+      "unit": "px",
+      "default": "calc(2 * var(--aries-control-height-compact) + var(--aries-control-gap-compact))",
+      "bounds": {
+        "min": 40,
+        "max": 160,
+        "step": 1
+      },
+      "label": "Pane actions width",
+      "description": "Reserved width of the retained-pane header action buttons, sized from the compact control height and gap.",
+      "tier": "component",
+      "affectedSurfaces": [
+        "retained pane headers"
+      ],
+      "safetyNotes": [
+        "Keep room for every header action button at compact pane widths."
+      ],
+      "variantApplicability": null
+    },
     "app.pane.content.padding": {
       "cssVar": "--aries-pane-content-padding",
       "scope": "app",
@@ -5813,32 +5813,12 @@ _CATALOG = json.loads(r'''{
       ],
       "variantApplicability": null
     },
-    "app.type.familySymbols": {
-      "cssVar": "--aries-font-symbols",
-      "scope": "both",
-      "type": "font-family",
-      "unit": "",
-      "default": "'AriesMorinus', ui-sans-serif",
-      "bounds": null,
-      "label": "Chart symbol typeface",
-      "description": "Validated symbol-family stack shared by chart glyphs and Morinus symbol surfaces.",
-      "tier": "primitive",
-      "affectedSurfaces": [
-        "chart wheels",
-        "chart glyphs",
-        "Morinus symbol surfaces"
-      ],
-      "safetyNotes": [
-        "Only daemon-validated font assets with complete bundled Morinus codepoint coverage may be activated."
-      ],
-      "variantApplicability": null
-    },
     "app.type.familyUi": {
       "cssVar": "--aries-font-ui",
       "scope": "both",
       "type": "font-family",
       "unit": "",
-      "default": "'FreeSans', ui-sans-serif, system-ui, sans-serif",
+      "default": "'Hershey Simplex', 'FreeSans', ui-sans-serif, system-ui, sans-serif",
       "bounds": null,
       "label": "UI typeface",
       "description": "Primary application text-family stack, shared intentionally by textual chart labels.",
@@ -14314,6 +14294,50 @@ _CATALOG = json.loads(r'''{
       ],
       "variantApplicability": null
     },
+    "renderer.astrolabe.metric.zoomGrabCap": {
+      "cssVar": "--aries-astrolabe-zoom-grab-cap",
+      "scope": "chart",
+      "type": "number",
+      "unit": "px",
+      "default": "2.5px",
+      "bounds": {
+        "min": 0,
+        "max": 16,
+        "step": 0.01
+      },
+      "label": "Astrolabe zoom grab cap",
+      "description": "Astrolabe zoom grab cap design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "affectedSurfaces": [
+        "Astrolabe"
+      ],
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrolabe renderer parity tests."
+      ],
+      "variantApplicability": null
+    },
+    "renderer.astrolabe.metric.zoomGrabExponent": {
+      "cssVar": "--aries-astrolabe-zoom-grab-exponent",
+      "scope": "chart",
+      "type": "number",
+      "unit": "px",
+      "default": "0.5px",
+      "bounds": {
+        "min": 0,
+        "max": 16,
+        "step": 0.01
+      },
+      "label": "Astrolabe zoom grab exponent",
+      "description": "Astrolabe zoom grab exponent design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "affectedSurfaces": [
+        "Astrolabe"
+      ],
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrolabe renderer parity tests."
+      ],
+      "variantApplicability": null
+    },
     "renderer.astrolabe.metric.zoomHouseNumberCap": {
       "cssVar": "--aries-astrolabe-zoom-house-number-cap",
       "scope": "chart",
@@ -14547,6 +14571,50 @@ _CATALOG = json.loads(r'''{
       },
       "label": "Astrolabe zoom star label exponent",
       "description": "Astrolabe zoom star label exponent design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "affectedSurfaces": [
+        "Astrolabe"
+      ],
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrolabe renderer parity tests."
+      ],
+      "variantApplicability": null
+    },
+    "renderer.astrolabe.metric.zoomStrokeCap": {
+      "cssVar": "--aries-astrolabe-zoom-stroke-cap",
+      "scope": "chart",
+      "type": "number",
+      "unit": "px",
+      "default": "1.5px",
+      "bounds": {
+        "min": 0.25,
+        "max": 8,
+        "step": 0.25
+      },
+      "label": "Astrolabe zoom stroke cap",
+      "description": "Astrolabe zoom stroke cap design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "affectedSurfaces": [
+        "Astrolabe"
+      ],
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrolabe renderer parity tests."
+      ],
+      "variantApplicability": null
+    },
+    "renderer.astrolabe.metric.zoomStrokeExponent": {
+      "cssVar": "--aries-astrolabe-zoom-stroke-exponent",
+      "scope": "chart",
+      "type": "number",
+      "unit": "px",
+      "default": "0.15px",
+      "bounds": {
+        "min": 0.25,
+        "max": 8,
+        "step": 0.25
+      },
+      "label": "Astrolabe zoom stroke exponent",
+      "description": "Astrolabe zoom stroke exponent design metric shared by every dependent paint and geometry path.",
       "tier": "renderer-metric",
       "affectedSurfaces": [
         "Astrolabe"
@@ -16666,248 +16734,6 @@ _CATALOG = json.loads(r'''{
       ],
       "variantApplicability": null
     },
-    "renderer.square.metric.frameInnerWidthLarge": {
-      "cssVar": "--aries-square-frame-inner-width-large",
-      "scope": "chart",
-      "type": "number",
-      "unit": "px",
-      "default": "3px",
-      "bounds": {
-        "min": 0.25,
-        "max": 12,
-        "step": 0.25
-      },
-      "label": "Square chart frame inner width large",
-      "description": "Square chart frame inner width large design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "variantApplicability": null
-    },
-    "renderer.square.metric.frameInnerWidthMedium": {
-      "cssVar": "--aries-square-frame-inner-width-medium",
-      "scope": "chart",
-      "type": "number",
-      "unit": "px",
-      "default": "2px",
-      "bounds": {
-        "min": 0.25,
-        "max": 8,
-        "step": 0.25
-      },
-      "label": "Square chart frame inner width medium",
-      "description": "Square chart frame inner width medium design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "variantApplicability": null
-    },
-    "renderer.square.metric.frameInnerWidthSmall": {
-      "cssVar": "--aries-square-frame-inner-width-small",
-      "scope": "chart",
-      "type": "number",
-      "unit": "px",
-      "default": "1px",
-      "bounds": {
-        "min": 0.25,
-        "max": 8,
-        "step": 0.25
-      },
-      "label": "Square chart frame inner width small",
-      "description": "Square chart frame inner width small design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "variantApplicability": null
-    },
-    "renderer.square.metric.frameOuterWidthLarge": {
-      "cssVar": "--aries-square-frame-outer-width-large",
-      "scope": "chart",
-      "type": "number",
-      "unit": "px",
-      "default": "4px",
-      "bounds": {
-        "min": 0.25,
-        "max": 16,
-        "step": 0.25
-      },
-      "label": "Square chart frame outer width large",
-      "description": "Square chart frame outer width large design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "variantApplicability": null
-    },
-    "renderer.square.metric.frameOuterWidthMedium": {
-      "cssVar": "--aries-square-frame-outer-width-medium",
-      "scope": "chart",
-      "type": "number",
-      "unit": "px",
-      "default": "3px",
-      "bounds": {
-        "min": 0.25,
-        "max": 12,
-        "step": 0.25
-      },
-      "label": "Square chart frame outer width medium",
-      "description": "Square chart frame outer width medium design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "variantApplicability": null
-    },
-    "renderer.square.metric.frameOuterWidthSmall": {
-      "cssVar": "--aries-square-frame-outer-width-small",
-      "scope": "chart",
-      "type": "number",
-      "unit": "px",
-      "default": "2px",
-      "bounds": {
-        "min": 0.25,
-        "max": 8,
-        "step": 0.25
-      },
-      "label": "Square chart frame outer width small",
-      "description": "Square chart frame outer width small design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "variantApplicability": null
-    },
-    "renderer.square.metric.radiusScale": {
-      "cssVar": "--aries-square-radius-scale",
-      "scope": "chart",
-      "type": "number",
-      "unit": "",
-      "default": "0.9",
-      "bounds": {
-        "min": 0.72,
-        "max": 0.96,
-        "step": 0.01
-      },
-      "label": "Square chart radius scale",
-      "description": "Square chart radius scale design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "variantApplicability": null
-    },
-    "renderer.square.metric.smallerTextScale": {
-      "cssVar": "--aries-square-smaller-text-scale",
-      "scope": "chart",
-      "type": "number",
-      "unit": "",
-      "default": "0.5",
-      "bounds": {
-        "min": 0.125,
-        "max": 1.5,
-        "step": 0.01
-      },
-      "label": "Square chart smaller text scale",
-      "description": "Square chart smaller text scale design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "variantApplicability": null
-    },
-    "renderer.square.metric.smallSymbolFontDivisor": {
-      "cssVar": "--aries-square-small-symbol-font-divisor",
-      "scope": "chart",
-      "type": "number",
-      "unit": "",
-      "default": "18",
-      "bounds": {
-        "min": 9,
-        "max": 36,
-        "step": 1
-      },
-      "label": "Square chart small symbol font divisor",
-      "description": "Square chart small symbol font divisor design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "variantApplicability": null
-    },
-    "renderer.square.metric.smallTextScale": {
-      "cssVar": "--aries-square-small-text-scale",
-      "scope": "chart",
-      "type": "number",
-      "unit": "",
-      "default": "0.75",
-      "bounds": {
-        "min": 0.1875,
-        "max": 2.25,
-        "step": 0.01
-      },
-      "label": "Square chart small text scale",
-      "description": "Square chart small text scale design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "variantApplicability": null
-    },
-    "renderer.square.metric.symbolFontDivisor": {
-      "cssVar": "--aries-square-symbol-font-divisor",
-      "scope": "chart",
-      "type": "number",
-      "unit": "",
-      "default": "16",
-      "bounds": {
-        "min": 8,
-        "max": 32,
-        "step": 1
-      },
-      "label": "Square chart symbol font divisor",
-      "description": "Square chart symbol font divisor design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "variantApplicability": null
-    },
     "renderer.strip.color.axis": {
       "cssVar": "--aries-strip-axis",
       "scope": "chart",
@@ -17876,138 +17702,6 @@ _CATALOG = json.loads(r'''{
       ],
       "safetyNotes": [
         "Review Chart wheel foreground/background contrast after changing this role."
-      ],
-      "variantApplicability": [
-        "classic",
-        "compact",
-        "anglo"
-      ]
-    },
-    "renderer.wheel.font.aspectSymbols": {
-      "cssVar": "--aries-wheel-font-aspect-symbols",
-      "scope": "chart",
-      "type": "font-family",
-      "unit": "",
-      "default": "var(--aries-wheel-font-symbols)",
-      "bounds": null,
-      "label": "Chart wheel aspect symbols",
-      "description": "Chart wheel aspect symbols font family resolved for the complete renderer paint.",
-      "tier": "renderer-metric",
-      "affectedSurfaces": [
-        "Chart wheel"
-      ],
-      "safetyNotes": [
-        "Use daemon-validated font assets and verify Chart wheel glyph coverage."
-      ],
-      "variantApplicability": [
-        "classic",
-        "compact",
-        "anglo"
-      ]
-    },
-    "renderer.wheel.font.bodySymbols": {
-      "cssVar": "--aries-wheel-font-body-symbols",
-      "scope": "chart",
-      "type": "font-family",
-      "unit": "",
-      "default": "var(--aries-wheel-font-symbols)",
-      "bounds": null,
-      "label": "Chart wheel body symbols",
-      "description": "Chart wheel body symbols font family resolved for the complete renderer paint.",
-      "tier": "renderer-metric",
-      "affectedSurfaces": [
-        "Chart wheel"
-      ],
-      "safetyNotes": [
-        "Use daemon-validated font assets and verify Chart wheel glyph coverage."
-      ],
-      "variantApplicability": [
-        "classic",
-        "compact",
-        "anglo"
-      ]
-    },
-    "renderer.wheel.font.decanSymbols": {
-      "cssVar": "--aries-wheel-font-decan-symbols",
-      "scope": "chart",
-      "type": "font-family",
-      "unit": "",
-      "default": "var(--aries-wheel-font-symbols)",
-      "bounds": null,
-      "label": "Chart wheel decan symbols",
-      "description": "Chart wheel decan symbols font family resolved for the complete renderer paint.",
-      "tier": "renderer-metric",
-      "affectedSurfaces": [
-        "Chart wheel"
-      ],
-      "safetyNotes": [
-        "Use daemon-validated font assets and verify Chart wheel glyph coverage."
-      ],
-      "variantApplicability": [
-        "classic",
-        "compact",
-        "anglo"
-      ]
-    },
-    "renderer.wheel.font.signSymbols": {
-      "cssVar": "--aries-wheel-font-sign-symbols",
-      "scope": "chart",
-      "type": "font-family",
-      "unit": "",
-      "default": "var(--aries-wheel-font-symbols)",
-      "bounds": null,
-      "label": "Chart wheel sign symbols",
-      "description": "Chart wheel sign symbols font family resolved for the complete renderer paint.",
-      "tier": "renderer-metric",
-      "affectedSurfaces": [
-        "Chart wheel"
-      ],
-      "safetyNotes": [
-        "Use daemon-validated font assets and verify Chart wheel glyph coverage."
-      ],
-      "variantApplicability": [
-        "classic",
-        "compact",
-        "anglo"
-      ]
-    },
-    "renderer.wheel.font.symbols": {
-      "cssVar": "--aries-wheel-font-symbols",
-      "scope": "chart",
-      "type": "font-family",
-      "unit": "",
-      "default": "var(--aries-font-symbols)",
-      "bounds": null,
-      "label": "Chart wheel symbols",
-      "description": "Chart wheel symbols font family resolved for the complete renderer paint.",
-      "tier": "renderer-metric",
-      "affectedSurfaces": [
-        "Chart wheel"
-      ],
-      "safetyNotes": [
-        "Use daemon-validated font assets and verify Chart wheel glyph coverage."
-      ],
-      "variantApplicability": [
-        "classic",
-        "compact",
-        "anglo"
-      ]
-    },
-    "renderer.wheel.font.termSymbols": {
-      "cssVar": "--aries-wheel-font-term-symbols",
-      "scope": "chart",
-      "type": "font-family",
-      "unit": "",
-      "default": "var(--aries-wheel-font-symbols)",
-      "bounds": null,
-      "label": "Chart wheel term symbols",
-      "description": "Chart wheel term symbols font family resolved for the complete renderer paint.",
-      "tier": "renderer-metric",
-      "affectedSurfaces": [
-        "Chart wheel"
-      ],
-      "safetyNotes": [
-        "Use daemon-validated font assets and verify Chart wheel glyph coverage."
       ],
       "variantApplicability": [
         "classic",
@@ -26657,24 +26351,6 @@ _CATALOG = json.loads(r'''{
       "tokens": [
         "renderer.wheel.metric.aspectAngloThicknessMin",
         "renderer.wheel.metric.aspectAngloThicknessMax"
-      ]
-    },
-    {
-      "id": "renderer.square.frame-outer-width.order",
-      "kind": "ascending",
-      "tokens": [
-        "renderer.square.metric.frameOuterWidthSmall",
-        "renderer.square.metric.frameOuterWidthMedium",
-        "renderer.square.metric.frameOuterWidthLarge"
-      ]
-    },
-    {
-      "id": "renderer.square.frame-inner-width.order",
-      "kind": "ascending",
-      "tokens": [
-        "renderer.square.metric.frameInnerWidthSmall",
-        "renderer.square.metric.frameInnerWidthMedium",
-        "renderer.square.metric.frameInnerWidthLarge"
       ]
     },
     {

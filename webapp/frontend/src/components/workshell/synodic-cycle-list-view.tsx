@@ -34,7 +34,9 @@ import {
   getCachedListPayload,
   rememberListPayload,
 } from "@/lib/table/payload-cache";
-import { useT } from "@/lib/i18n/i18n";
+import { useLocale, useT } from "@/lib/i18n/i18n";
+import type { LocaleCode } from "@/lib/i18n/langs";
+import { formatMonthYear } from "@/lib/i18n/locale-format";
 import { semanticChartColor } from "@/lib/theme/semantic-color";
 import { cn } from "@/lib/utils";
 import { useWorkspaceStore } from "@/stores/workspace-store";
@@ -71,6 +73,7 @@ import {
   visiblePrependedRowCount,
   type AgeSpan,
 } from "./stitched-list-harness";
+import { SYMBOL_FONT_CSS } from "@/lib/chart/symbol-font";
 
 type SynodicSpan = AgeSpan;
 
@@ -820,7 +823,11 @@ export function SynodicCycleListView({
     };
   }, [requests, rowHeight, rows]);
 
-  const monthLabel = React.useMemo(() => formatMonthIndexLabel(visibleMonthIndex), [visibleMonthIndex]);
+  const locale = useLocale();
+  const monthLabel = React.useMemo(
+    () => formatMonthIndexLabel(visibleMonthIndex, locale),
+    [visibleMonthIndex, locale],
+  );
   const ensureSourceWindowForFocus = React.useCallback((nextFocus: string, force = false) => {
     const desired = synodicSeedWindowForFocus(nextFocus, SYNODIC_SEED_MONTHS);
     const current = requests.accepted();
@@ -1206,7 +1213,7 @@ function Glyph({
   return (
     <span
       className={cn("inline-block leading-none", className)}
-      style={{ fontFamily: "'AriesMorinus'", color: color || undefined }}
+      style={{ fontFamily: SYMBOL_FONT_CSS, color: color || undefined }}
       aria-hidden="true"
     >
       {ch}
@@ -1378,10 +1385,8 @@ function monthSpanAnchorIso(span: SynodicSpan): string {
   return `${isoDate(dateFromMonthIndex(span.start))}T12:00:00`;
 }
 
-function formatMonthIndexLabel(monthIndex: number): string {
-  return new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" }).format(
-    dateFromMonthIndex(monthIndex),
-  );
+function formatMonthIndexLabel(monthIndex: number, locale: LocaleCode): string {
+  return formatMonthYear(dateFromMonthIndex(monthIndex), locale);
 }
 
 function monthIndexForDate(value?: string | null): number {

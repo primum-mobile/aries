@@ -32,8 +32,8 @@ except ImportError:  # pragma: no cover - py<3.9 fallback, not expected
 # not import the heavy chart module.
 ZT_ZONE = 0           # standard zone time: UTC + zh:zm
 ZT_GREENWICH = 1      # UTC calculation/storage; visible display still local
-ZT_LOCALMEAN = 2      # LMT — wx passthrough (no display conversion), kept
-ZT_LOCALAPPARENT = 3  # LAT — wx passthrough, kept
+ZT_LOCALMEAN = 2      # LMT: UT + longitude/15
+ZT_LOCALAPPARENT = 3  # LAT: LMT + equation of time
 
 
 class CivilDateTime(NamedTuple):
@@ -170,6 +170,87 @@ def _resolve_tzid(time_obj, place):
     return ""
 
 
+def _utc_to_solar_clock(utc_dt, zt, place, *, calendar=0, daylight=False):
+    """UT digits -> the LMT/LAT clock at ``place`` (``chart.Time`` semantics:
+    the solar offset plus one hour when the chart sets DST). Without a place
+    the longitude is unknown and the digits are returned unchanged."""
+    y, m, d, h, mi, s = utc_dt
+    if place is None or getattr(place, "lon", None) is None:
+        return y, m, d, h, mi, s
+    calflag = astrology.SE_JUL_CAL if calendar == 1 else astrology.SE_GREG_CAL
+    jd_ut = astrology.swe_julday(y, m, d, h + mi / 60.0 + s / 3600.0, calflag)
+    return _jd_to_solar_clock(jd_ut, zt, place, calendar=calendar, daylight=daylight)
+
+
+def _jd_to_solar_clock(jd_ut, zt, place, *, calendar=0, daylight=False):
+    """A UT JD on the LMT/LAT clock at ``place``, rounded once to the second."""
+    import chart  # lazy: the offset and its inverse live on chart.Time
+
+    offset = chart.Time.solar_clock_offset_days(float(jd_ut), float(place.lon), zt)
+    if daylight:
+        offset += 1.0 / 24.0
+    return jd_to_civil_tuple(float(jd_ut) + offset, calendar=calendar)
+
+
+def chart_clock_at(jd_ut, chart_obj):
+    """THE entry point from an absolute moment to a chart's own clock.
+
+    Returns ``(digits, context)``: the local civil tuple of ``jd_ut`` on
+    ``chart_obj``'s clock (:func:`utc_to_chart_local`, so zone, IANA, LMT and
+    LAT charts and the chart's calendar all follow the display rule) and the
+    time context that reads those digits back (``zt`` and zone fields,
+    ``calendar``) plus ``eventJdUt``, which pins the built ``chart.Time`` to
+    the exact instant. Openers pass both to the chart builder; nothing else
+    turns a JD into chart date/time fields.
+    """
+    jd = float(jd_ut)
+    time_obj = getattr(chart_obj, "time", None)
+    place = getattr(chart_obj, "place", None)
+    calendar = int(getattr(time_obj, "cal", 0) or 0)
+    utc_dt = jd_to_civil_tuple(jd, calendar=calendar)
+    zt = int(getattr(time_obj, "zt", ZT_ZONE) or 0) if time_obj is not None else ZT_ZONE
+    context = {
+        "zt": zt,
+        "plus": bool(getattr(time_obj, "plus", True)),
+        "zh": int(abs(getattr(time_obj, "zh", 0) or 0)),
+        "zm": int(abs(getattr(time_obj, "zm", 0) or 0)),
+        "daylightsaving": bool(getattr(time_obj, "daylightsaving", False)),
+        "tzid": str(getattr(time_obj, "tzid", "") or ""),
+        "tzauto": False,
+        "calendar": calendar,
+        "eventJdUt": jd,
+    }
+    if time_obj is None:
+        return utc_dt, context
+    if zt in (ZT_LOCALMEAN, ZT_LOCALAPPARENT):
+        if place is None or getattr(place, "lon", None) is None:
+            raise ValueError("an LMT/LAT chart needs its place to tell the time")
+        # From the JD itself: rounding UT digits first would round twice.
+        return _jd_to_solar_clock(
+            jd, zt, place, calendar=calendar, daylight=context["daylightsaving"],
+        ), context
+    if not bool(getattr(time_obj, "bc", False)):
+        resolved = utc_to_zone_fields(utc_dt, _resolve_tzid(time_obj, place), calendar=calendar)
+        if resolved is not None:
+            # The IANA zone reads the digits back, historical offsets with
+            # seconds included (chart.Time tzauto); the DST flag picks the
+            # repeated autumn hour.
+            context.update({
+                "zt": ZT_ZONE,
+                "plus": resolved["plus"],
+                "zh": resolved["zh"],
+                "zm": resolved["zm"],
+                "daylightsaving": resolved["daylightsaving"],
+                "tzid": resolved["tzid"],
+                "tzauto": True,
+            })
+            return tuple(resolved["datetime"]), context
+    if zt == ZT_GREENWICH:
+        return utc_dt, context
+    digits = utc_to_chart_local(time_obj, utc_dt, place=place)
+    return tuple(digits or utc_dt), context
+
+
 def utc_to_chart_local(time_obj, utc_dt, *, place=None,
                        plus=None, zh=None, zm=None, daylight=None):
     """Convert UT digits to the chart-zone local civil tuple.
@@ -178,8 +259,11 @@ def utc_to_chart_local(time_obj, utc_dt, *, place=None,
     ``(y, m, d, h, mi, s)`` tuple in UT.
 
     Aries display rule: GREENWICH charts may store/calculate a UT instant, but
-    visible chart time still converts to the chart place/zone. LMT/LAT are
-    already local-style inputs and remain passthrough for now.
+    visible chart time still converts to the chart place/zone. LMT/LAT charts
+    convert to their own solar clock (longitude, plus the equation of time for
+    LAT, plus a set DST hour) through ``chart.Time.solar_clock_offset_days``,
+    the forward twin of the inverse ``chart.Time`` applies, so a converted
+    tuple read back on the chart's clock is the same instant.
 
     Conversion prefers the stored IANA ``tzid`` (zoneinfo: historical offsets
     + DST), then a coordinate lookup via ``place`` (the wx geonames fallback),
@@ -195,10 +279,16 @@ def utc_to_chart_local(time_obj, utc_dt, *, place=None,
     if time_obj is None:
         return y, m, d, h, mi, s
     zt = int(getattr(time_obj, "zt", ZT_ZONE) or 0)
+    calendar = int(getattr(time_obj, "cal", 0) or 0)
     if zt in (ZT_LOCALMEAN, ZT_LOCALAPPARENT):
-        return y, m, d, h, mi, s
+        return _utc_to_solar_clock(
+            (y, m, d, h, mi, s), zt, place, calendar=calendar,
+            daylight=bool(
+                getattr(time_obj, "daylightsaving", False) if daylight is None else daylight
+            ),
+        )
     tzid = _resolve_tzid(time_obj, place)
-    resolved_zone = utc_to_zone_fields((y, m, d, h, mi, s), tzid)
+    resolved_zone = utc_to_zone_fields((y, m, d, h, mi, s), tzid, calendar=calendar)
     if resolved_zone is not None:
         return resolved_zone["datetime"]
     try:

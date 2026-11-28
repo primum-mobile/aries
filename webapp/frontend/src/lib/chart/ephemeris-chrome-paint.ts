@@ -81,7 +81,7 @@ function paintDeclinationLimbs(
   const colors = style.colors;
   const strokes = style.strokes;
   const frame = new PlateRules(ctx, colors.frame, dpr);
-  const text = new PlateText(ctx, style.typography.fontUi, 1);
+  const text = new PlateText(ctx, style.typography.fontUi, 1, style.typography.uiSpacing);
   const yOf = (value: number) => mapEphemerisY(geo, "declination", value);
   const tableDir = geo.mirrored ? -1 : 1; // frame side -> plot side
   const limbs = [
@@ -172,7 +172,7 @@ export function paintEphemerisChrome(
   const frame = new PlateRules(ctx, colors.frame, dpr);
   const rules = new PlateRules(ctx, colors.rule, dpr);
   const muted = new PlateRules(ctx, colors.muted, dpr);
-  const text = new PlateText(ctx, style.typography.fontUi, 1);
+  const text = new PlateText(ctx, style.typography.fontUi, 1, style.typography.uiSpacing);
   const hair = strokes.hairlineWidth;
   const yOf = (value: number) => mapEphemerisY(geo, mode, value, modulus);
   const guides = (paint: () => void) => {

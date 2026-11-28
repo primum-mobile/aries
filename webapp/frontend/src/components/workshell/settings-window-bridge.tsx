@@ -10,7 +10,7 @@ import { readSettingsContext, SETTINGS_REQUEST, SETTINGS_REPLY, SETTINGS_STATE, 
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { useFrameLayoutStore } from "@/stores/frame-layout-store";
 import { useChartStyleEditorStore } from "@/stores/chart-style-editor-store";
-import { flushWheelGeometry } from "@/lib/daemon/wheel-preset-sync";
+import { drainStyleDraftLane } from "@/lib/style-lab/style-draft-lane";
 import { useDaemonWorkspaceStore } from "@/stores/daemon-workspace-store";
 import { SETTINGS_COLOR_PREVIEW, useColorSettingsPreviewStore, type SettingsColorPreviewEvent } from "@/stores/color-settings-preview-store";
 
@@ -55,16 +55,15 @@ export function SettingsWindowBridge({ onOptionsPatched, onSemanticProfileSelect
               let value: unknown;
               switch (action.kind) {
                 case "prewarm": value = readSettingsContext(); break;
-                case "context": listening = true; await flushWheelGeometry(); value = readSettingsContext(); break;
+                case "context": listening = true; await drainStyleDraftLane().catch(() => undefined); value = readSettingsContext(); break;
                 case "inactive": listening = false; break;
-                case "flush-wheel": await flushWheelGeometry(); break;
                 case "options": onOptionsPatched?.(action.options); break;
                 case "profile": value = await onSemanticProfileSelect(action.profileId); break;
                 case "profiles-committed": onSemanticProfilesCommitted(action.payload); break;
                 case "lens": useWorkspaceStore.getState().setInspectorLens(action.lens); break;
                 case "dock": useFrameLayoutStore.getState().setPrimaryDirectionsSettingsDock(action.dock); break;
                 case "end-theme-preview":
-                  await flushWheelGeometry();
+                  await drainStyleDraftLane().catch(() => undefined);
                   useChartStyleEditorStore.getState().setLiveAppThemePreview(false);
                   break;
               }

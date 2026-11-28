@@ -8,6 +8,7 @@ import {
 } from "@/lib/daemon/client";
 import { isTransientDaemonFetchError } from "@/lib/abort-error";
 import { recordChartPerf } from "@/lib/chart/perf";
+import type { Tag } from "@/lib/tags";
 
 const STORAGE_KEY = "aries.chartPickerRows.v1";
 const STORAGE_MAX_AGE_MS = 10 * 60 * 1000;
@@ -16,6 +17,18 @@ export const CHART_PICKER_ROWS_REFRESH_MIN_INTERVAL_MS = 2500;
 let rowsCache: ChartPickerRowsPayload | null = null;
 let rowsInflight: Promise<ChartPickerRowsPayload> | null = null;
 let rowsLoadedAt = 0;
+const listeners = new Set<(payload: ChartPickerRowsPayload) => void>();
+
+/** Retained row consumers (Open chart, the Events Library section) follow every
+ * cache replacement in place, e.g. a tag edit made elsewhere. */
+export function subscribeChartPickerRows(listener: (payload: ChartPickerRowsPayload) => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+function publish(payload: ChartPickerRowsPayload): void {
+  for (const listener of listeners) listener(payload);
+}
 
 type StoredChartPickerRows = {
   loadedAt: number;
@@ -104,6 +117,7 @@ export function loadChartPickerRows(force = false): Promise<ChartPickerRowsPaylo
       rowsCache = payload;
       rowsLoadedAt = Date.now();
       writeStoredRows(payload);
+      publish(payload);
       return payload;
     })
     .finally(() => {
@@ -129,4 +143,21 @@ export function replaceCachedChartPickerRows(rows: ChartPickerRow[]): void {
   rowsCache = { ...cached, rows };
   rowsLoadedAt = Date.now();
   writeStoredRows(rowsCache);
+  publish(rowsCache);
+}
+
+/** Library chart tags changed (by stable chart ID): rows swap in place, no refetch. */
+export function patchCachedChartPickerRowTags(charts: Record<string, Tag[]>): void {
+  const cached = getCachedChartPickerRows();
+  const same = (a: Tag[] = [], b: Tag[] = []) => a.length === b.length && a.every((tag, i) => tag.id === b[i].id && tag.name === b[i].name);
+  if (!cached || !cached.rows.some((row) => row.chartId in charts && !same(row.tags, charts[row.chartId]))) return;
+  rowsCache = { ...cached, rows: cached.rows.map((row) => {
+    if (!(row.chartId in charts)) return row;
+    const tags = charts[row.chartId];
+    // A chart without tags carries no tags field, as the daemon serves it.
+    return tags.length ? { ...row, tags } : Object.fromEntries(
+      Object.entries(row).filter(([key]) => key !== "tags")) as ChartPickerRow;
+  }) };
+  writeStoredRows(rowsCache);
+  publish(rowsCache);
 }

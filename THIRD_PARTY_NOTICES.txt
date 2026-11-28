@@ -55,6 +55,16 @@ The complete GPL version 3 text is in COPYING-GPL-3.0.txt. Source provenance:
 https://sourceforge.net/projects/morinus-updated/
 
 
+ASTROLABE BACKGROUND ARTWORK
+
+webapp/frontend/public/astrolabe/holmes-cinder-cones.webp and
+holmes-cinder-cones-fine.webp are cropped and toned from the lower panorama
+in William Henry Holmes's Grand Canyon, Toroweap, published in John Wesley
+Powell's Canyons of the Colorado (1895). The original illustration is in the
+public domain. Scan credit: David Rumsey Map Collection, David Rumsey Map
+Center, Stanford University Libraries. Collection item 0740.042.
+
+
 CELESTIAL DATA CONSTELLATION FIGURES AND STARS
 
 Res/astrocart/constellations.lines.min.geojson and the figure-only star subset
@@ -233,6 +243,35 @@ webapp/frontend/public/fonts/MPLUS1Code-OFL.txt.
 webapp/frontend/public/fonts/MPLUS1Code.woff2 is the same font recompressed to
 WOFF2 without subsetting or outline changes.
 
+
+HERSHEY FONTS
+
+Res/font-sources/hershey/rowmans.jhf is unmodified Hershey
+font data in James Hurt's .jhf format (as distributed by the hershey-fonts
+project, http://www.whence.com/hershey-fonts/). Res/font-sources/hershey/occident
+is the unmodified original numbered occidental data from Ken Yap's tex-hershey
+distribution (as kept at https://emergent.unpythonic.net/software/hershey). The use restriction and full
+notice are in Res/font-sources/hershey/hershey.txt and its identical copy
+webapp/frontend/public/fonts/HersheyFonts-NOTICE.txt. Required acknowledgements:
+
+  - The Hershey Fonts were originally created by Dr. A. V. Hershey while
+    working at the U. S. National Bureau of Standards.
+  - The format of the Font data in this distribution was originally created by
+        James Hurt
+        Cognition, Inc.
+        900 Technology Park Drive
+        Billerica, MA 01821
+        (mit-eddie!ci-dandelion!hurt)
+
+webapp/frontend/public/fonts/HersheySimplex-*.woff2 and
+HersheySimplexMono-*.woff2 (Medium and Bold: the same strokes with broader pens) are converted from that data by
+scripts/fonts/build_hershey_faces.py: each centre-line stroke is drawn with a
+round pen and the pen shapes are merged into outline glyphs; accented Latin
+letters, a short hyphen, a sharp s and measurement marks are composed in the
+same pen. webapp/frontend/public/fonts/glyphs/HersheyPlanets.ttf and
+HersheyZodiac.ttf draw Hershey's astrology symbols (occidental 2281-2312) the
+same way, by scripts/fonts/build_hershey_glyphs.py. The data is not
+distributed in the U.S. NTIS format.
 
 MAPLIBRE GL JS 5.7.2
 

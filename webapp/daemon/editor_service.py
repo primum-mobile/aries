@@ -6,16 +6,14 @@
 """Daemon-side chart editor — construct / preview / save a chart and manage
 JSONL collections, all on the canonical Python path.
 
-Oracle: personaldatadlg.py (the wx Personal Data dialog). This service does NOT
-reimplement chart math or hand-roll JSON. It:
+This service does NOT reimplement chart math or hand-roll JSON. It:
 
   * build_chart(fields)  -> normalise editor fields into a schema-v1 dict, then
-    chart_factory.chart_from_record(dict, opts) to construct Place/Time/Chart exactly as
-    the dialog's OK path does, and return export_snapshot(chrt) for preview.
-    (Timezone auto-resolution happens inside chart.Time when tzauto is set —
-    see chart.py:242 — so daemon-built charts match the dialog without us
-    re-deriving offsets.)
-  * resolve_place(query) -> geonames candidates (the dialog's city search).
+    chart_factory.chart_from_record(dict, opts) to construct Place/Time/Chart,
+    and return export_snapshot(chrt) for preview. (Timezone auto-resolution
+    happens inside chart.Time when tzauto is set, so offsets are never
+    re-derived here.)
+  * resolve_place(query) -> geonames candidates for the editor's place search.
   * save_chart(collection, record) -> chartfile.update_jsonl upsert by id.
   * list_collections() -> the .jsonl collections in the Hors dir, with counts.
 
@@ -46,21 +44,11 @@ from engine.geo_coordinates import parse_coordinate_pair
 import geonames  # wx-free
 import mtexts  # canonical enum label lists (wx-free, see options_service)
 from webapp.daemon.chart_service import chart_snapshot_service
+from webapp.daemon import collection_tree
 from webapp.daemon import notes_service
 from webapp.daemon.event_time import DefaultLocationClock
 from webapp.frontend.scripts import export_chart_json
 
-
-# Reverse of chartfile's int->str maps, so the editor can send either the wx
-# enum index (htype/cal/zt as the dialog combo boxes report them) or the
-# canonical string. We accept both and normalise to the schema-v1 strings.
-_TYPE_BY_INDEX = {
-    0: "radix", 1: "solar", 2: "lunar", 3: "revolution", 4: "transit",
-    5: "horary", 6: "profection", 7: "pdinchart", 8: "composite",
-    9: "relationship",
-}
-_CAL_BY_INDEX = {0: "gregorian", 1: "julian"}
-_ZT_BY_INDEX = {0: "zone", 1: "greenwich", 2: "lmt", 3: "lat"}
 
 _VALID_TYPES = set(chartfile._STR_TO_HTYPE)
 _VALID_CALS = set(chartfile._STR_TO_CAL)
@@ -87,21 +75,15 @@ def _dms_display(value: float) -> tuple[int, int, int]:
 
 
 def _norm_type(value: Any) -> str:
-    if isinstance(value, str):
-        return value if value in _VALID_TYPES else "radix"
-    return _TYPE_BY_INDEX.get(int(value or 0), "radix")
+    return value if isinstance(value, str) and value in _VALID_TYPES else "radix"
 
 
 def _norm_cal(value: Any) -> str:
-    if isinstance(value, str):
-        return value if value in _VALID_CALS else "gregorian"
-    return _CAL_BY_INDEX.get(int(value or 0), "gregorian")
+    return value if isinstance(value, str) and value in _VALID_CALS else "gregorian"
 
 
 def _norm_zt(value: Any) -> str:
-    if isinstance(value, str):
-        return value if value in _VALID_ZTS else "zone"
-    return _ZT_BY_INDEX.get(int(value or 0), "zone")
+    return value if isinstance(value, str) and value in _VALID_ZTS else "zone"
 
 
 def _build_tz_string(plus: bool, zh: int, zm: int, dst: bool) -> str:
@@ -171,12 +153,12 @@ def editor_timezone_fields(fields: dict[str, Any], lon: float, lat: float) -> di
 
 
 def editor_fields_to_record(fields: dict[str, Any]) -> dict[str, Any]:
-    """Normalise the editor field set (personaldatadlg's apply() values) into a
-    schema-v1 JSONL dict (chartfile.py:12). Accepts the dialog-natural shape:
-    DMS + E/W + N/S radios, plus/zh/zm standard offset, tzauto + tzid.
+    """Normalise the editor field set into a schema-v1 JSONL dict
+    (chartfile.py:12): DMS + E/W + N/S radios, plus/zh/zm standard offset,
+    tzauto + tzid.
 
     Lat/lon are accepted either as signed decimals (``lat``/``lon``) or as the
-    DMS+direction set (``lonDeg``/``lonMin``/``east`` …) the wx form uses.
+    DMS+direction set (``lonDeg``/``lonMin``/``east`` …) the form shows.
     """
     f = fields
 
@@ -191,7 +173,10 @@ def editor_fields_to_record(fields: dict[str, Any]) -> dict[str, Any]:
     second = int(f.get("second", 0))
 
     date_str = (f"-{abs(year):04d}" if bc else f"{year:04d}") + f"-{month:02d}-{day:02d}"
-    time_str = f"{hour:02d}:{minute:02d}:{second:02d}"
+    # Birth time unknown: the record keeps the schema placeholder clock and the
+    # chart is cast at the options.untimedcast moment (chartfile.dict_to_chart).
+    time_unknown = f.get("timeUnknown") is True
+    time_str = "12:00:00" if time_unknown else f"{hour:02d}:{minute:02d}:{second:02d}"
 
     zone = editor_timezone_fields(f, lon, lat)
     plus = zone["plus"]
@@ -225,6 +210,11 @@ def editor_fields_to_record(fields: dict[str, Any]) -> dict[str, Any]:
         "notes": f.get("notes", "") or "",
         "modified_at": f.get("modifiedAt", "") or "",
     }
+    if time_unknown:
+        record["time_unknown"] = True
+    elif float(f.get("secondFraction") or 0):
+        # Derived and rectified charts keep their sub-second remainder.
+        record["second_fraction"] = float(f["secondFraction"])
     return record
 
 
@@ -290,6 +280,7 @@ def record_to_editor_fields(d: dict[str, Any]) -> dict[str, Any]:
         "hour": hour,
         "minute": minute,
         "second": second,
+        "secondFraction": float(d.get("second_fraction") or 0),
         "lonDeg": lon_d,
         "lonMin": lon_m,
         "lonSec": lon_s,
@@ -312,6 +303,7 @@ def record_to_editor_fields(d: dict[str, Any]) -> dict[str, Any]:
         "tzauto": bool(d.get("tzauto", False)),
         "tzid": d.get("tzid", "") or "",
         "altitude": float(d.get("alt", 0) or 0),
+        "timeUnknown": d.get("time_unknown") is True,
         "notes": d.get("notes", "") or "",
     }
 
@@ -436,7 +428,15 @@ class EditorService:
         with self._lock:
             chrt = chart_factory.chart_from_record(record, self._opts)
             snapshot = export_chart_json.export_snapshot(chrt, overlay_render_mode="full")
-        return {"record": record, "snapshot": snapshot}
+        result = {"record": record, "snapshot": snapshot}
+        if getattr(chrt, "time_unknown", False):
+            # The editor shows the cast moment in its disabled time fields.
+            result["castTime"] = {
+                "hour": int(chrt.time.hour),
+                "minute": int(chrt.time.minute),
+                "second": int(chrt.time.second),
+            }
+        return result
 
     # -- load existing record (edit) --------------------------------------
     def load_chart_record(
@@ -467,8 +467,7 @@ class EditorService:
                     match = rec
                     break
         if match is None:
-            ref = record_id or name or "<unspecified>"
-            raise ValueError(f'Chart "{ref}" not found in {path}')
+            raise ValueError(f"chart record {record_id or name!r} not found in {path}")
         # Embedded JSONL/HOR notes are migration input only.  Lift them once,
         # scrub the stored record, then seed the editor from the canonical
         # Markdown sidecar used by NotesPanel.
@@ -563,9 +562,8 @@ class EditorService:
 
     @staticmethod
     def _candidate_from_geo(item) -> dict:
-        """Port of personaldatadlg._applyGeoPlace (:644): a single geonames row
-        → editor-form fields (DMS split + direction + full name + alt≥0 + GMT
-        offset). wx-free; no GUI widgets are touched."""
+        """A single geonames row → editor-form fields (DMS split + direction +
+        full name + alt≥0 + GMT offset)."""
         raw_name = item[geonames.Geonames.NAME] or ""
 
         # Longitude → deg/min/sec + E/W. _dms_display gives the same integer
@@ -647,33 +645,32 @@ class EditorService:
         """Enum catalogs + canonical editor defaults so the skin renders the form
         without hardcoding option lists or seeding from the browser clock.
 
-        Enums come from mtexts.{typeList,calList,zoneList} (wx-free, same lists
-        the dialog combo boxes show), keyed by the canonical schema-v1 strings the
-        daemon's _norm_* maps accept. Identity and time reproduce
-        personaldatadlg.initialize(); place and zone come from Aries' saved
-        Default Location. The daemon owns both, never the browser clock.
+        Enums come from mtexts.{typeList,calList,zoneList}, keyed by the
+        canonical schema-v1 strings (chartfile's maps). Identity and time come
+        from the engine clock; place and zone from Aries' saved Default
+        Location. The daemon owns both, never the browser clock.
         """
         chart_types = [
-            {"value": _TYPE_BY_INDEX[i], "label": label}
+            {"value": chartfile._HTYPE_TO_STR[i], "label": label}
             for i, label in enumerate(mtexts.typeList)
-            if i in _TYPE_BY_INDEX
+            if i in chartfile._HTYPE_TO_STR
         ]
         calendars = [
-            {"value": _CAL_BY_INDEX[i], "label": label}
+            {"value": chartfile._CAL_TO_STR[i], "label": label}
             for i, label in enumerate(mtexts.calList)
-            if i in _CAL_BY_INDEX
+            if i in chartfile._CAL_TO_STR
         ]
         zone_types = [
-            {"value": _ZT_BY_INDEX[i], "label": label}
+            {"value": chartfile._ZT_TO_STR[i], "label": label}
             for i, label in enumerate(mtexts.zoneList)
-            if i in _ZT_BY_INDEX
+            if i in chartfile._ZT_TO_STR
         ]
 
         now = datetime.datetime.now()
         defaults = {
             "name": "",
             "male": True,
-            "type": _TYPE_BY_INDEX[chart.Chart.RADIX],
+            "type": chartfile._HTYPE_TO_STR[chart.Chart.RADIX],
             "bc": False,
             "year": now.year,
             "month": now.month,
@@ -690,8 +687,8 @@ class EditorService:
             "latSec": 0,
             "north": True,
             "place": "",
-            "cal": _CAL_BY_INDEX[chart.Time.GREGORIAN],
-            "zt": _ZT_BY_INDEX[chart.Time.ZONE],
+            "cal": chartfile._CAL_TO_STR[chart.Time.GREGORIAN],
+            "zt": chartfile._ZT_TO_STR[chart.Time.ZONE],
             "plus": True,
             "zoneHour": 1,
             "zoneMin": 0,
@@ -699,6 +696,7 @@ class EditorService:
             "tzauto": True,
             "tzid": "",
             "altitude": 100,
+            "timeUnknown": False,
             "notes": "",
         }
         defaults.update(self._default_location_fields(now))
@@ -796,6 +794,7 @@ class EditorService:
             candidates.append(default)
         if hors_dir.exists():
             candidates.extend(sorted(hors_dir.glob("*.jsonl")))
+        parents = collection_tree.read_parents(hors_dir)
         for path in candidates:
             key = str(path.resolve())
             if key in seen:
@@ -810,6 +809,11 @@ class EditorService:
                 "name": path.stem,
                 "count": count,
                 "isDefault": path.resolve() == default.resolve(),
+                "parentPath": (
+                    str(hors_dir / parents[path.name])
+                    if path.parent.resolve() == hors_dir.resolve() and path.name in parents
+                    else None
+                ),
             })
         return out
 

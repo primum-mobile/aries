@@ -10,7 +10,8 @@
 // table, the start-label gutter, the plot, the degree ruler.
 
 import type { EphemerisRenderStyle } from "./ephemeris-render-style";
-import type { EphemerisModulus } from "./ephemeris-scene";
+import { drawUiText, measureUiText, uiTextSpacingKey, type UiTextSpacing } from "./canvas-typography";
+import type { EphemerisHeaderControls, EphemerisModulus } from "./ephemeris-scene";
 
 export type EphemerisDisplayMode = "longitude" | "declination";
 
@@ -32,8 +33,16 @@ export type EphemerisGeometry = Readonly<{
   headerFontPx: number;
   /** Month names on the time axis. */
   txtFontPx: number;
-  /** Day numbers on the time axis, figures on the degree ruler. */
+  /** Figures on the degree ruler (and the plate's other ruler-size text). */
   rulerFontPx: number;
+  /** The time axis's month and year labels and the reading line's date tag:
+   * the text size at `axisUnit`, never below the plate's text at 100 % lanes. */
+  axisFontPx: number;
+  /** Day numbers on the time axis, at `axisUnit`. */
+  axisRulerFontPx: number;
+  /** The time axis band's unit (its height and text): the plate unit, or the
+   * unit of the plate at 100 % lanes when taller lanes shrink the plate. */
+  axisUnit: number;
   tableFontPx: number;
   modalityGlyphPx: number;
   edgeSignFontPx: number;
@@ -44,6 +53,12 @@ export type EphemerisGeometry = Readonly<{
   plateRight: number;
   plateBottom: number;
   headerBottom: number; // rule under the header band
+  /** The header text's right limit: clear of the header controls. */
+  headerTextRight: number;
+  /** The header controls' box: spanning the header band from
+   * its top to its rule, flush with the frame's right edge. */
+  headerControlsRight: number;
+  headerControlsTop: number;
   /** Table, gutter and labels on the right, degree ruler on the left. */
   mirrored: boolean;
   tableLeft: number;
@@ -90,7 +105,33 @@ export function clamp(value: number, min: number, max: number): number {
 
 /** The glyphs the table header and the start labels draw, so their columns
  * hug what is painted; without them a glyph is taken as one em wide. */
-export type EphemerisLabelGlyphs = Readonly<{ planets: readonly string[]; signs: readonly string[] }>;
+/** The gutter's labels: planet glyphs, sign glyphs, and the shown
+ * asteroids' names (text font, at the plate's text size). */
+export type EphemerisLabelGlyphs = Readonly<{ planets: readonly string[]; signs: readonly string[]; texts?: readonly string[] }>;
+
+/** The plate unit (planet glyph size) for a plate whose smaller side is `size`. */
+function ephemerisPlateUnit(size: number, style: EphemerisRenderStyle): number {
+  const type = style.typography;
+  return clamp(
+    size / positive(type.planetFontDivisor, 48),
+    Math.min(type.planetFontMin, type.planetFontMax),
+    Math.max(type.planetFontMin, type.planetFontMax),
+  );
+}
+
+/** The time axis band of a `w` × `h` plate, from its rule (`rulerY`) to the
+ * canvas foot: what computeEphemerisGeometry gives `h - rulerY`, without
+ * laying out the rest. */
+export function ephemerisTimeAxisBandHeight(w: number, h: number, style: EphemerisRenderStyle): number {
+  const u = ephemerisPlateUnit(Math.min(w, h), style);
+  return u * style.layout.plateInsetScale + u * style.layout.timeBandScale;
+}
+
+/** The outer inset of a `w` × `h` plate (its frame's margin, `geo.outer`),
+ * without laying the rest out. */
+export function ephemerisPlateInset(w: number, h: number, style: EphemerisRenderStyle): number {
+  return ephemerisPlateUnit(Math.min(w, h), style) * style.layout.plateInsetScale;
+}
 
 export function computeEphemerisGeometry(
   w: number,
@@ -103,17 +144,20 @@ export function computeEphemerisGeometry(
   declinationSignBands = false,
   radixColumn = false,
   glyphs?: EphemerisLabelGlyphs,
+  headerControls?: EphemerisHeaderControls,
+  axisHeight?: number,
 ): EphemerisGeometry {
   const layout = style.layout;
   const type = style.typography;
   const strokes = style.strokes;
   const ruler = style.ruler;
   const tableSize = Math.min(w, h);
-  const u = clamp(
-    tableSize / positive(type.planetFontDivisor, 48),
-    Math.min(type.planetFontMin, type.planetFontMax),
-    Math.max(type.planetFontMin, type.planetFontMax),
-  );
+  const unitAt = (size: number) => ephemerisPlateUnit(size, style);
+  const u = unitAt(tableSize);
+  // The time axis reads the current moment: it keeps the size it has with the
+  // lanes at 100 % (`axisHeight`, the plate's height then) when taller lanes
+  // take height from the plate, and grows with the plate otherwise.
+  const axisUnit = axisHeight != null && axisHeight > h ? Math.max(u, unitAt(Math.min(w, axisHeight))) : u;
   const spaceSize = u / positive(layout.spaceDivisor, 3);
   const txtFontPx = u * type.textFontScale;
   const tableFontPx = u * type.tableFontScale;
@@ -122,12 +166,20 @@ export function computeEphemerisGeometry(
   const outer = u * layout.plateInsetScale;
   const plateRight = w - outer;
   const plateBottom = h - outer;
-  const headerBottom = outer + u * layout.headerBandScale;
+  // The header controls sit at the header band's right end:
+  // the band's full height, flush with the frame; the header text stops a
+  // space before the first cell's rule.
+  const controlsW = Math.max(0, headerControls?.width ?? 0);
+  const headerBand = u * layout.headerBandScale;
+  const headerBottom = outer + headerBand;
+  const headerControlsRight = plateRight;
+  const headerControlsTop = outer;
+  const headerTextRight = (controlsW > 0 ? headerControlsRight - controlsW : plateRight) - spaceSize * 2;
   // Wrap bands carry longitude's crossing labels; declination has no wraps,
   // so its plot runs from the header rule to the time axis.
   const wrapBand = mode === "declination" ? 0 : u * layout.wrapBandScale;
   const yTop = headerBottom + wrapBand;
-  const rulerY = plateBottom - u * layout.timeBandScale;
+  const rulerY = plateBottom - axisUnit * layout.timeBandScale;
   const yBottom = rulerY - wrapBand;
 
   // Scale table: sign glyphs (360°), plain degrees (30°), three modality
@@ -160,9 +212,13 @@ export function computeEphemerisGeometry(
   // offset (longitude only), with the padding on each side.
   const widestOf = (texts: readonly string[] | undefined, sizePx: number) =>
     texts && texts.length ? Math.max(...texts.map((text) => symbolWidth(text, sizePx, 1))) : sizePx;
+  const startSign = mode === "longitude" ? widestOf(glyphs?.signs, u * type.startSignFontScale) : 0;
+  // An asteroid's name, then (longitude) a space and its sign glyph.
+  const widestName = glyphs?.texts?.length ? Math.max(...glyphs.texts.map((text) => measure(text, txtFontPx))) : 0;
   const startPair = Math.max(
     widestOf(glyphs?.planets, u),
-    mode === "longitude" ? u * style.labels.startSignOffsetScale + widestOf(glyphs?.signs, u * type.startSignFontScale) : 0,
+    mode === "longitude" ? u * style.labels.startSignOffsetScale + startSign : 0,
+    widestName ? widestName + (mode === "longitude" ? spaceSize + startSign : 0) : 0,
   );
   const gutterPad = spaceSize * layout.startGutterPadSpaces;
   const gutterWidth = startPair + 2 * gutterPad;
@@ -194,6 +250,9 @@ export function computeEphemerisGeometry(
     headerFontPx: u * type.headerFontScale,
     txtFontPx,
     rulerFontPx: txtFontPx * ruler.labelScale,
+    axisFontPx: axisUnit * type.textFontScale,
+    axisRulerFontPx: axisUnit * type.textFontScale * ruler.labelScale,
+    axisUnit,
     tableFontPx,
     modalityGlyphPx: u * type.modalityGlyphScale,
     edgeSignFontPx: u * type.edgeSignFontScale,
@@ -204,6 +263,9 @@ export function computeEphemerisGeometry(
     plateRight,
     plateBottom,
     headerBottom,
+    headerTextRight,
+    headerControlsRight,
+    headerControlsTop,
     mirrored,
     tableLeft,
     tableRight,
@@ -374,11 +436,80 @@ export function lunationDiscRadius(geo: EphemerisGeometry, style: EphemerisRende
   return clamp(geo.border * markers.lunationDiscScale, markers.lunationDiscMin, markers.lunationDiscMax);
 }
 
-/** Lunation discs hide while neighbouring syzygies would touch. (The plates'
- * dotted verticals are month lines — the grid — never lunations.) */
-export function lunationVisibility(geo: EphemerisGeometry, style: EphemerisRenderStyle, pxPerDay: number): boolean {
+const smoothstep = (t: number) => t * t * (3 - 2 * t);
+
+/** How the lunation discs show at a zoom: `scale` of their radius and paint
+ * `alpha`. Whole while neighbouring syzygies stay the ruler's tick spacing
+ * apart; zoomed out past that, a disc shrinks with the gap (so neighbours
+ * never touch) and fades, gone at `lunationVanishScale` of its size. An
+ * eclipse disc shrinks alike but never fades: it stops at that smallest
+ * size (`eclipseScale`) and stays at every zoom. (The plates' dotted
+ * verticals are month lines — the grid — never lunations.) */
+export function lunationPresence(
+  geo: EphemerisGeometry,
+  style: EphemerisRenderStyle,
+  pxPerDay: number,
+): Readonly<{ scale: number; alpha: number; eclipseScale: number }> {
   const pxPerSyzygy = pxPerDay * HALF_SYNODIC_MONTH_DAYS;
-  return pxPerSyzygy >= lunationDiscRadius(geo, style) * 2 + style.ruler.tickMinSpacing;
+  const radius = lunationDiscRadius(geo, style);
+  const spacing = style.ruler.tickMinSpacing;
+  const scale = Math.min(1, (pxPerSyzygy - spacing) / (2 * radius));
+  const vanish = clamp(style.markers.lunationVanishScale, 0, 0.99);
+  const eclipseScale = Math.max(vanish, scale);
+  if (scale <= vanish) return { scale: 0, alpha: 0, eclipseScale };
+  return { scale, alpha: smoothstep(Math.min(1, (scale - vanish) / (1 - vanish))), eclipseScale };
+}
+
+/** Whether any lunation disc shows at this zoom. */
+export function lunationVisibility(geo: EphemerisGeometry, style: EphemerisRenderStyle, pxPerDay: number): boolean {
+  return lunationPresence(geo, style, pxPerDay).alpha > 0;
+}
+
+/** A layer's opacity at zoom level `zoom` (ephemerisZoomLevel), as a web
+ * map's zoom-interpolated opacity: none below `fromZoom`, whole from
+ * `toZoom`, eased between. */
+export function zoomRampOpacity(zoom: number, fromZoom: number, toZoom: number): number {
+  if (zoom >= toZoom) return 1;
+  if (zoom <= fromZoom) return 0;
+  return smoothstep((zoom - fromZoom) / (toZoom - fromZoom));
+}
+
+/** How far (CSS px, on the plot) a longitude curve moves away from its
+ * turn at a station within `halfWindowDays` either side: the largest
+ * departure over `samples` steps a side, so a window that spans a whole
+ * loop and comes back still reads its depth. It follows the planet's change
+ * of speed at the turn as the screen shows it (zoom, modulus, plot height).
+ * Null while no neighbouring value is resident. */
+export function stationTurnDepthPx(
+  valueAt: (jd: number) => number | null,
+  jd: number,
+  value: number,
+  halfWindowDays: number,
+  pxPerDegree: number,
+  samples = 4,
+): number | null {
+  let depth: number | null = null;
+  for (let k = 1; k <= samples; k++) {
+    for (const side of [-1, 1]) {
+      const v = valueAt(jd + (side * k * halfWindowDays) / samples);
+      if (v === null) continue;
+      depth = Math.max(depth ?? 0, Math.abs(longitudeDelta(value, v)) * pxPerDegree);
+    }
+  }
+  return depth;
+}
+
+/** A station letter's paint alpha by how flat its turn reads: whole while
+ * the curve stays within `stationTurnFlatScale` letter sizes of the turn
+ * across `stationTurnWindowScale` letter sizes either side (the eye cannot
+ * tell a high point from a low one), gone once it departs by
+ * `stationTurnClearScale` (the turn reads by itself), eased between. */
+export function stationTurnAlpha(geo: EphemerisGeometry, style: EphemerisRenderStyle, depthPx: number): number {
+  const flat = geo.stationFontPx * style.markers.stationTurnFlatScale;
+  const clear = Math.max(flat, geo.stationFontPx * style.markers.stationTurnClearScale);
+  if (depthPx <= flat) return 1;
+  if (depthPx >= clear) return 0;
+  return 1 - smoothstep((depthPx - flat) / (clear - flat));
 }
 
 /** Place an axis-aligned stroke so its width covers whole device pixels. */
@@ -531,6 +662,8 @@ export class PlateText {
     private readonly ctx: CanvasRenderingContext2D,
     private readonly defaultFont: string,
     private readonly snapScale: number,
+    /** Typography panel values; applied to text in the default (UI) font only. */
+    private readonly spacing?: UiTextSpacing,
   ) {}
 
   static fontSpec(size: number, family: string, weight = 400): string {
@@ -540,7 +673,8 @@ export class PlateText {
   draw(x: number, y: number, text: string, paint: TextPaint) {
     if (!text) return;
     const ctx = this.ctx;
-    const font = PlateText.fontSpec(paint.size, paint.font ?? this.defaultFont, paint.weight);
+    const family = paint.font ?? this.defaultFont;
+    const font = PlateText.fontSpec(paint.size, family, paint.weight);
     if (font !== this.lastFont || ctx.font !== font) {
       ctx.font = font;
       this.lastFont = font;
@@ -549,21 +683,24 @@ export class PlateText {
     ctx.textAlign = paint.align ?? "left";
     ctx.textBaseline = paint.baseline ?? "top";
     const s = this.snapScale;
-    ctx.fillText(text, Math.round(x * s) / s, Math.round(y * s) / s);
+    const spacing = family === this.defaultFont ? this.spacing : undefined;
+    drawUiText(ctx, "fill", text, Math.round(x * s) / s, Math.round(y * s) / s, Math.max(1, Math.round(paint.size)), spacing);
   }
 }
 
 /** Cached text widths (CanvasDraw.textsize twin: rounded advance width). */
-export function createTextMeasure(ctx: CanvasRenderingContext2D, defaultFont: string): TextMeasure {
+export function createTextMeasure(ctx: CanvasRenderingContext2D, defaultFont: string, spacing?: UiTextSpacing): TextMeasure {
   const cache = new Map<string, number>();
   return (text, sizePx, font) => {
-    const spec = PlateText.fontSpec(sizePx, font ?? defaultFont);
-    const key = `${spec}\n${text}`;
+    const family = font ?? defaultFont;
+    const spec = PlateText.fontSpec(sizePx, family);
+    const applied = family === defaultFont ? spacing : undefined;
+    const key = `${spec}${uiTextSpacingKey(applied)}\n${text}`;
     const cached = cache.get(key);
     if (cached != null) return cached;
     ctx.save();
     ctx.font = spec;
-    const width = Math.round(ctx.measureText(text).width);
+    const width = Math.round(measureUiText(ctx, text, Math.max(1, Math.round(sizePx)), applied));
     ctx.restore();
     if (cache.size > 512) cache.clear();
     cache.set(key, width);

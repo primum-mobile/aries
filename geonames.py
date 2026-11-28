@@ -24,7 +24,7 @@ class Geonames:
 	_elevation_cache = {}
 	username='morinus'
 	# Indexed by mtexts langid; later release languages append their codes.
-	langs = ("en", "hu", "it", "fr", "ru", "es","en","en","en","de","ja","tr")
+	langs = ("en", "hu", "it", "fr", "ru", "es","en","en","en","de","ja","tr","la")
 
 	def __init__(self, city, maxnum, langid):
 		self.city = city

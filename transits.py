@@ -15,6 +15,7 @@ import mtexts
 import planets
 import util
 import arabicparts
+import untimed_chart
 
 class Transit:
 	NONE = -1
@@ -102,6 +103,8 @@ class Transits:
 		self.transits = []
 		self.flags = Transits.NONE
 		self._scan_cache = scan_cache
+		self._radix_angles = (0, 1)
+		self._radix_lof = True
 
 	def _time(self, *args):
 		return chart.Time(*args) if self._scan_cache is None else self._scan_cache.time(*args)
@@ -236,8 +239,8 @@ class Transits:
 					if tr != None:
 						self.transits.append(tr)
 
-				#ascmc
-				for h in range(2):
+				#ascmc (an untimed radix has no angles)
+				for h in self._radix_angles:
 					lon = chrt.houses.ascmc[h]
 					if l == 0:
 						lon += chart.Chart.Aspects[a]
@@ -283,13 +286,21 @@ class Transits:
 			if tr != None:
 				self.transits.append(tr)
 
-		#LoF
-		lona = chrt.fortune.fortune[fortune.Fortune.LON]
-		tr = self.get(planet1, planet2, time1, chrt, lona, j, 0, 0, Transits.HOUR, Transit.LOF)
-		if tr != None:
-			self.transits.append(tr)
+		#LoF (none for an untimed radix)
+		if self._radix_lof:
+			lona = chrt.fortune.fortune[fortune.Fortune.LON]
+			tr = self.get(planet1, planet2, time1, chrt, lona, j, 0, 0, Transits.HOUR, Transit.LOF)
+			if tr != None:
+				self.transits.append(tr)
 
 	def cycle(self, time1, chrt, time2):
+		# Radix targets the untimed rule allows (untimed_chart): resolved once
+		# per scan step, never per aspect.
+		self._radix_angles = tuple(
+			h for h, family in ((0, 'asc'), (1, 'mc'))
+			if untimed_chart.point_unsupported_reason(chrt, family) is None
+		)
+		self._radix_lof = untimed_chart.point_unsupported_reason(chrt, 'fortune') is None
 		for j in range (planets.Planets.PLANETS_NUM-2):
 			#skip Moon
 			if j == astrology.SE_MOON:

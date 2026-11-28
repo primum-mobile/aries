@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // The Astrocart map iframe lives on the daemon origin. It renders its chrome in
-// the app's live UI font, so the host resolves that font and hands over the
-// bytes of every face the stack names (bundled @font-face rules and uploaded
-// Style Lab fonts); generic/system families resolve inside the iframe itself.
+// the app's live UI font and its glyph chips in the app's glyph stack, so the
+// host resolves both and hands over the bytes of every face they name (bundled
+// @font-face rules, uploaded Style Lab fonts and imported glyph sets, each with
+// its unicode-range); generic/system families resolve inside the iframe itself.
 
-import { styleLabFontBlob } from "@/lib/style-lab/fonts";
+import { styleLabFontBlob, styleLabFontUnicodeRange } from "@/lib/style-lab/fonts";
+import { fontStackFamilies, glyphSetFaceSettled, isAssetGlyphSetFamily, resolveSymbolFont } from "@/lib/chart/symbol-font";
 
 export type AstrocartUiFontFace = {
   family: string;
@@ -25,32 +27,18 @@ export function appUiFontStack(): string | null {
   return value || null;
 }
 
+/** The app's resolved astrology glyph stack (`--aries-font-symbols`), or
+ * null off-DOM. The map draws glyphs with it from the faces handed over. */
+export function appSymbolFontStack(): string | null {
+  if (typeof document === "undefined") return null;
+  return resolveSymbolFont(getComputedStyle(document.documentElement));
+}
+
 function unquote(value: string): string {
   return value.trim().replace(/^(['"])(.*)\1$/, "$2").trim();
 }
 
-/** Family names of a CSS font stack, in order, without quotes. */
-export function fontStackFamilies(stack: string): string[] {
-  const families: string[] = [];
-  let current = "";
-  let quote: string | null = null;
-  for (const char of stack) {
-    if (quote) {
-      if (char === quote) quote = null;
-      current += char;
-    } else if (char === "'" || char === '"') {
-      quote = char;
-      current += char;
-    } else if (char === ",") {
-      if (current.trim()) families.push(unquote(current));
-      current = "";
-    } else {
-      current += char;
-    }
-  }
-  if (current.trim()) families.push(unquote(current));
-  return families;
-}
+export { fontStackFamilies };
 
 const fontBytesByUrl = new Map<string, Promise<ArrayBuffer>>();
 
@@ -114,10 +102,15 @@ export async function collectUiFontFaces(stack: string): Promise<AstrocartUiFont
   }
   for (const family of families) {
     if (coveredFamilies.has(family.toLowerCase())) continue;
+    // Imported glyph sets register at runtime; wait for their bytes.
+    if (isAssetGlyphSetFamily(family)) await glyphSetFaceSettled(family);
     const blob = styleLabFontBlob(family);
     if (!blob) continue;
     pending.push(blob.arrayBuffer().then(
-      (data) => ({ family, weight: "normal", style: "normal", unicodeRange: "U+0-10FFFF", data }),
+      (data) => ({
+        family, weight: "normal", style: "normal",
+        unicodeRange: styleLabFontUnicodeRange(family) ?? "U+0-10FFFF", data,
+      }),
       () => null,
     ));
   }

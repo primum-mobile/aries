@@ -34,6 +34,7 @@ import revolutions
 import solaraverage
 import symbolic_time
 import transits
+import untimed_chart
 import util
 
 
@@ -306,6 +307,13 @@ class SupplementaryHeadlessDriver:
 		return snapped
 
 	def _build_profections_chart(self, base_chart, source_dt, current_chart=None, proftype=None, snap_override=None):
+		# Profections rotate the (unknown) Ascendant: an untimed radix gets the
+		# shared unavailable payload in the chart slot, nothing is profected.
+		unavailable = untimed_chart.unavailable_payload('profections', base_chart)
+		if unavailable is not None:
+			display_dt = self._datetime_to_display_tuple(source_dt)
+			t = (display_dt[3] + display_dt[4] / 60.0 + display_dt[5] / 3600.0) if display_dt else 0.0
+			return (unavailable, display_dt, t)
 		source_dt = self._normalize_profections_source_datetime(base_chart, source_dt, snap_override=snap_override)
 		y, m, d, h, mi, s = (
 			source_dt.year,

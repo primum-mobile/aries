@@ -30,6 +30,7 @@ re-deriving the catalog.
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -48,7 +49,12 @@ import houses
 import posfordate
 from webapp.daemon.chart_service import chart_snapshot_service
 from webapp.daemon.corpus_packs_service import corpus_packs_service
-from webapp.daemon.table_catalog import TABLE_CATALOG
+from webapp.daemon.table_catalog import (
+    TABLE_CATALOG,
+    bottom_pane_document_tables,
+    bottom_pane_table_ids,
+    postponed_table_ids,
+)
 from webapp.daemon import label_i18n, settings_registry
 
 
@@ -90,8 +96,7 @@ _DISPATCH_ID = {
     # Graphic Ephemeris — a view-only daemon child (open-ephemeris), not a
     # tables_service row (it is a Canvas2D plot, not a table).
     "ephemeris": "ephemeris",
-    # Search is a desktop menu/accelerator surface, not a workspace_model row.
-    # It is appended to the Research group below from this same dispatch table.
+    # Calendar & Search, the first Research row.
     "search_module": "transit-search",
 }
 
@@ -190,6 +195,7 @@ def _section_items(section) -> list:
     items = [
         item for item in getattr(section, "items", ())
         if getattr(item, "action_id", "") not in _HIDDEN_ACTION_IDS
+        and getattr(item, "action_id", "") not in postponed_table_ids()
     ]
     custom = getattr(chart_snapshot_service.options, "workspace_sidebar_action_order", {}) or {}
     ordered_ids = custom.get(section.title, ())
@@ -230,16 +236,6 @@ def _group_payload(section, collapsed_sections: set[str], hidden: dict[str, set[
         if getattr(item, "action_id", "") in hidden_ids:
             payload["hidden"] = True
         actions.append(payload)
-    if section.title == "Research":
-        search = {
-            "id": _DISPATCH_ID["search_module"],
-            "label": mtexts.txts.get("Search", "Search"),
-            "enabled": True,
-            "shortcut": shortcut_registry.workspace_shortcut("search_module"),
-        }
-        if "search_module" in hidden_ids:
-            search["hidden"] = True
-        actions.append(search)
     return {
         # Group id from the title (the wx sidebar has no separate id).
         "id": section.title.strip().lower().replace(" ", "-"),
@@ -316,10 +312,7 @@ def set_action_order(section_label: str, action_id: str, before_id: str | None) 
 
 
 def _section_action_ids(section) -> list[str]:
-    ids = [getattr(item, "action_id", "") for item in _section_items(section)]
-    if section.title == "Research":
-        ids.append("search_module")
-    return ids
+    return [getattr(item, "action_id", "") for item in _section_items(section)]
 
 
 def set_actions_hidden(section_label: str, action_ids: list[str], hidden: bool) -> dict:
@@ -356,9 +349,33 @@ def set_actions_hidden(section_label: str, action_ids: list[str], hidden: bool) 
 
 
 def reset_hidden_actions() -> dict:
-    """Show every sidebar launcher again (the shipped default)."""
+    """Return the sidebar launchers to the shipped visibility."""
     opts = chart_snapshot_service.options
-    opts.workspace_sidebar_hidden_actions = {}
+    opts.workspace_sidebar_hidden_actions = copy.deepcopy(
+        getattr(opts, "def_workspace_sidebar_hidden_actions", {}) or {})
+    _save_sidebar_options(opts)
+    return build_manifest()
+
+
+def _bottom_pane_document() -> list[str]:
+    opts = chart_snapshot_service.options
+    return bottom_pane_document_tables(getattr(opts, "bottom_pane_document_tables", ()))
+
+
+def set_bottom_pane_document(tables: list[str]) -> dict:
+    """Persist the bottom-pane document's open tiles, in order (display-only).
+
+    Opening a table appends it and closing one removes it; the client sends
+    the whole list. Stored ids of postponed tables are kept in place, so they
+    return when they are offered again; unknown ids and the Speculum (the
+    document's head) are dropped.
+    """
+    opts = chart_snapshot_service.options
+    offered = set(bottom_pane_document_tables(list(tables or [])))
+    stored = [table_id for table_id in getattr(opts, "bottom_pane_document_tables", ()) or () if isinstance(table_id, str)]
+    hidden = [table_id for table_id in stored if table_id in TABLE_CATALOG and TABLE_CATALOG[table_id].postponed]
+    ordered = bottom_pane_document_tables(list(tables or []))
+    opts.bottom_pane_document_tables = ordered + [table_id for table_id in hidden if table_id not in offered]
     _save_sidebar_options(opts)
     return build_manifest()
 
@@ -402,6 +419,10 @@ def _live_native_accelerator_rows(native_menu: dict) -> list[dict]:
         accelerator = str(node.get("accelerator") or "").strip()
         status = str(node.get("status") or "")
         if not accelerator or not status.startswith("live"):
+            return
+        # View > Tab / Dashboard: their help rows are the VIEW group's Tab and ⇧ Tab
+        # (shortcut_registry), which say what the keys do on every view.
+        if node.get("runtimeEnablement") == "view-keys" or node.get("helpFromRegistry"):
             return
         row = {
             "keys": _native_accelerator_display(accelerator),
@@ -560,7 +581,7 @@ def _shortcut_entries(native_menu: dict | None = None) -> list[dict]:
     # double-Shift trigger are Tauri-live and therefore no longer reference-only.
     live_reference_keys = {
         "← / →", "↑ / ↓", "⇧ + ← / →", "⌥ + ← / →",
-        "⇧ + ↑ / ↓", "Tab", "Esc", "⇧ ⇧",
+        "⇧ + ↑ / ↓", "Tab", "⇧ Tab", "Esc", "⇧ ⇧",
     }
     live_reference_label_keys = {
         "← / →": "help.shortcut.contextualStep",
@@ -569,6 +590,7 @@ def _shortcut_entries(native_menu: dict | None = None) -> list[dict]:
         "↑ / ↓": "help.shortcut.weekOrListStep",
         "⇧ + ↑ / ↓": "help.shortcut.lunarQuarter",
         "Tab": "help.shortcut.toggleComparisonOrDashboard",
+        "⇧ Tab": "help.shortcut.dashboardAnyChart",
     }
     for group in shortcut_registry.SHORTCUT_HELP_GROUPS:
         raw_title = group.get("title", "")
@@ -609,7 +631,7 @@ def _overlay_localized() -> dict:
     return {
         # ACCELERATOR_HELP_ROWS labels
         "Close window": mtexts.txts.get("CloseWindow", "Close window"),
-        "Search": mtexts.txts.get("Search", "Search"),
+        "Search": mtexts.txts.get("CalendarAndSearch", "Calendar & Search"),
         "Angle at birth": mtexts.txts.get("AngleAtBirth", "Angle at birth"),
         "Zodiacal releasing": mtexts.txts.get("ZodiacalReleasing", "Zodiacal releasing"),
         "Fixed-star angle directions": mtexts.txts.get("FixedStarAngleDirections", "Fixed-star angle directions"),
@@ -619,6 +641,7 @@ def _overlay_localized() -> dict:
         "Synastry": mtexts.txts.get("Synastry", "Synastry"),
         "Dev panel": mtexts.txts.get("DevPanel", "Dev panel"),
         "Ascensional transits": mtexts.txts.get("AscensionalTransits", "Ascensional transits"),
+        "Square": mtexts.txts.get("PMSquareChart", "Square"),
         # SHORTCUT_HELP_GROUPS TIME STEP / VIEW titles + items
         "TIME STEP": mtexts.txts.get("ShortcutGroupTimeStep", "TIME STEP"),
         "VIEW": mtexts.txts.get("ShortcutGroupView", "VIEW"),
@@ -631,6 +654,7 @@ def _overlay_localized() -> dict:
         "derived charts only": mtexts.txts.get("ShortcutDerivedChartsOnly", "derived charts only"),
         "compare or dashboard": mtexts.txts.get("ShortcutCompareOrDashboard", "compare or dashboard"),
         "dashboard on single charts": mtexts.txts.get("ShortcutDashboardOnSingleCharts", "dashboard on single charts"),
+        "dashboard on any chart": mtexts.txts.get("ShortcutDashboardAnyChart", "dashboard on any chart"),
         "close panel / overlay": mtexts.txts.get("ShortcutClosePanel", "close panel / overlay"),
         "open spotlight": mtexts.txts.get("ShortcutOpenSpotlight", "open spotlight"),
         "double-tap shift": mtexts.txts.get("ShortcutDoubleTapShift", "double-tap shift"),
@@ -757,6 +781,21 @@ def _layer_glyphs() -> dict[str, str]:
         "uranus": selected[7], "neptune": selected[8], "pluto": selected[9],
         "chiron": "}", "apogee": "\u26b8", "vertex": "!", "nodes": "K", "fortuna": "4",
     }
+
+
+def modern_chart_layer_items(layer_glyphs: dict[str, str]) -> list[dict]:
+    """The existing modern-object controls shared by Options and square charts."""
+    return [
+        _quick_check(command, label, label_key=key, glyph=layer_glyphs[body])
+        for command, body, label, key in (
+            ("quick.options.transcendental:0", "uranus", "Uranus", "optmenu.uranus"),
+            ("quick.options.transcendental:1", "neptune", "Neptune", "optmenu.neptune"),
+            ("quick.options.transcendental:2", "pluto", "Pluto", "optmenu.pluto"),
+            ("quick.options.display:showchiron", "chiron", "Chiron", "optmenu.chiron"),
+            ("quick.options.display:showapogee", "apogee", mtexts.txts["Apogee"], "astrocart.point.apogee"),
+            ("quick.options.display:showvertex", "vertex", "Vertex", "optmenu.vertex"),
+        )
+    ]
 
 
 def _aspect_glyphs(count: int) -> list[tuple[str, str]]:
@@ -936,12 +975,57 @@ def _theme_presets_submenu(theme_presets: list[dict] | None = None) -> dict:
     )
 
 
+# Birth time unknown: the quick options that show or configure the active
+# chart's angles, Lots and houses (Vertex, Fortuna, the Lots ring, houses and
+# the house system). They are chart-scoped: greyed while the active chart is
+# untimed, never toggled off, the global options never written. Each node
+# carries ``runtimeEnablement: "chart-scoped"``: enabled unless the active
+# document's runtime gate (workspace_service._enabled_actions, the same
+# command id) says otherwise, and it needs no open chart.
+UNTIMED_CHART_SCOPED_COMMANDS = frozenset({
+    "quick.options.display:houses",
+    "quick.options.display:showvertex",
+    "quick.options.display:showlof",
+    "quick.options.display:showaspectstovertex",
+    "quick.options.display:showaspectstolof",
+    "quick.options.display:showfixstarslof",
+    "quick.options.display:showfixstarshcs",
+    "quick.options.fixstars:5",
+    "quick.options.fortuna-reverse",
+    *(f"quick.options.house:{code}" for code in houses.Houses.hsystems),
+    "quick.options.house:next",  # Cycle house system shortcut (no menu node)
+})
+
+
+# Houses, terms and decans: unavailable on a wheel type that cannot draw the
+# ring (terms and decans on the Houses wheel, a theme wheel without the ring),
+# so no meaningless choice is stored. Command id -> ring
+# (wheel_composition.display_ring_availability).
+DISPLAY_RING_COMMANDS = {
+    "quick.options.display:houses": "houses",
+    "quick.options.terms": "terms",
+    "quick.options.display:showdecans": "decans",
+}
+
+
+def _mark_chart_scoped(nodes: list[dict]) -> list[dict]:
+    for node in nodes:
+        if node.get("id") in UNTIMED_CHART_SCOPED_COMMANDS or node.get("id") in DISPLAY_RING_COMMANDS:
+            node["runtimeEnablement"] = "chart-scoped"
+        _mark_chart_scoped(node.get("children") or [])
+    return nodes
+
+
 def _options_menu_children(theme_presets: list[dict] | None = None, wheel_styles: list[dict] | None = None) -> list[dict]:
+    return _mark_chart_scoped(_options_menu_tree(theme_presets, wheel_styles))
+
+
+def _options_menu_tree(theme_presets: list[dict] | None = None, wheel_styles: list[dict] | None = None) -> list[dict]:
     house_labels = {
         'P': 'Placidus', 'K': 'Koch', 'R': 'Regiomontanus', 'C': 'Campanus',
         'E': 'Equal', 'W': 'Whole Sign', 'F': 'Fortune Houses', 'X': 'Axial Rotation', 'Q': 'True Ascendant', 'M': 'Morinus',
-        'H': 'Horizon', 'T': 'Polich-Page (Topocentric)', 'B': 'Alcabitius',
-        'O': 'Porphyry', 'N': 'None',
+        'H': 'Horizontal', 'T': 'Polich-Page (Topocentric)', 'B': 'Alcabitius',
+        'O': 'Porphyry', 'N': 'Angles only (no house lines)', 'Z': 'None (15° Aries left)',
     }
     aspect_labels = [
         str(mtexts.txts.get(key, fallback))
@@ -1011,17 +1095,21 @@ def _options_menu_children(theme_presets: list[dict] | None = None, wheel_styles
         ), settings_tab="appearance"),
         {"type": "separator"},
         _quick_submenu("menu.options.quick.layers", "Chart layers", [
+            _quick_check(
+                "quick.options.display:single_charts_open_square",
+                "Open single charts in square view",
+            ),
+            _quick_check(
+                "quick.options.display:square_traditional_points",
+                "Square charts with traditional planets",
+            ),
+            {"type": "separator"},
             _quick_check("quick.options.display:houses", "Houses"),
             _quick_check("quick.options.display:housesystem", "House system label"),
             _quick_check("quick.options.terms", "Terms"),
             _quick_check("quick.options.display:showdecans", "Decans"),
             {"type": "separator"},
-            _quick_check("quick.options.transcendental:0", "Uranus", glyph=layer_glyphs["uranus"]),
-            _quick_check("quick.options.transcendental:1", "Neptune", glyph=layer_glyphs["neptune"]),
-            _quick_check("quick.options.transcendental:2", "Pluto", glyph=layer_glyphs["pluto"]),
-            _quick_check("quick.options.display:showchiron", "Chiron", glyph=layer_glyphs["chiron"]),
-            _quick_check("quick.options.display:showapogee", mtexts.txts["Apogee"], label_key="astrocart.point.apogee", glyph=layer_glyphs["apogee"]),
-            _quick_check("quick.options.display:showvertex", "Vertex", glyph=layer_glyphs["vertex"]),
+            *modern_chart_layer_items(layer_glyphs),
             _quick_check("quick.options.display:shownodes", "Nodes", glyph=layer_glyphs["nodes"]),
             _quick_check("quick.options.display:showlof", "Fortuna", glyph=layer_glyphs["fortuna"]),
             _quick_check("quick.options.display:showprenatalsyzygy", "Syzygy", label_key="optmenu.prenatalSyzygy", glyph="Sy", glyph_font="text"),
@@ -1127,12 +1215,18 @@ def _options_menu_children(theme_presets: list[dict] | None = None, wheel_styles
                 "quick.options.progression-day",
                 [(str(v), posfordate.progression_day_type_label(v)) for v in sorted(posfordate.PROGRESSION_DAY_TYPE_NAMES)],
             )),
-            _quick_submenu("menu.options.quick.launch-mode", "Progressions / Transits", _quick_radio("quick.options.launch-mode", [
-                ("0", "Chart"),
-                ("1", "Table"),
-                ("2", "Both"),
-            ])),
-            _quick_check("quick.options.quickcharts:timed_chart_show_radix_default", "Timed rows show radix"),
+            _quick_submenu("menu.options.quick.launch-mode", "Progressions and transits open as", _quick_radio("quick.options.launch-mode", [
+                ("0", "Biwheel"),
+                ("1", "List"),
+                ("2", "Biwheel and list"),
+            ]), label_key="settings.progressionsTransitsOpen"),
+            _quick_submenu("menu.options.quick.pd-launch-mode", "Primary directions open as", _quick_radio("quick.options.pd-launch-mode", [
+                ("0", "Biwheel"),
+                ("1", "List"),
+                ("2", "Biwheel and list"),
+            ]), label_key="settings.primaryDirectionsOpen"),
+            _quick_check("quick.options.quickcharts:timed_chart_show_radix_default", "Charts opened from rows show the radix",
+                         label_key="settings.rowChartsShowRadix"),
             _quick_check("quick.options.quickcharts:aspectlist_prebirth_secondary_converse",
                          "Pre-birth perfections (converse)", label_key="settings.prebirthPerfectionsConverse"),
             _quick_submenu("menu.options.quick.solar-arc", "Solar Arc directions", [
@@ -1258,7 +1352,7 @@ _NATIVE_MENU_LABEL_KEYS = {
     "new": "HMNew", "menu.data": "HMData", "now": "HMHereAndNow", "open": "HMLoad",
     "menu.save": "Save",
     "menu.save.current": "HMSave", "menu.export": "HMSaveAsBmp",
-    "synastry": "HMSynastry", "menu.find-time": "HMFindTime",
+    "synastry": "HMSynastry",
     # Tables
     "menu.tables.planets-points": "PlanetsPoints",
     "menu.table.positions": "TMPositions", "menu.table.antiscia": "TMAntiscia",
@@ -1282,14 +1376,15 @@ _NATIVE_MENU_LABEL_KEYS = {
     "directions": "TMPrimaryDirs",
     "menu.table.fixed-star-angle-directions": "TMFixStarAngleDirs",
     "menu.table.mundane-positions": "TMMunPos", "menu.table.user-speculum": "TMCustomerSpeculum",
-    "menu.table.monthly-transits": "TMExactTransits", "transit-search": "Search",
+    "menu.table.monthly-transits": "TMExactTransits", "transit-search": "CalendarAndSearch",
     # Charts
     "profections": "PMProfections", "menu.progressions": "Progressions",
     "secondary-progression": "PMSecondaryDirs",
-    "menu.secprog.positions": "PMPositionForDate", "menu.chart.square": "PMSquareChart",
-    "menu.chart.mundane": "PMMundane", "astrolabe": "PMAstrolabe",
+    "menu.chart.square": "PMSquareChart",
+    "menu.view.square": "PMSquareChart",
+    "astrolabe": "PMAstrolabe",
     "menu.other-revolutions": "PMRevolutions", "menu.transits": "PMTransits",
-    "transits": "PMTransits", "menu.sun-transits": "PMSunTransits",
+    "transits": "PMTransits",
     "solar-revolution": "Solar Return", "lunar-revolution": "Lunar Return",
     "ascensional-transits": "AscensionalTransits",
     "menu.elections": "PMElections", "menu.horary": "Horary",
@@ -1337,6 +1432,8 @@ _NATIVE_MENU_FRONTEND_KEYS = {
     "menu.help.find-setting": "settings.findMenu",
     "menu.help.walkthrough": "urania.menu",
     "menu.alternative-charts": "nativeMenu.alternativeCharts",
+    "menu.chart.mundane": "chartmenu.ascensional",
+    "menu.view.mundane": "chartmenu.ascensional",
     "planetary-return:2": "nativeMenu.mercuryReturn",
     "planetary-return:3": "nativeMenu.venusReturn",
     "planetary-return:4": "nativeMenu.marsReturn",
@@ -1362,12 +1459,31 @@ _NATIVE_MENU_FRONTEND_KEYS = {
     "horary:Short Journey": "nativeMenu.horaryShortJourney",
     "menu.view": "nativeMenu.view",
     "menu.view.edit-sidebar": "sidebar.editSidebar",
+    "menu.view.tab": "view.tab.switchView",
+    "menu.view.dashboard": "view.dashboard",
     "menu.options.display": "nativeMenu.displayCharts",
     "cycle-secondary-view": "nativeMenu.cycleSecondaryView",
     "toggle-houses": "nativeMenu.toggleHouses",
     "menu.options.step-alerts": "nativeMenu.steppingAlerts",
     "menu.options.asteroids": "settings.tabAsteroids",
 }
+
+
+# Tables-menu rows whose catalog table is postponed are dropped from the menu.
+_TABLE_MENU_ROW_TABLE_ID = {"menu.table.strip": "strip", "menu.table.aspects": "aspects", "menu.table.phasis": "phasis"}
+
+
+def _drop_postponed_table_menu_rows(node: dict) -> None:
+    postponed = postponed_table_ids()
+    children = node.get("children")
+    if not children:
+        return
+    node["children"] = [
+        child for child in children
+        if _TABLE_MENU_ROW_TABLE_ID.get(child.get("id")) not in postponed
+    ]
+    for child in node["children"]:
+        _drop_postponed_table_menu_rows(child)
 
 
 def _attach_native_menu_frontend_keys(node: dict) -> None:
@@ -1379,11 +1495,13 @@ def _attach_native_menu_frontend_keys(node: dict) -> None:
 
 
 def _mtext_menu_label(key: str) -> str | None:
-    """Resolve an mtexts key to a clean menu label: drop the ``\\t`` accelerator
-    tail and the wx ``&`` mnemonic marker. Checks menutxts then txts."""
-    for table in (getattr(mtexts, "menutxts", {}) or {}, getattr(mtexts, "txts", {}) or {}):
+    """Resolve a menu label and strip wx mnemonics from legacy menu strings."""
+    menu = getattr(mtexts, "menutxts", {}) or {}
+    for table in (menu, getattr(mtexts, "txts", {}) or {}):
         if key in table:
-            text = str(table[key]).split("\t")[0].replace("&", "").strip()
+            text = str(table[key]).split("\t")[0].strip()
+            if table is menu:
+                text = text.replace("&", "").strip()
             if text:
                 return text
     return None
@@ -1427,7 +1545,8 @@ def _native_menu_manifest() -> dict:
         active_langid = 0
     with NATIVE_MENU_MANIFEST_PATH.open("r", encoding="utf-8") as handle:
         manifest = json.load(handle)
-    has_bug_report = sys.platform in ("darwin", "win32") and bool(
+    # The native shells that ship bug_report.rs (bug_report::ENABLED).
+    has_bug_report = sys.platform in ("darwin", "win32", "linux") and bool(
         os.environ.get("ARIES_DAEMON_TOKEN", "").strip()
     )
     for menu_node in manifest.get("menus", []):
@@ -1436,6 +1555,7 @@ def _native_menu_manifest() -> dict:
                 item for item in menu_node["children"] if item.get("id") != "menu.help.report-bug"
             ]
         _attach_native_menu_frontend_keys(menu_node)
+        _drop_postponed_table_menu_rows(menu_node)
     options_menu = next(
         (m for m in manifest.get("menus", []) if m.get("id") == "menu.options"),
         None,
@@ -1480,7 +1600,9 @@ def build_manifest() -> dict:
       { groups: [{id, label, actions: [{id, label, enabled, shortcut?}]}],
         topActions: [{id, label, enabled, shortcut?}],
         shortcuts: [{keys, label, group, commandId?, labelKey?, bound}],
-        nativeMenu: {menus: [...]} }
+        nativeMenu: {menus: [...]},
+        bottomPaneTables: [table_id, ...],
+        bottomPaneDocument: [table_id, ...] }
 
     ``shortcuts`` contains live Tauri bindings only; ``bound`` remains for wire
     compatibility and is therefore true on every emitted row.
@@ -1503,6 +1625,9 @@ def build_manifest() -> dict:
         "shortcuts": _shortcut_entries(native_menu),
         "nativeMenu": native_menu,
         "settingsRegistry": settings_registry.registry_payload(),
+        "bottomPaneTables": bottom_pane_table_ids(),
+        # The bottom pane's document: the Speculum, then these tiles in order.
+        "bottomPaneDocument": _bottom_pane_document(),
     }
 
 
@@ -1528,6 +1653,9 @@ class ManifestService:
 
     def reset_hidden_actions(self) -> dict:
         return reset_hidden_actions()
+
+    def set_bottom_pane_document(self, tables: list[str]) -> dict:
+        return set_bottom_pane_document(tables)
 
 
 manifest_service = ManifestService()

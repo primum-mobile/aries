@@ -21,6 +21,8 @@ import { chartScopeIsClear } from "@/shortcuts/manifest-shortcuts";
 import { useDaemonWorkspaceStore } from "@/stores/daemon-workspace-store";
 import { useFrameLayoutStore } from "@/stores/frame-layout-store";
 import { useThemeStore } from "@/stores/theme-store";
+import { useTypefaceTuneStore } from "@/stores/typeface-tune-store";
+import type { UiTextSpacing } from "@/lib/chart/canvas-typography";
 import { bindNotesEscape } from "./workspace-keyboard-focus";
 
 type Props = {
@@ -100,7 +102,9 @@ function NotesPanelInner({ sourceName, chart = null, documentId, scratch = false
   );
   const savedTargetRef = React.useRef(noteTarget);
   const revisionRef = React.useRef<string | undefined>(undefined);
-  const notesTheme = React.useMemo(() => notesEditorTheme(theme), [theme]);
+  // The Typography panel's values reach the editor document with the theme.
+  const typography = useTypefaceTuneStore((state) => state.applied);
+  const notesTheme = React.useMemo(() => notesEditorTheme(theme, typography), [theme, typography]);
 
   const markClean = React.useCallback((text: string) => {
     lastSyncedRef.current = text;
@@ -487,7 +491,7 @@ function timeSince(d: Date, t: TFunc): string {
   return d.toLocaleTimeString();
 }
 
-function notesEditorTheme(theme: ThemeState | null): Record<string, string | boolean> {
+function notesEditorTheme(theme: ThemeState | null, typography: UiTextSpacing): Record<string, string | boolean> {
   const app = theme?.appTokens ?? {};
   const chart = theme?.chartPalette ?? {};
   const get = (tokens: Record<string, string>, key: string, fallback = "") => tokens[key] || fallback;
@@ -510,6 +514,11 @@ function notesEditorTheme(theme: ThemeState | null): Record<string, string | boo
     accent,
     selection: `color-mix(in srgb, ${accent} 28%, transparent)`,
     "font-sans": get(app, "--aries-font-ui", get(app, "--font-ui", "FreeSans, ui-sans-serif, system-ui, sans-serif")),
+    // The UI face's Typography panel values: the editor document does not
+    // inherit the app's CSS.
+    tracking: `${typography.tracking}em`,
+    "word-spacing": `${typography.wordSpacing}em`,
+    leading: String(typography.leading),
   };
 }
 

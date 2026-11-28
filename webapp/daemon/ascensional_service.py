@@ -23,6 +23,7 @@ if str(REPO_ROOT) not in sys.path:
 import ascensional_transits as at_engine
 import astrology
 import default_location as default_location_model
+import untimed_chart
 from webapp.daemon.chart_service import chart_snapshot_service
 from webapp.daemon.ascensional_method import precession_measure
 from webapp.frontend.scripts import export_chart_json
@@ -49,6 +50,12 @@ def _session_chart_pair(session: dict):
     if session.get("compound_kind") == "synastry":
         return live or radix, session.get("comparison_chart")
     return radix, live
+
+
+def _untimed_unavailable(kind: str, *charts) -> Optional[dict[str, Any]]:
+    """AT reads the radix MDO frame (RAMC, semi-arcs): off for an untimed
+    radix ('mundane_view'). The payload keeps its kind and says why."""
+    return untimed_chart.unavailable_payload("mundane_view", *charts, kind=kind)
 
 
 def _source_path(source: Optional[str]) -> str:
@@ -651,6 +658,9 @@ class AscensionalTransitService:
                     name=name,
                     record_index=record_index,
                 )
+            blocked = _untimed_unavailable("ascensional_transits", radix)
+            if blocked is not None:
+                return blocked
             event_place = None if document_id else _place_from_payload(place_payload)
             if event_place is None:
                 if document_event_place is not None:
@@ -760,6 +770,9 @@ class AscensionalTransitService:
                 name=name,
                 record_index=record_index,
             )
+            blocked = _untimed_unavailable("ascensional_transits_snap", radix)
+            if blocked is not None:
+                return blocked
             event_place = _place_from_payload(place_payload)
             place_source = "override"
             if event_place is None:

@@ -517,6 +517,13 @@ class BodyProxy:
 class Chart:
 	"""Represents a horoscope"""
 
+	# "Birth time unknown" (untimed_chart.py). Class default so old pickles and
+	# every existing constructor caller read False.
+	time_unknown = False
+	# Built from an untimed radix's moment (untimed_chart.mark_derived): no recast.
+	untimed_origin = False
+	_untimed_cast_mode = None
+
 	#types
 	RADIX = 0
 	SOLAR = 1
@@ -614,8 +621,15 @@ class Chart:
 		return self.__dict__[name]
 
 
-	def __init__(self, name, male, time, place, htype, notes, options, full = True, proftype = 0, nolat=False):
+	def __init__(self, name, male, time, place, htype, notes, options, full = True, proftype = 0, nolat=False, *, time_unknown=False):
 		common.ensure_swe_ready(getattr(options, 'asteroid_ephe_path', None))
+		if time_unknown:
+			# The stored clock is a placeholder: cast at the moment
+			# options.untimedcast selects for this local date and place.
+			import untimed_chart
+			self.time_unknown = True
+			self._untimed_cast_mode = untimed_chart.cast_mode(options)
+			time = untimed_chart.cast_time(time, place, options)
 		self.name = name
 		self.male = male
 		self.time = time
@@ -648,7 +662,7 @@ class Chart:
 		astrology.swe_set_topo(self.place.lon, self.place.lat, self.place.altitude)
 		pflag, hflag, fsflag, astflag = self._zodiac_flags()
 
-		self.houses = houses.Houses(self.time.jd, hflag, self.place.lat, self.place.lon, self.options.hsys, self.obl[0], self.options.ayanamsha, self.ayanamsha_offset)
+		self.houses = houses.Houses(self.time.jd, hflag, self.place.lat, self.place.lon, self._house_system_code(), self.obl[0], self.options.ayanamsha, self.ayanamsha_offset)
 
 		# EquAsc is intrinsic to the chart's geometry; like ASC/MC, its
 		# RA is frame-independent, so cotrans needs a tropical lon.
@@ -974,6 +988,13 @@ class Chart:
 		if materialize_optional or self.almutens != None:
 			self.recalcAlmutens()
 
+	def _house_system_code(self):
+		# An untimed chart (or one built from an untimed radix) always draws
+		# as the "None" wheel; the global opts.hsys is never rewritten.
+		if self.time_unknown or getattr(self, 'untimed_origin', False):
+			return houses.Houses.FIXED_ZODIAC
+		return self.options.hsys
+
 	def setHouseSystem(self):
 		_pflag, hflag, _fsflag, _astflag = self._zodiac_flags()
 		self._apply_house_geometry(
@@ -982,7 +1003,7 @@ class Chart:
 				hflag,
 				self.place.lat,
 				self.place.lon,
-				self.options.hsys,
+				self._house_system_code(),
 				self.obl[0],
 				self.options.ayanamsha,
 				self.ayanamsha_offset,
@@ -1034,18 +1055,10 @@ class Chart:
 		return abovehorizon
 
 
-	def calcSyzygy(self, previous_same_phase=None):
+	def calcSyzygy(self):
 		if self.syzygy != None:
 			del self.syzygy
-		try:
-			previous_opposite = self._step_syzygy_previous_opposite
-			del self._step_syzygy_previous_opposite
-		except AttributeError:
-			previous_opposite = None
-		self.syzygy = syzygy.Syzygy(
-			self, previous_opposite=previous_opposite,
-			previous_same_phase=previous_same_phase,
-		)
+		self.syzygy = syzygy.Syzygy(self)
 
 
 	def calcArabicParts(self, lot_houses=None):
@@ -2037,6 +2050,16 @@ class Chart:
 		del replacement.cpd
 		del replacement.cpd2
 
+		if self.time_unknown:
+			# Changing options.untimedcast moves an untimed chart's moment.
+			import untimed_chart
+			mode = untimed_chart.cast_mode(self.options)
+			if mode != self._untimed_cast_mode:
+				replacement.time = untimed_chart.cast_time(self.time, self.place, self.options)
+				replacement._untimed_cast_mode = mode
+				d = astrology.swe_deltat(replacement.time.jd)
+				serr, replacement.obl = astrology.swe_calc(replacement.time.jd+d, astrology.SE_ECL_NUT, 0)
+
 		replacement.create()
 		self.__dict__ = replacement.__dict__
 
@@ -2059,6 +2082,89 @@ class Chart:
 			self.almutens = None
 			return
 		self.almutens = almutens.Almutens(self)
+
+	# The optional tables a full chart builds and a lean (``full=False``,
+	# stepped or derived) chart leaves unset, in the full constructor's order.
+	OPTIONAL_FEATURES = (
+		'firdaria', 'munfortune', 'syzygy', 'parts', 'fixstars', 'midpoints',
+		'riseset', 'zodpars', 'antiscia', 'antzodpars', 'ph', 'almutens', 'cpd',
+	)
+
+	def _optional_feature_missing(self, name):
+		if name == 'ph':
+			return self.time.ph is None
+		if name == 'cpd':
+			return (
+				(self.options.pdcustomer and self.cpd == None)
+				or (self.options.pdcustomer2 and self.cpd2 == None)
+			)
+		return getattr(self, name, None) == None
+
+	def materializeOptional(self, features):
+		"""Build the named optional tables a lean chart left unset, on demand.
+
+		A reader of a lean chart (a table of a stepped tab) then sees what the
+		same moment shows when cast in full. Each table is built through the
+		chart's own builder for it, the ones option and house recalcs use, with
+		its prerequisites first. A full chart and tables already present are
+		left as they are.
+		"""
+		if self.full:
+			return
+		wanted = set(features)
+		if 'almutens' in wanted:
+			wanted.update(('syzygy', 'parts', 'ph'))
+		if 'parts' in wanted:
+			wanted.add('syzygy')
+		if 'antzodpars' in wanted:
+			wanted.add('antiscia')
+		missing = [
+			name for name in self.OPTIONAL_FEATURES
+			if name in wanted and self._optional_feature_missing(name)
+		]
+		if not missing:
+			return
+		context = EphemerisContext.for_chart(self, ephe_path=common.get_ephe_path())
+		with context.activate():
+			common.ensure_swe_ready(getattr(self.options, 'asteroid_ephe_path', None))
+			astrology.swe_set_topo(self.place.lon, self.place.lat, self.place.altitude)
+			for name in missing:
+				self._materialize_optional_feature(name)
+
+	def _materialize_optional_feature(self, name):
+		if name == 'firdaria':
+			self.firdaria = firdaria.Firdaria(self.time.origyear, self.time.origmonth, self.time.origday, self.options, self.abovehorizonwithorb)
+		elif name == 'munfortune':
+			abovehor = self.planets.planets[astrology.SE_SUN].abovehorizon
+			if self.options.usedaynightorb:
+				abovehor = self.abovehorizonwithorb
+			self.munfortune = munfortune.MundaneFortune(self.options.lotoffortune, self.houses.ascmc2, self.planets, self.obl[0], self.place.lat, abovehor)
+		elif name == 'syzygy':
+			self.calcSyzygy()
+		elif name == 'parts':
+			self.calcArabicParts()
+		elif name == 'fixstars':
+			self.rebuildFixStars()
+		elif name == 'midpoints':
+			self.calcMidPoints()
+		elif name == 'riseset':
+			self.rebuildRiseSet()
+		elif name == 'zodpars':
+			self.zodpars = zodpars.ZodPars(self.planets, self.obl[0])
+		elif name == 'antiscia':
+			self.calcAntiscia()
+		elif name == 'antzodpars':
+			if self.antiscia != None:
+				self.antzodpars = antzodpars.AntZodPars(self.antiscia.plantiscia, self.antiscia.plcontraant, self.obl[0])
+		elif name == 'ph':
+			self.time.calcPHs(self.place)
+		elif name == 'almutens':
+			self.recalcAlmutens()
+		elif name == 'cpd':
+			if self.options.pdcustomer and self.cpd == None:
+				self.cpd = customerpd.CustomerPD(self.options.pdcustomerlon[0], self.options.pdcustomerlon[1], self.options.pdcustomerlon[2], self.options.pdcustomerlat[0], self.options.pdcustomerlat[1], self.options.pdcustomerlat[2], self.options.pdcustomersouthern, self.place.lat, self.houses.ascmc2, self.obl[0], self.raequasc, self.ayanamsha_offset)
+			if self.options.pdcustomer2 and self.cpd2 == None:
+				self.cpd2 = customerpd.CustomerPD(self.options.pdcustomer2lon[0], self.options.pdcustomer2lon[1], self.options.pdcustomer2lon[2], self.options.pdcustomer2lat[0], self.options.pdcustomer2lat[1], self.options.pdcustomer2lat[2], self.options.pdcustomer2southern, self.place.lat, self.houses.ascmc2, self.obl[0], self.raequasc, self.ayanamsha_offset)
 
 
 	def setCustomer(self, cpd):

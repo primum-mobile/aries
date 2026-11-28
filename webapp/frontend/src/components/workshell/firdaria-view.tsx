@@ -34,6 +34,7 @@ import {
   PaneControlBar,
 } from "./list-controls";
 import { useSettledWorkspaceRefreshSeq } from "./step-refresh";
+import { SYMBOL_FONT_CSS } from "@/lib/chart/symbol-font";
 
 // ---------------------------------------------------------------------------
 // Firdaria — the webapp surface for the wx IN-FRAME variant
@@ -335,7 +336,7 @@ function FirdariaRow({ row, documentId }: { row: GenericTableRow; documentId: st
         <td
           className={cn("aries-list-cell", FIRDARIA_CELL_NOWRAP, "text-center")}
           style={{
-            fontFamily: "'AriesMorinus'",
+            fontFamily: SYMBOL_FONT_CSS,
             color: semanticChartColor(colorRole, colorHex),
             paddingLeft: isMain ? 0 : "0.9rem",
           }}

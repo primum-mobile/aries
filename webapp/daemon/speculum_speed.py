@@ -25,6 +25,13 @@ SPEED_DISPLAY_MODES: Final = (
     SPEED_DISPLAY_PERCENT,
     SPEED_DISPLAY_DAILY,
 )
+# The speed display choices with their mtexts caption keys (Settings and the
+# Speculum's right-click menu).
+SPEED_DISPLAY_CATALOG: Final = (
+    {'value': SPEED_DISPLAY_WORDS, 'label': 'Motion words', 'labelKey': 'SpeculumSpeedWords'},
+    {'value': SPEED_DISPLAY_PERCENT, 'label': 'Relative percentage', 'labelKey': 'SpeculumSpeedPercent'},
+    {'value': SPEED_DISPLAY_DAILY, 'label': 'Degrees per day', 'labelKey': 'SpeculumSpeedDaily'},
+)
 
 # speedswnd.py DYN_MEAN_DAYS=365000 / DYN_MEAN_STEP=500, sampled around
 # JD 2451545.0 with SEFLG_SWIEPH | SEFLG_SPEED.  Values are degrees/day.
@@ -66,6 +73,22 @@ def relative_speed_percent(body_id: int, speed_deg_per_day: float) -> float | No
         return float(speed_deg_per_day) / reference * 100.0
     except (TypeError, ValueError):
         return None
+
+
+MOTION_WORD_KEYS: Final = ("SpeedMotionSlow", "SpeedMotionNormal", "SpeedMotionFast")
+
+
+def motion_word_text(label_key: str, suffix_key: str | None, txt) -> str:
+    """The shown text of one (label key, suffix key) word, through ``txt``."""
+    text = txt(label_key, label_key)
+    return f"{text} {txt(suffix_key, suffix_key)}" if suffix_key else text
+
+
+def motion_word_texts(txt) -> list[str]:
+    """Every text ``motion_word`` can produce, so a column can keep one width."""
+    words = [(key, suffix) for key in MOTION_WORD_KEYS for suffix in (None, "R")]
+    words += [("Station", "R"), ("Station", "D")]
+    return list(dict.fromkeys(motion_word_text(key, suffix, txt) for key, suffix in words))
 
 
 def motion_word(

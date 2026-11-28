@@ -232,13 +232,9 @@ const WHEEL_VARIANT_GROUPS = Object.freeze([
   },
   {
     variants: ALL_WHEEL_VARIANTS,
+    // The symbol font tokens alias the app-wide Glyphs stack and are not
+    // theme-editable, so only the text face has an applicability rule.
     tokens: [
-      "font.symbols",
-      "font.bodySymbols",
-      "font.signSymbols",
-      "font.termSymbols",
-      "font.decanSymbols",
-      "font.aspectSymbols",
       "font.text",
       "color.angleRay",
       "color.decanBoundary",

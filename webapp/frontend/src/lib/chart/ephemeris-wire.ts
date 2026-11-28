@@ -1,12 +1,15 @@
 // Copyright (C) 2026 Max Lange
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Graphic Ephemeris wire decoder: the one place that knows the daemon's block
-// and station field names (/api/ephemeris/blocks, /api/ephemeris/stations).
+// Graphic Ephemeris wire decoder: the one place that knows the daemon's block,
+// station and eclipse index field names (/api/ephemeris/blocks,
+// /api/ephemeris/stations, /api/ephemeris/eclipses).
 // Everything downstream (store, painter, hit test) reads the typed shapes.
 
 import type {
   EphemerisBlocksWire,
+  EphemerisEclipseKind,
+  EphemerisEclipsesWire,
   EphemerisLunation,
   EphemerisOutOfBoundsMarker,
   EphemerisSignEvent,
@@ -26,7 +29,13 @@ export type EphemerisBlock = Readonly<{
   startJd: number;
   days: number;
   planetIds: readonly number[];
-  /** planet id -> row of `longitude` / `declination`. */
+  /** The asteroid rows the month holds (curves only: no marks, contacts or
+   * crossings are derived from them). */
+  asteroidIds: readonly number[];
+  /** The asteroids whose rows were asked for this month, held or not (an
+   * asteroid file may not cover it): the store asks only for the rest. */
+  asteroidsAsked: readonly number[];
+  /** planet or asteroid id -> row of `longitude` / `declination`. */
   rows: ReadonlyMap<number, { longitude: Float64Array; declination: Float64Array }>;
   signEvents: readonly EphemerisSignEvent[];
   declinationStations: readonly EphemerisStation[];
@@ -55,6 +64,17 @@ export type EphemerisStationYear = Readonly<{
   dataKey: string;
   year: number;
   longitude: readonly EphemerisStation[];
+  bytes: number;
+}>;
+
+/** The eclipse index of `count` calendar years from 1 January `year`: the
+ * daemon's eclipse lunation rows, ascending, exactly as their months' marks
+ * carry them. */
+export type EphemerisEclipseSpan = Readonly<{
+  dataKey: string;
+  year: number;
+  count: number;
+  lunations: readonly EphemerisLunation[];
   bytes: number;
 }>;
 
@@ -124,6 +144,15 @@ function decodeSignEvent(raw: WireRecord): EphemerisSignEvent {
 function decodeLunation(raw: WireRecord): EphemerisLunation {
   const eclipse = raw.eclipse === "solar" || raw.eclipse === "lunar" ? raw.eclipse : undefined;
   const eclipseLabel = str(raw.eclipseLabel);
+  const eclipseKind = ECLIPSE_KINDS.find((kind) => kind === raw.eclipseKind);
+  const magnitude = typeof raw.eclipseMagnitude === "number" && Number.isFinite(raw.eclipseMagnitude) ? raw.eclipseMagnitude : undefined;
+  const latitude = typeof raw.moonLatitude === "number" && Number.isFinite(raw.moonLatitude) ? raw.moonLatitude : undefined;
+  const sarosSeries = positiveInt(raw.sarosSeries);
+  const sarosMember = positiveInt(raw.sarosMember);
+  const eclipseJd = typeof raw.eclipseJd === "number" && Number.isFinite(raw.eclipseJd) ? raw.eclipseJd : undefined;
+  const saros = eclipse && sarosSeries !== undefined && sarosMember !== undefined && eclipseJd !== undefined;
+  const pathRetflag = eclipse === "solar" && raw.eclipsePath === true && typeof raw.eclipseRetflag === "number"
+    && Number.isInteger(raw.eclipseRetflag) && eclipseJd !== undefined ? raw.eclipseRetflag : undefined;
   return {
     kind: raw.kind === "full" ? "full" : "new",
     jd: num(raw.jd),
@@ -132,8 +161,19 @@ function decodeLunation(raw: WireRecord): EphemerisLunation {
     date: str(raw.date),
     ...(eclipse ? { eclipse } : {}),
     ...(eclipseLabel ? { eclipseLabel } : {}),
+    ...(eclipse && eclipseKind ? { eclipseKind } : {}),
+    ...(eclipse && magnitude !== undefined ? { eclipseMagnitude: magnitude } : {}),
+    ...(eclipse && latitude !== undefined ? { moonLatitude: latitude } : {}),
+    ...(saros ? { sarosSeries, sarosMember, eclipseJd } : {}),
+    ...(pathRetflag !== undefined ? { eclipseJd, eclipsePathRetflag: pathRetflag } : {}),
   };
 }
+
+function positiveInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+const ECLIPSE_KINDS: readonly EphemerisEclipseKind[] = ["total", "annular", "hybrid", "partial", "penumbral"];
 
 function decodeOutOfBounds(raw: WireRecord): EphemerisOutOfBoundsMarker {
   return { planet: num(raw.planet), jd: num(raw.jd), value: num(raw.value) };
@@ -155,24 +195,42 @@ function decodeDeclinationScale(raw: unknown): EphemerisDeclinationScale | null 
 
 const finiteJd = <T extends { jd: number }>(event: T) => Number.isFinite(event.jd);
 
-/** Decode one /api/ephemeris/blocks response into month blocks. */
-export function decodeEphemerisBlocks(payload: EphemerisBlocksWire): EphemerisBlock[] {
+/** Rows of `ids` from body-major base64 Float64 `longitude` / `declination`. */
+function decodeRows(
+  rows: Map<number, { longitude: Float64Array; declination: Float64Array }>,
+  ids: readonly number[],
+  days: number,
+  longitudeWire: unknown,
+  declinationWire: unknown,
+): number {
+  const longitude = decodeFloat64Base64(longitudeWire);
+  const declination = decodeFloat64Base64(declinationWire);
+  ids.forEach((id, row) => {
+    const from = row * days;
+    rows.set(id, {
+      longitude: longitude.subarray(Math.min(from, longitude.length), Math.min(from + days, longitude.length)),
+      declination: declination.subarray(Math.min(from, declination.length), Math.min(from + days, declination.length)),
+    });
+  });
+  return longitude.byteLength + declination.byteLength;
+}
+
+/** Decode one /api/ephemeris/blocks response into month blocks. `asked`
+ * names the asteroids the request asked for (each block's asteroidsAsked). */
+export function decodeEphemerisBlocks(payload: EphemerisBlocksWire, asked: readonly number[] = []): EphemerisBlock[] {
   const dataKey = str(payload.dataKey);
   const planetIds = (Array.isArray(payload.planetIds) ? payload.planetIds : []).map((id) => num(id));
   return list(payload.blocks).map((raw) => {
     const year = num(raw.year);
     const month = num(raw.month);
     const days = Math.max(0, Math.trunc(num(raw.days, 0)));
-    const longitude = decodeFloat64Base64(raw.longitude);
-    const declination = decodeFloat64Base64(raw.declination);
     const rows = new Map<number, { longitude: Float64Array; declination: Float64Array }>();
-    planetIds.forEach((id, row) => {
-      const from = row * days;
-      rows.set(id, {
-        longitude: longitude.subarray(Math.min(from, longitude.length), Math.min(from + days, longitude.length)),
-        declination: declination.subarray(Math.min(from, declination.length), Math.min(from + days, declination.length)),
-      });
-    });
+    const curves = typeof raw.longitude === "string";
+    let seriesBytes = curves ? decodeRows(rows, planetIds, days, raw.longitude, raw.declination) : 0;
+    const asteroidIds = (Array.isArray(raw.asteroidIds) ? raw.asteroidIds : []).map((id) => num(id));
+    if (asteroidIds.length) {
+      seriesBytes += decodeRows(rows, asteroidIds, days, raw.asteroidLongitude, raw.asteroidDeclination);
+    }
     const signEvents = list(raw.signEvents).map(decodeSignEvent).filter(finiteJd);
     const declinationStations = list(raw.declinationStations).map(decodeStation).filter(finiteJd);
     const lunations = list(raw.lunations).map(decodeLunation).filter(finiteJd);
@@ -185,16 +243,18 @@ export function decodeEphemerisBlocks(payload: EphemerisBlocksWire): EphemerisBl
       monthIndex: year * 12 + month - 1,
       startJd: num(raw.startJd),
       days,
-      planetIds,
+      planetIds: curves ? planetIds : [],
+      asteroidIds,
+      asteroidsAsked: Array.isArray(raw.asteroidIds) ? asked : [],
       rows,
       signEvents,
       declinationStations,
       lunations,
       outOfBounds,
       declinationScale: decodeDeclinationScale(raw.declinationScale),
-      curves: typeof raw.longitude === "string",
+      curves,
       marks: Array.isArray(raw.signEvents),
-      bytes: longitude.byteLength + declination.byteLength + events * EVENT_BYTES + 256,
+      bytes: seriesBytes + events * EVENT_BYTES + 256,
     };
   });
 }
@@ -207,13 +267,29 @@ export function mergeEphemerisMarks(curves: EphemerisBlock, marks: EphemerisBloc
     declinationStations: marks.declinationStations,
     lunations: marks.lunations,
     outOfBounds: marks.outOfBounds,
-    declinationScale: marks.declinationScale,
+    declinationScale: marks.declinationScale ?? curves.declinationScale,
     marks: true,
     bytes: seriesBytes(curves) + markBytes(marks),
   };
 }
 
-function seriesBytes(block: EphemerisBlock): number {
+/** A month's asteroid rows merged into its resident block (the planets'
+ * curves and marks kept): the rows held after, and every id asked. */
+export function mergeEphemerisAsteroidRows(block: EphemerisBlock, asteroids: EphemerisBlock): EphemerisBlock {
+  const rows = new Map(block.rows);
+  const asteroidIds = [...block.asteroidIds];
+  for (const id of asteroids.asteroidIds) {
+    const row = asteroids.rows.get(id);
+    if (!row) continue;
+    rows.set(id, row);
+    if (!asteroidIds.includes(id)) asteroidIds.push(id);
+  }
+  const asteroidsAsked = [...new Set([...block.asteroidsAsked, ...asteroids.asteroidsAsked])];
+  const merged = { ...block, rows, asteroidIds, asteroidsAsked };
+  return { ...merged, bytes: seriesBytes(merged) + markBytes(merged) };
+}
+
+function seriesBytes(block: Pick<EphemerisBlock, "rows">): number {
   let bytes = 256;
   for (const row of block.rows.values()) bytes += row.longitude.byteLength + row.declination.byteLength;
   return bytes;
@@ -232,5 +308,21 @@ export function decodeEphemerisStationYear(payload: EphemerisYearStationsWire): 
     year: num(payload.year),
     longitude,
     bytes: longitude.length * EVENT_BYTES + 128,
+  };
+}
+
+/** Decode one /api/ephemeris/eclipses response; rows without an eclipse
+ * are not index rows and are dropped. */
+export function decodeEphemerisEclipses(payload: EphemerisEclipsesWire): EphemerisEclipseSpan {
+  const lunations = list(payload.lunations)
+    .map(decodeLunation)
+    .filter((row) => Number.isFinite(row.jd) && row.eclipse !== undefined)
+    .sort((a, b) => a.jd - b.jd);
+  return {
+    dataKey: str(payload.dataKey),
+    year: num(payload.year),
+    count: Math.max(1, Math.trunc(num(payload.count, 1))),
+    lunations,
+    bytes: lunations.length * EVENT_BYTES + 128,
   };
 }

@@ -1034,25 +1034,33 @@ export function parseAstrocartStyle(value: unknown): AstrocartStyle {
 
 export function createAstrocartStyleMessage(
   value: unknown,
-  options: { fontUi?: string | null } = {},
+  options: { fontUi?: string | null; fontSymbols?: string | null } = {},
 ): Readonly<{
   type: "aries.setDisplayStyle";
   payload: AstrocartStyle;
 }> {
   const style = parseAstrocartStyle(value);
-  // Hosts pass the app's live UI font so map chrome matches the app instead of
-  // the daemon's generic fallback stack.
+  // Hosts pass the app's live UI font and glyph stack so map chrome matches
+  // the app instead of the daemon's generic fallback stacks.
   const fontUi = options.fontUi?.trim();
+  // The map's own bundled face stays last, so glyphs draw before the host's
+  // face bytes arrive.
+  const fontSymbols = options.fontSymbols?.trim()
+    ? `${options.fontSymbols.trim()}, ${style.chrome.fontSymbols}`
+    : "";
+  if (!fontUi && !fontSymbols) return Object.freeze({ type: "aries.setDisplayStyle", payload: style });
   return Object.freeze({
     type: "aries.setDisplayStyle",
-    payload: fontUi
-      ? Object.freeze({
-          ...style,
-          // The iframe skips styles whose hash it already applied; a theme's
-          // font change leaves the daemon hash unchanged, so fold the font in.
-          styleHash: `${style.styleHash}|font:${fontUi}`,
-          chrome: Object.freeze({ ...style.chrome, fontUi }),
-        })
-      : style,
+    payload: Object.freeze({
+      ...style,
+      // The iframe skips styles whose hash it already applied; a theme's
+      // font change leaves the daemon hash unchanged, so fold the fonts in.
+      styleHash: `${style.styleHash}${fontUi ? `|font:${fontUi}` : ""}${fontSymbols ? `|symbols:${fontSymbols}` : ""}`,
+      chrome: Object.freeze({
+        ...style.chrome,
+        ...(fontUi ? { fontUi } : {}),
+        ...(fontSymbols ? { fontSymbols } : {}),
+      }),
+    }),
   });
 }

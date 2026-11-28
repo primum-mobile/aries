@@ -3,6 +3,7 @@
 
 "use client";
 
+import * as React from "react";
 import type { GenericTableCell, InspectorSpeculumPrecision } from "@/lib/daemon/client";
 import { formatTableAngleText } from "@/lib/table/angle-precision";
 import { CellView } from "./generic-table-view";
@@ -55,12 +56,49 @@ export function InspectorSpeculumAngle({
   );
 }
 
+/** The fewest-letter word: what the speed column keeps once the table has to
+ * give way (`data-speed-words="compact"`), so it still holds one width. */
+function shortestWord(words: readonly string[]): string {
+  return words.reduce((shortest, word) => ([...word].length < [...shortest].length ? word : shortest));
+}
+
+/** A motion word ("Normal", "Fast R") in a column as wide as its widest word:
+ * the other words sit invisibly beneath it, so a body changing word never
+ * moves another column. Under the fit's compact step the column keeps only
+ * its shortest word's width and longer words ellipsize into it. */
+function SpeculumSpeedWord({ cell, words }: { cell: GenericTableCell; words: readonly string[] }) {
+  const shortest = shortestWord(words);
+  return (
+    <span className="aries-speculum-speed-word">
+      {/* The reserve words are drawn by CSS (`::before`), not DOM text: they
+          never copy with the table, and without the stylesheet the cell shows
+          only its own word. */}
+      {words.map((word) => (
+        <span key={word} aria-hidden className="aries-speculum-speed-reserve" data-word={word} data-shortest={word === shortest || undefined} />
+      ))}
+      <span className="aries-speculum-speed-word-text"><CellView cell={cell} /></span>
+    </span>
+  );
+}
+
+const SpeedWordsContext = React.createContext<readonly string[] | undefined>(undefined);
+
+/** A Speculum table's words-mode speed vocabulary (`payload.speculum.speedWords`). */
+export function SpeculumSpeedWords({ words, children }: { words?: readonly string[]; children: React.ReactNode }) {
+  return <SpeedWordsContext.Provider value={words}>{children}</SpeedWordsContext.Provider>;
+}
+
 /** Daily speed drops its seconds like a coordinate; only then may it break
- * before "/d" (the fit wraps speed after every column has lost its seconds). */
+ * before "/d" (the fit wraps speed after every column has lost its seconds).
+ * A motion word keeps its column at the widest word's width instead. */
 export function InspectorSpeculumSpeed({
   cell, precision = "seconds",
 }: { cell?: GenericTableCell; precision?: InspectorSpeculumPrecision }) {
+  const words = React.useContext(SpeedWordsContext);
   if (!cell) return null;
+  if (words?.length && cell.text && words.includes(cell.text)) {
+    return <SpeculumSpeedWord cell={cell} words={words} />;
+  }
   const displayCell = cell.text && precision !== "seconds"
     ? { ...cell, text: formatTableAngleText(cell.text, precision) }
     : cell;

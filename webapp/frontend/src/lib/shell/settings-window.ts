@@ -36,7 +36,6 @@ export type SettingsAction =
   | { kind: "profiles-committed"; payload: CorpusSemanticProfilesPayload }
   | { kind: "lens"; lens: SettingsContext["inspectorLens"] }
   | { kind: "dock"; dock: SettingsContext["primaryDirectionsSettingsDock"] }
-  | { kind: "flush-wheel" }
   | { kind: "end-theme-preview" };
 export type SettingsRequest = { id: string; action: SettingsAction };
 type SettingsReply = { id: string; value?: unknown; error?: string };

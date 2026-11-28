@@ -6,7 +6,6 @@
   "build": {
     "frontendDist": "target/aries-frontend-embedded",
     "devUrl": "http://localhost:3000",
-    "beforeDevCommand": "cd ../.. && make web-corpus web-notes web-legal && python3 scripts/stage_tauri_runtime_resources.py && cd webapp/frontend && npm run dev",
     "beforeBuildCommand": "cd ../.. && make web-tauri-before-build"
   },
   "app": {
@@ -61,6 +60,7 @@
       "../../../scripts/i18n/mtexts_it_legacy.json": "scripts/i18n/mtexts_it_legacy.json",
       "../../../scripts/i18n/mtexts_ja_legacy.json": "scripts/i18n/mtexts_ja_legacy.json",
       "../../../scripts/i18n/mtexts_tr_legacy.json": "scripts/i18n/mtexts_tr_legacy.json",
+      "../../../scripts/i18n/mtexts_la_legacy.json": "scripts/i18n/mtexts_la_legacy.json",
       "native-menu-manifest.json": "webapp/frontend/src-tauri/native-menu-manifest.json"
     },
     "icon": [

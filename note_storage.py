@@ -122,7 +122,7 @@ def startup_chart_collection_path():
 
 
 def factory_chart_collection_path():
-    """Return the bundled Morinus-only starter collection, if available."""
+    """Return the bundled starter collection, if available."""
     candidates = []
     daemon_base = os.environ.get("ARIES_DAEMON_BASE_DIR", "").strip()
     if daemon_base:
@@ -167,7 +167,7 @@ def _seed_factory_chart_collection(target):
             temporary.unlink(missing_ok=True)
             return
         os.replace(temporary, target)
-        _seed_factory_event_notes(source.parent / "Notes.json", parent / "Notes")
+        _seed_factory_notes(source.parent / "Notes.json", parent / "Notes")
     except OSError:
         try:
             temporary.unlink(missing_ok=True)
@@ -180,13 +180,8 @@ def _seed_factory_chart_collection(target):
                 pass
 
 
-def _seed_factory_event_notes(source, notes_root):
-    """Write the starter chart's shipped event notes into the fresh profile.
-
-    ``Hors/Notes.json`` maps chart id -> event id -> {title, content}. The
-    notes go through the note library so they have the same identity metadata
-    as notes written in the app.
-    """
+def _seed_factory_notes(source, notes_root):
+    """Write shipped chart and event notes through the note library."""
     source = Path(source)
     if not source.is_file():
         return
@@ -195,6 +190,8 @@ def _seed_factory_event_notes(source, notes_root):
     payload = json.loads(source.read_text(encoding="utf-8"))
     library = NoteLibrary(notes_root)
     for chart_id, chart in (payload.get("charts") or {}).items():
+        if note := chart.get("note"):
+            library.write(chart_id, str(note["content"]), title=str(note["title"]))
         for event_id, note in (chart.get("events") or {}).items():
             library.write(chart_id, str(note["content"]), title=str(note["title"]), event_id=event_id)
 

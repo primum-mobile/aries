@@ -16,6 +16,7 @@ import houses
 import mtexts
 import options
 import planets
+import untimed_chart
 import util
 import fontprofiles
 
@@ -281,12 +282,14 @@ def is_ring_opposition_hit(lon1, lon2, orb):
 def get_inner_chart_point_longitudes(chrt, options):
 	"""Visible Fortune, Vertex and prenatal points; no secondary-ring sources."""
 	points = []
-	if getattr(options, 'showlof', True):
+	# Birth time unknown: the chart's Fortune and Vertex are unsupported
+	# (untimed_chart), so they trigger nothing.
+	if getattr(options, 'showlof', True) and untimed_chart.point_unsupported_reason(chrt, 'fortune') is None:
 		try:
 			points.append(('fortune', float(chrt.fortune.fortune[fortune.Fortune.LON])))
 		except (AttributeError, IndexError, TypeError, ValueError):
 			pass
-	if getattr(options, 'showvertex', False):
+	if getattr(options, 'showvertex', False) and untimed_chart.point_unsupported_reason(chrt, 'vertex') is None:
 		try:
 			points.append(('vertex', float(chrt.houses.ascmc[houses.Houses.VERTEX])))
 		except (AttributeError, IndexError, TypeError, ValueError):
@@ -328,14 +331,16 @@ def get_overlay_trigger_longitudes(chrt, options):
 		except Exception:
 			continue
 
+	# Birth time unknown: no angle or house cusp triggers (untimed_chart).
 	try:
 		from chart import semantic_angle_longitude
 		targets.extend((None, semantic_angle_longitude(chrt, key))
-			for key in ('asc', 'dsc', 'mc', 'ic'))
+			for key in ('asc', 'dsc', 'mc', 'ic')
+			if untimed_chart.point_unsupported_reason(chrt, key) is None)
 	except Exception:
 		pass
 
-	if getattr(options, 'showfixstarshcs', False):
+	if getattr(options, 'showfixstarshcs', False) and untimed_chart.point_unsupported_reason(chrt, 'cusp') is None:
 		try:
 			for cusp_idx in range(houses.Houses.HOUSE_NUM):
 				targets.append((None, float(chrt.houses.cusps[cusp_idx+1])))
@@ -483,14 +488,16 @@ def collect_hybrid_ring_items(chrt, options, *, filter_hits=True):
 		pass
 
 	active_part_indices = []
-	for config_index, configured_part in enumerate(getattr(options, 'arabicparts', ()) or ()):
+	# Birth time unknown: the chart's Lots are unsupported (untimed_chart).
+	lots_supported = untimed_chart.point_unsupported_reason(chrt, 'lot') is None
+	for config_index, configured_part in enumerate(getattr(options, 'arabicparts', ()) if lots_supported else ()):
 		try:
 			if not arabicparts.ArabicParts.is_active_item(configured_part):
 				continue
 		except Exception:
 			pass
 		active_part_indices.append(config_index)
-	for active_index, part in enumerate(getattr(getattr(chrt, 'parts', None), 'parts', ()) or ()):
+	for active_index, part in enumerate((getattr(getattr(chrt, 'parts', None), 'parts', ()) or ()) if lots_supported else ()):
 		try:
 			lon = float(part[arabicparts.ArabicParts.LONG])
 			name = part[arabicparts.ArabicParts.NAME]
@@ -541,6 +548,9 @@ def collect_hybrid_ring_items(chrt, options, *, filter_hits=True):
 
 
 _PLANET_NAME_KEYS = ('Sun', 'Moon', 'Mercury', 'Venus', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune', 'Pluto')
+
+
+_MONTH_KEYS = ('January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December')
 
 
 class Common:
@@ -630,6 +640,12 @@ class Common:
 		change (mtexts.setLang rebinds mtexts.txts, but these tuples were captured
 		by value) so dates follow the language instead of freezing at boot."""
 		self.months = (mtexts.txts['January'], mtexts.txts['February'], mtexts.txts['March'], mtexts.txts['April'], mtexts.txts['May'], mtexts.txts['June'], mtexts.txts['July'], mtexts.txts['August'], mtexts.txts['September'], mtexts.txts['October'], mtexts.txts['November'], mtexts.txts['December'])
+		# A month written after a day of the month. Languages that inflect it
+		# there (Latin: "7 Septembris") supply '<Month>Day'; the rest reuse the
+		# nominative.
+		self.months_day = tuple(
+			mtexts.txts.get(key + 'Day') or name
+			for key, name in zip(_MONTH_KEYS, self.months))
 		self.monthabbr = (mtexts.txts['Jan2'], mtexts.txts['Feb2'], mtexts.txts['Mar2'], mtexts.txts['Apr2'], mtexts.txts['May2'], mtexts.txts['Jun2'], mtexts.txts['Jul2'], mtexts.txts['Aug2'], mtexts.txts['Sep2'], mtexts.txts['Oct2'], mtexts.txts['Nov2'], mtexts.txts['Dec2'])
 		self.days = (mtexts.txts['Monday'], mtexts.txts['Tuesday'], mtexts.txts['Wednesday'], mtexts.txts['Thursday'], mtexts.txts['Friday'], mtexts.txts['Saturday'], mtexts.txts['Sunday'])
 

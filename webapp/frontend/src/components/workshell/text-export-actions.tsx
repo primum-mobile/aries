@@ -31,15 +31,11 @@ type TextExportActionsProps = {
   onError?: (error: unknown) => void;
 };
 
-export function TextExportActions({
-  buildDocument,
-  disabled = false,
-  className,
-  scopeLabel,
-  fileStem,
-  sourceName,
-  onError,
-}: TextExportActionsProps) {
+type TextExportOptions = Pick<TextExportActionsProps, "buildDocument" | "fileStem" | "sourceName" | "onError">;
+
+/** Copy and file export of one table document, one action at a time; copy
+ * confirms with a check for a moment. */
+function useTextExport({ buildDocument, fileStem, sourceName, onError }: TextExportOptions) {
   const t = useT();
   const [copyPhase, setCopyPhase] = React.useState<"idle" | "confirmed" | "done">("idle");
   const timerRef = React.useRef<number | null>(null);
@@ -98,6 +94,21 @@ export function TextExportActions({
         setPending(false);
       });
   }, [buildDocument, fileStem, onError, sourceName, t]);
+
+  return { copy, exportDocument, copyPhase, pending };
+}
+
+export function TextExportActions({
+  buildDocument,
+  disabled = false,
+  className,
+  scopeLabel,
+  fileStem,
+  sourceName,
+  onError,
+}: TextExportActionsProps) {
+  const t = useT();
+  const { copy, exportDocument, copyPhase, pending } = useTextExport({ buildDocument, fileStem, sourceName, onError });
 
   const unavailable = disabled || pending;
   const copyLabel = [t("textExport.copy"), scopeLabel].filter(Boolean).join(" · ");
@@ -158,5 +169,64 @@ export function TextExportActions({
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
+  );
+}
+
+/** The table's actions as one export button (the bottom table pane): its
+ * menu copies, then exports to the file formats. Copy confirms on the
+ * button's icon. */
+export function TextExportMenu({
+  buildDocument,
+  disabled = false,
+  fileStem,
+  sourceName,
+  onError,
+}: Omit<TextExportActionsProps, "className" | "scopeLabel">) {
+  const t = useT();
+  const { copy, exportDocument, copyPhase, pending } = useTextExport({ buildDocument, fileStem, sourceName, onError });
+  const unavailable = disabled || pending;
+  const exportLabel = t("textExport.export");
+  const Icon = pending ? LoaderCircle : copyPhase === "idle" ? FileOutput : Check;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <PaneToolbarButton
+            type="button"
+            square
+            appearance="ghost"
+            disabled={unavailable}
+            aria-label={exportLabel}
+            aria-busy={pending}
+            title={exportLabel}
+            data-table-copy-feedback={copyPhase}
+            className="border-transparent hover:border-transparent"
+          />
+        }
+      >
+        <Icon
+          className={cn(
+            "size-[var(--aries-control-icon-size)] transition-opacity duration-[var(--aries-motion-shell-duration)] ease-[var(--aries-motion-shell-ease)]",
+            pending && "animate-spin",
+            copyPhase === "done" && "opacity-0",
+          )}
+          strokeWidth={1.5}
+        />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-auto min-w-[var(--aries-menu-dropdown-min-width)]">
+        <DropdownMenuItem disabled={unavailable} onClick={copy}>
+          <Copy />
+          {t("textExport.copy")}
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={unavailable} onClick={() => exportDocument("pdf")}>
+          <FileOutput />
+          {t("textExport.exportPdf")}
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={unavailable} onClick={() => exportDocument("txt")}>
+          <FileText />
+          {t("textExport.exportText")}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

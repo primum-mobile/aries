@@ -54,14 +54,9 @@ def parse_zeus_text_best_effort(text: str, *, source_name: str = "<Zeus paste>")
 def record_to_v1(record: dict[str, Any]) -> dict[str, Any]:
     """Convert a parsed Zet/Zeus record to the chartfile schema-v1 shape."""
 
-    plain = dict(record, time_unknown=False)
-    source = plain.pop("source", "Zet")
-    converted = record_to_v1_dict(plain)
-    if record.get("time_unknown"):
-        unknown_note = f"{source} time was unknown; imported as 12:00."
-        notes = converted["notes"]
-        converted["notes"] = f"{notes}\n{unknown_note}".strip() if notes else unknown_note
-    return converted
+    plain = dict(record)
+    plain.pop("source", None)
+    return record_to_v1_dict(plain)
 
 
 def records_to_v1_dicts(records: list[dict[str, Any]]) -> list[dict[str, Any]]:

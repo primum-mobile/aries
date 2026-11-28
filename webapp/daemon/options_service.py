@@ -29,6 +29,7 @@ import json
 import copy
 from engine import fixed_star_orbs, orb_policy
 import logging
+from types import SimpleNamespace
 import os
 import re
 import subprocess
@@ -52,15 +53,20 @@ import pd_point_selection
 import chart  # wx-free Place/Time data model used by default-location timezone lookup
 import dateformat
 import default_location as default_location_model
+import fontprofiles
 import geonames  # wx-free timezone resolver backed by bundled localcities/zoneinfo
 import houses  # canonical house-system code list (houses.Houses.hsystems)
 import mtexts  # canonical ayanamsha label list (mtexts.ayanamshalist)
 from options import MIDNIGHT_BODY_COLORS
+from .side_by_side import SIDE_BY_SIDE_RELATIONSHIP_COUNTERPARTS, side_by_side_relationship_counterpart
+from options import BIWHEEL_STYLES, normalize_biwheel_style
 from options import SETTINGS_COLOR_OVERRIDES_KEY as _SETTINGS_COLOR_OVERRIDES_KEY
 import posfordate  # progression angle-method / day-type enums + labels
+import untimed_chart  # "Birth time unknown" cast moment (noon / sunrise)
 import revolutions  # Revolution option cache invalidation
 from engine import harmonic_chart, solilunar
 from webapp.daemon.speculum_speed import (
+    SPEED_DISPLAY_CATALOG,
     SPEED_DISPLAY_DAILY,
     SPEED_DISPLAY_MODES,
     normalize_speed_display_mode,
@@ -74,7 +80,7 @@ from webapp.daemon.speculum_schema import (
 )
 
 from webapp.daemon.chart_service import chart_snapshot_service
-from webapp.daemon import settings_registry
+from webapp.daemon import glyph_set_service, settings_registry
 from webapp.daemon.release_languages import RELEASE_LANG_IDS, release_langid
 from webapp.daemon.network_tls import download_context
 from webapp.daemon.builtin_style_profiles import (
@@ -114,12 +120,31 @@ from webapp.daemon.style_profile_service import (
     validate_style_profile,
     appearance_style_profile,
 )
-from webapp.daemon.wheel_composition import all_compositions, effective_composition, validate_compositions, sync_display_flags, sync_legacy_display_flags
+from webapp.daemon.wheel_composition import (
+    DISPLAY_RING_FIELDS,
+    active_layout as _active_wheel_layout,
+    all_compositions,
+    display_ring_availability,
+    resolve_display_rings,
+    ring_choices,
+    validate_compositions,
+    with_ring_choice,
+)
 from webapp.daemon.wheel_preset_service import (
+    WheelPresetConflict,
+    WheelPresetError,
     WheelPresetStore,
-    VISIBILITY_FIELDS,
+    _appearance_roles as _wheel_appearance_roles,
+    _layout as _wheel_layout,
+    _shape as _wheel_shape,
     factory_theme_geometry,
     factory_theme_visibility,
+    KEEP_WHEEL_ORIGIN,
+    REMOVE_WHEEL_ORIGIN,
+    theme_wheel_geometry,
+    wheel_origin,
+    with_anglo_terms_on,
+    with_wheel_origin,
 )
 from webapp.daemon.wheel_factory import PROFILES
 from webapp.daemon.wheel_geometry_ownership import geometry_overrides
@@ -130,6 +155,9 @@ from webapp.daemon.style_profile_service import color_alias_target
 
 
 logger = logging.getLogger(__name__)
+
+# Version of the one-time move into the theme document (wheel-presets.json).
+WHEEL_DOCUMENT_MIGRATION = 4
 
 THEME_STATE_SCHEMA_VERSION = 2
 _ACTIVE_PROFILE_UNSET = object()
@@ -147,6 +175,48 @@ _THEME_SURFACE_MIGRATION_ID = "theme-surface-explicit-2026-11"
 _THEME_SURFACE_MIGRATION_PRESETS = frozenset({
     "Midnight", "Daylight", "Diurnal", "Taurus", "Nocturne", "Sirius",
 })
+
+
+def primary_directions_launch_mode(options: Any) -> int:
+    """Primary Directions launcher mode, normalized to 0/1/2 (both by default)."""
+    try:
+        mode = int(getattr(options, 'primary_directions_launch_mode', 2))
+    except (TypeError, ValueError):
+        return 2
+    return mode if mode in (0, 1, 2) else 2
+
+
+def _visible_wheel_composition(layout, composition, flags):
+    """The theme's rings with its on/off flags laid over them (never the hub;
+    a ring shows only where its projection allows it)."""
+    return WheelPresetStore._visible_composition({'visibility': {layout: flags}}, layout, composition)
+
+
+def _wheel_flags(composition) -> dict:
+    """A composition's ring on/off as theme visibility (the hub always shows)."""
+    return {ring['archetypeId']: bool(ring['enabled']) for ring in composition['rings']
+            if ring['archetypeId'] != 'hub'}
+
+
+
+
+def _wheel_differs(design, target):
+    """A wheel differs from another in what it draws: geometry, rings, their
+    on/off or its own paint."""
+    return (design['overrides'] != target['overrides']
+            or _wheel_shape(design['composition']) != _wheel_shape(target['composition'])
+            or _ring_flags(design['composition']) != _ring_flags(target['composition'])
+            or design.get('appearance', {}) != target.get('appearance', {}))
+
+
+def _ring_flags(composition) -> dict:
+    """A composition's ring on/off by ring identity (the theme's own on/off)."""
+    return {ring['instanceId']: bool(ring['enabled']) for ring in composition['rings']}
+
+
+def _display_ring_patch(fields) -> dict:
+    """Houses/terms/decans on/off sent as their old option names -> ring kinds."""
+    return {kind: bool(fields[field]) for field, kind in DISPLAY_RING_FIELDS.items() if field in fields}
 
 
 def _style_profile_theme_name(profile_id: str) -> str:
@@ -328,6 +398,15 @@ THEME_PRESETS: dict[str, dict[str, tuple]] = {
 }
 
 # spec slot -> options.clr* attribute (theme.write_through_to_options mapping).
+# Settings' House system list renders these through the frontend i18n catalog;
+# the two "no houses" choices share the chart menu's wording.
+_HOUSE_SYSTEM_LABEL_KEYS = {
+    'F': 'chartmenu.hsFortuneWholeSign',
+    'H': 'chartmenu.hsHorizontal',
+    'N': 'chartmenu.hsNone',
+    'Z': 'chartmenu.hsFixedZodiac',
+}
+
 _PRESET_CHROME_MAP = {
     'surface': 'clrbackground',
     'surface_subtle': 'clrsidebar',
@@ -371,6 +450,19 @@ _PD_IN_CHART_FIELDS = {
 # Paint-only Directions list controls. They reach resident rows through the
 # retained list display projection, never through a list or chart refresh.
 _PD_LIST_DISPLAY_FIELDS = frozenset({'pdlistglyphcolors'})
+
+# Directions settings' Promissors, Aspects and Significators sections; their
+# Default control restores these fields.
+_PD_POINT_DEFAULT_FIELDS = (
+    'promplanets', 'pdantiscia', 'pdmorinpromittorset', 'pdmidpoints', 'promlof',
+    'pdterms', 'pdfixstars', 'pdfixstarssel', 'pdpromchiron', 'pdpromapogee',
+    'pdpromarabicparts', 'pdpromarabicpartnames', 'pdpromarabicpartname',
+    'pdpromasteroids', 'pdpromasteroidnumbers', 'pdcustomer', 'pdsecmotion',
+    'pdaspects', 'pdparallels',
+    'sigangles', 'sighouses', 'sigplanets', 'siglof', 'pdsyzygy', 'pdsigvertex',
+    'pdsigchiron', 'pdsigapogee', 'pdsigarabicparts', 'pdsigarabicpartnames',
+    'pdsigarabicpartname', 'pdsigasteroids', 'pdsigasteroidnumbers', 'pdcustomer2',
+)
 
 _PD_RETAINED_LIST_FIELDS = {
     'pdcircumoa',
@@ -856,7 +948,7 @@ _DISPLAY_BOOL_FIELDS = (
     # and intentionally do not change ordinary wheel appearance.
     'multiwheel_show_positions', 'multiwheel_show_minutes',
     'multiwheel_sign_colors', 'multiwheel_show_angle_labels',
-    'ascensional_equatorial_signs',
+    'ascensional_equatorial_signs', 'square_traditional_points', 'single_charts_open_square',
     # --- Appearance-menu parity adds (appearance1dlg.py control delta) ---
     # Modern Planets / extended station radices (appearance1dlg.py:332-333 build,
     # :889 fill, :1126-1128 check) -> options.py:144.
@@ -866,7 +958,8 @@ _DISPLAY_BOOL_FIELDS = (
     'showcazimi', 'showeclipseoverlay', 'showvoidcourse',
     # Chart dashboard (Tab on singleton charts) and its per-module toggles and
     # settings. Renderer-only: modules yield space around the same wheel.
-    'chart_dashboard', 'dashboard_aspect_grid', 'dashboard_declination',
+    # pair_dashboard: the dashboard on biwheels, composite and Davison charts.
+    'chart_dashboard', 'pair_dashboard', 'dashboard_aspect_grid', 'dashboard_declination',
     'dashboard_moon', 'dashboard_grid_orbs', 'dashboard_grid_large', 'dashboard_grid_parallels',
     'dashboard_declination_mirrored',
     'dashboard_moon_all_bodies', 'dashboard_declination_horizontal',
@@ -921,8 +1014,11 @@ _DISPLAY_BOOL_VECTOR_FIELDS = ('transcendental', 'aspect')  # list[bool]
 # (chart.py:458-469; appearance1dlg.py:806-817).
 _MINOR_ASPECT_INDICES = (1, 2, 4, 7, 8, 9, 11)
 _DISPLAY_OVERLAY_ONLY_FIELDS = {
+    'square_traditional_points',
+    'single_charts_open_square',
     'showvoidcourse',
     'chart_dashboard',
+    'pair_dashboard',
     'dashboard_aspect_grid',
     'dashboard_declination',
     'dashboard_moon',
@@ -975,6 +1071,9 @@ _DISPLAY_OVERLAY_ONLY_FIELDS = {
     'aspect_thickness_mode',
     'aspect_opacity_mode',
     'fontfamily',
+    # App-wide glyph sets: only the symbol font stack changes.
+    'glyphplanets',
+    'glyphzodiac',
     'phasismode',
     'cazimimode',
     'showcazimi',
@@ -1014,6 +1113,7 @@ _DISPLAY_OVERLAY_ONLY_FIELDS = {
     'synodicmode',
     'solarconditionmode',
     'ascensional_readout',
+    'biwheel_style',
     # Moves the corrected ascensional frame: a cheap redraw without rebuilding
     # sessions, but retained AT rows change (excluded from list-neutral below).
     'ascensional_precession_measure',
@@ -1021,7 +1121,8 @@ _DISPLAY_OVERLAY_ONLY_FIELDS = {
 _DISPLAY_TEXT_ONLY_FIELDS = {'dateconvention'}
 _DISPLAY_UI_STYLE_ONLY_FIELDS = {
     'presentation_cursor', 'astrocart_distance_units', 'inspector_text_size',
-    'inspector_speculum_precision',
+    'inspector_speculum_precision', 'table_font', 'navbar_step_counts', 'navbar_units',
+    'navbar_show_date', 'rectification_step_seconds',
 }
 # These options repaint chart chrome/overlays but do not alter any retained
 # list query or row semantics.  Keep this separate from refreshMode: a few
@@ -1066,6 +1167,7 @@ _LIST_DATA_DOMAIN_GROUPS = frozenset({
     'profections',
     'revolutions',
     'firdaria',
+    'timeLords',
     'eclipses',
     'lunarMansions',
     'stepAlerts',
@@ -1079,9 +1181,75 @@ _DISPLAY_FLOAT_SLIDER_FIELDS = ()
 # Enum string fields persisted by their canonical option names.
 _DISPLAY_ENUM_STR_FIELDS = (
     'keyprompts_style', 'dateconvention', 'anglo_dense_label_layout', 'ascensional_readout',
-    'inspector_text_size', 'inspector_speculum_precision', 'ascensional_precession_measure',
+    'inspector_text_size', 'inspector_speculum_precision', 'table_font', 'ascensional_precession_measure',
+    'biwheel_style',
 )
 _INSPECTOR_SPECULUM_PRECISIONS = ('degrees', 'minutes', 'seconds')
+# Tables in the app's text face or the system monospace face.
+_TABLE_FONTS = ('standard', 'mono')
+# The bar's calendar units that take a custom step size, and the largest
+# size one press may take (workspace_service.NAVIGATE_MAX_REPEAT).
+_NAVBAR_STEP_UNITS = ('year', 'month', 'week', 'day', 'hour', 'minute', 'second')
+_NAVBAR_STEP_COUNT_MAX = 999
+# The bar's own options, written straight from the bar (saved like the other
+# direct presentation commands, whatever the autosave setting).
+_NAVBAR_DIRECT_FIELDS = frozenset({'navbar_step_counts', 'navbar_units', 'navbar_show_date'})
+# The rectification step menus (Primary Directions strip, Graphic Ephemeris
+# Rect.): one shared step in seconds, set on the control itself (no Apply).
+RECTIFICATION_STEP_SECONDS = (1, 5, 10, 60, 300, 600)
+_RECTIFICATION_STEP_DEFAULT = 60
+_RECTIFICATION_DIRECT_FIELDS = frozenset({'rectification_step_seconds'})
+
+
+def _rectification_step_seconds(opts) -> int:
+    value = getattr(opts, 'rectification_step_seconds', _RECTIFICATION_STEP_DEFAULT)
+    if isinstance(value, bool) or value not in RECTIFICATION_STEP_SECONDS:
+        return _RECTIFICATION_STEP_DEFAULT
+    return int(value)
+# Bar families (the frontend's navigationStepCatalog) and every unit a bar
+# can show; which units a family offers is the frontend's key catalog.
+_NAVBAR_FAMILIES = (
+    'civil', 'synastry', 'progression', 'profection', 'solar-revolution',
+    'lunar-revolution', 'planetary-return', 'mundane', 'pd-in-chart',
+    'ephemeris', 'astrolabe',
+)
+_NAVBAR_UNITS = _NAVBAR_STEP_UNITS + (
+    'degree', 'oneDegree', 'thirtyDegrees', 'cycle', 'event',
+)
+
+
+def _navbar_step_counts(value) -> dict:
+    """Valid custom counts only: known units, whole numbers 2..999."""
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    for unit in _NAVBAR_STEP_UNITS:
+        count = value.get(unit)
+        if isinstance(count, bool) or not isinstance(count, (int, float)):
+            continue
+        count = int(count)
+        if count == value.get(unit) and 2 <= count <= _NAVBAR_STEP_COUNT_MAX:
+            out[unit] = count
+    return out
+
+
+def _navbar_units(value) -> dict:
+    """Shown units per known bar family: known unit names, each once, in the
+    order given; an empty or invalid list leaves the family's defaults."""
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    for family in _NAVBAR_FAMILIES:
+        units = value.get(family)
+        if not isinstance(units, (list, tuple)):
+            continue
+        shown = []
+        for unit in units:
+            if isinstance(unit, str) and unit in _NAVBAR_UNITS and unit not in shown:
+                shown.append(unit)
+        if shown:
+            out[family] = shown
+    return out
 
 
 def _inspector_speculum_precision(opts) -> str:
@@ -1089,10 +1257,16 @@ def _inspector_speculum_precision(opts) -> str:
     return value if value in _INSPECTOR_SPECULUM_PRECISIONS else 'seconds'
 
 
+def _table_font(opts) -> str:
+    value = getattr(opts, 'table_font', 'standard')
+    return value if value in _TABLE_FONTS else 'standard'
+
+
 _ASCENSIONAL_PRECESSION_MEASURES = ('ecliptic', 'equatorial')
 _DATE_CONVENTION_CATALOG = (
     {'value': dateformat.DATE_CONVENTION_CURRENT, 'label': 'YYYY-MM-DD'},
     {'value': dateformat.DATE_CONVENTION_DMY, 'label': 'DD.MM.YYYY'},
+    {'value': dateformat.DATE_CONVENTION_MDY, 'label': 'MM/DD/YYYY'},
 )
 _PDF_CHART_COLOR_MODE_CATALOG = (
     {'value': 'monochrome', 'label': 'Monochrome', 'labelKey': 'Monochrome'},
@@ -1423,23 +1597,7 @@ _MANSION_ZODIAC_VALUES = tuple(m['value'] for m in _MANSION_ZODIAC_CATALOG)
 #
 # The concrete column schema and house-system family selector live in
 # speculum_schema so Settings and the table payload cannot drift apart.
-_SPECULUM_SPEED_MODE_CATALOG = (
-    {
-        'value': 'words',
-        'label': 'Motion words',
-        'labelKey': 'SpeculumSpeedWords',
-    },
-    {
-        'value': 'percent',
-        'label': 'Relative percentage',
-        'labelKey': 'SpeculumSpeedPercent',
-    },
-    {
-        'value': SPEED_DISPLAY_DAILY,
-        'label': 'Degrees per day',
-        'labelKey': 'SpeculumSpeedDaily',
-    },
-)
+_SPECULUM_SPEED_MODE_CATALOG = SPEED_DISPLAY_CATALOG
 
 # Orb target rows (orbisdlg) — 0..10 planets/Nodes, then Houses pseudo-target.
 _ORB_TARGET_CATALOG = (
@@ -1561,6 +1719,7 @@ def _font_profile_catalog() -> list[dict]:
         },
         {'value': 'dot_gothic16', 'label': 'DotGothic16'},
         {'value': 'mplus1_code', 'label': 'M PLUS 1 Code'},
+        {'value': 'hershey_simplex', 'label': 'Hershey Simplex'},
         {
             'value': 'system',
             'label': _txt('TypefaceSystemFont', 'System font'),
@@ -1577,6 +1736,7 @@ _WEB_FONT_PROFILE_FAMILIES = {
     'kosugi_aries': 'Kosugi Aries',
     'dot_gothic16': 'DotGothic16',
     'mplus1_code': 'M PLUS 1 Code',
+    'hershey_simplex': 'Hershey Simplex',
 }
 _WEB_FONT_LANGUAGE_FAMILIES = {
     6: 'Noto Sans SC',
@@ -1597,10 +1757,10 @@ def _coerce_font_profile(value: Any) -> str:
     profile = str(value or '')
     if profile == 'system' or profile in _WEB_FONT_PROFILE_FAMILIES:
         return profile
-    return 'freesans'
+    return fontprofiles.PROFILE_DEFAULT
 
 
-def _font_profile_stack(profile: str) -> str:
+def _font_profile_stack(profile: Optional[str]) -> str:
     """Language-independent stack for one Settings typeface profile.
 
     Bundled faces fall back to FreeSans, which carries the arc-minute and
@@ -1631,6 +1791,25 @@ def _font_profile_for_stack(stack: str) -> Optional[str]:
     return None
 
 
+# Single-stroke faces whose tables take the monospaced Hershey cut (the
+# Speculum's mono table font), like a plotter's fixed-pitch lettering.
+_HERSHEY_UI_FAMILIES = frozenset({'Hershey Simplex'})
+_HERSHEY_TABLE_MONO_STACK = "'Hershey Simplex Mono', var(--aries-font-mono)"
+
+
+def _table_mono_stack(ui_stack: str) -> str:
+    """Face for tables set in mono (data-table-font="mono").
+
+    The system monospace stack, unless the effective UI face is a Hershey
+    face; then the monospaced Hershey Simplex, so a mono Speculum keeps the
+    same lettering. Always emitted so a theme switch never leaves a stale face.
+    """
+    families = _font_stack_families(ui_stack)
+    if families and families[0] in _HERSHEY_UI_FAMILIES:
+        return _HERSHEY_TABLE_MONO_STACK
+    return 'var(--aries-font-mono)'
+
+
 def _with_language_font(stack: str, opts) -> str:
     """Add the UI language's script face to a typeface stack.
 
@@ -1656,8 +1835,7 @@ def _with_language_font(stack: str, opts) -> str:
 
 
 def _web_text_font_stack(opts) -> str:
-    profile = _coerce_font_profile(getattr(opts, 'fontfamily', 'freesans'))
-    return _with_language_font(_font_profile_stack(profile), opts)
+    return _with_language_font(_font_profile_stack(getattr(opts, 'fontfamily', None)), opts)
 
 
 def _theme_ui_typeface(profile: Optional[dict]) -> Optional[str]:
@@ -2230,9 +2408,10 @@ def _theme_state_payload(opts, active_profile: Optional[dict] = None) -> dict:
     titlebar_text = _mix_rgb(effective_app_text, effective_app_bg, 0.16)
 
     text_font_stack = _web_text_font_stack(opts)
+    glyph_sets, symbol_font_stack = glyph_set_service.glyph_sets_state(opts)
     app_tokens = {
         '--aries-font-ui': text_font_stack,
-        '--aries-font-symbols': '"AriesMorinus", ui-sans-serif',
+        '--aries-font-symbols': symbol_font_stack,
         '--font-ui': 'var(--aries-font-ui)',
         '--aries-text-primary': _css_rgb(effective_app_text),
         '--aries-text-muted': _css_rgb(muted_text),
@@ -2344,6 +2523,12 @@ def _theme_state_payload(opts, active_profile: Optional[dict] = None) -> dict:
     for tokens in (app_tokens, profile_app_tokens):
         if '--aries-font-ui' in tokens:
             tokens['--aries-font-ui'] = _with_language_font(tokens['--aries-font-ui'], opts)
+    app_tokens['--aries-font-table-mono'] = _table_mono_stack(app_tokens.get('--aries-font-ui', ''))
+    # The glyph sets are an app option, never theme data: no profile token can
+    # replace the composed symbol stack.
+    app_tokens['--aries-font-symbols'] = symbol_font_stack
+    if '--aries-font-symbols' in profile_app_tokens:
+        profile_app_tokens['--aries-font-symbols'] = symbol_font_stack
     # The profile stays portable and unchanged. A color picked in Settings is
     # the final paint for that role until another theme/preset is selected.
     chart_setting_tokens = {**_CHART_TOKEN_TO_PALETTE_ATTR, '--morinus-text-bright': 'clrtexts'}
@@ -2402,10 +2587,15 @@ def _theme_state_payload(opts, active_profile: Optional[dict] = None) -> dict:
             else 'normal'
         ),
         'inspectorSpeculumPrecision': _inspector_speculum_precision(opts),
+        'tableFont': _table_font(opts),
+        # The shared rectification step (seconds): PD strip and Graphic Ephemeris Rect.
+        'rectificationStepSeconds': _rectification_step_seconds(opts),
         'appTokens': app_tokens,
         # The Settings typeface a theme without its own face inherits, before
         # the UI language's script face is added (that is effective-only).
-        'uiTypefaceDefault': _font_profile_stack(getattr(opts, 'fontfamily', 'freesans')),
+        'uiTypefaceDefault': _font_profile_stack(getattr(opts, 'fontfamily', None)),
+        # App-wide glyph sets per kind (Chart Style > Application > Glyphs).
+        'glyphSets': glyph_sets,
         'chartPalette': chart_palette,
         'activeProfile': active_profile_summary,
         'profileOverrides': {
@@ -3166,6 +3356,9 @@ def _asteroid_catalog_row(opts, number: int) -> dict:
 class OptionsService:
     """Read/patch the live canonical options object and drive a re-render."""
 
+    _published_wheel: Any = None
+    _published_wheel_flags: Any = None
+
     def __init__(self) -> None:
         self._lock = threading.RLock()
         # The controller is bound by the workspace service after both modules
@@ -3185,8 +3378,31 @@ class OptionsService:
     def set_controller(self, controller) -> None:
         self._controller = controller
         # Publish geometry before the workspace constructs its first snapshot.
+        # Startup never fails on the wheel: a failed move is logged and retried
+        # next start; a failed publish falls back to the factory wheel.
+        try:
+            with self._lock:
+                self._wheel_presets()
+        except Exception:
+            logger.exception('wheel-publish-failed; drawing the factory wheel')
+            self._publish_factory_wheel()
+            return
+        try:
+            self.migrate_wheel_document()
+        except Exception:
+            logger.exception('wheel-document-migration-failed; will retry next start')
+            try:
+                self.refresh_theme_wheel()
+            except Exception:
+                logger.exception('wheel-publish-failed; drawing the factory wheel')
+                self._publish_factory_wheel()
+
+    def _publish_factory_wheel(self):
+        """Last-resort startup wheel: the memory-only factory preset store."""
         with self._lock:
-            self._wheel_presets()
+            opts = self.options
+            WheelPresetStore(None).hydrate_options(opts)
+            self._published_wheel = None
 
     @property
     def options(self):
@@ -3202,25 +3418,106 @@ class OptionsService:
                   **(profile.get('overrides') or {}), **(profile.get('authoringOverrides') or {})}
         return geometry_overrides(values)
 
+    def _style_drafts(self):
+        """The style draft service; wheel reads use its lock-free index."""
+        from webapp.daemon.style_draft_service import style_draft_service
+        directory = str(getattr(self.options, 'optsdirtxt', '') or '').strip()
+        if directory:
+            style_draft_service.configure_directory(directory)
+        return style_draft_service
+
+    def _theme_wheel_document(self):
+        """The active theme's wheel: its draft's when open, else the saved theme's.
+
+        Reads the draft index without taking the draft lock (the draft service
+        calls into this service while holding it).
+        """
+        source = self._active_wheel_theme_source()
+        try:
+            profile = self._style_lab_theme_profile(source) if source else None
+        except (KeyError, ValueError):
+            profile = None
+        wheel_profile = profile if (profile or {}).get('scope') != 'app' else None
+        # A theme's rings own their on/off (a legacy visibility record is
+        # folded on the fly; see wheel_preset_service.theme_wheel_geometry).
+        saved = theme_wheel_geometry(wheel_profile)
+        entry = self._style_drafts().wheel_for_source(source) if source else None
+        working = (theme_wheel_geometry({'wheelGeometry': entry['wheelGeometry'],
+                                         'wheelVisibility': entry.get('wheelVisibility')})
+                   if entry and entry.get('wheelGeometry') else saved)
+        baseline = (theme_wheel_geometry({'wheelGeometry': entry['baselineWheelGeometry'],
+                                          'wheelVisibility': entry.get('baselineWheelVisibility')})
+                    if entry and entry.get('baselineWheelGeometry') else saved)
+        return {'source': source, 'profile': profile, 'working': working, 'baseline': baseline,
+                'draftId': entry['draftId'] if entry else None}
+
     def _hydrate_wheel_options(self, store, opts):
-        """Publish source provenance once with the bounded geometry snapshot.
+        """Publish the active theme's wheel as the bounded render snapshot.
 
         Chart snapshot/render readers consume these plain values without any
-        store access. Standalone stores and damaged fallback state remain valid
-        without a theme source.
+        store access. Returns whether the published wheel changed; a change
+        advances the wheel revision the frontend orders its updates by.
         """
-        store.hydrate_options(opts)
-        if not store.load_error and str(getattr(opts, 'optsdirtxt', '') or ''):
-            source = self._active_wheel_theme_source()
-            for selected in opts.wheel_geometry_presets.values():
-                selected['sourceThemeName'] = source
+        if not str(getattr(opts, 'optsdirtxt', '') or '').strip():
+            # Standalone options (no directory, no themes): the memory-only
+            # preset store draws the wheel, as before the theme document.
+            store.hydrate_options(opts)
+            published = (copy.deepcopy(opts.wheel_compositions),
+                         {layout: (entry['overrides'], entry.get('appearance'), None)
+                          for layout, entry in opts.wheel_geometry_presets.items()})
+            changed = self._published_wheel is not None and self._published_wheel != published
+            self._published_wheel = copy.deepcopy(published)
+            self._published_wheel_flags = self._wheel_display_flags(opts)
+            return changed
+        document = self._theme_wheel_document()
+        selected = ({layout: f'factory.{layout}' for layout in PROFILES} if store.load_error
+                    else self._theme_wheel_labels(document, {preset['id'] for preset in store.catalog_presets()}))
+        compositions, presets = {}, {}
+        for layout in PROFILES:
+            design = document['working']['designs'][layout]
+            # The theme's base wheel; houses/terms/decans resolve over it
+            # (wheel_composition.effective_composition).
+            compositions[layout] = copy.deepcopy(design['composition'])
+            entry = {'id': selected[layout], 'overrides': copy.deepcopy(design['overrides']),
+                     'sourceThemeName': document['source']}
+            if 'appearance' in design:
+                entry.update(_wheel_appearance_roles({'appearance': copy.deepcopy(design['appearance'])}))
+            presets[layout] = entry
+        # Only what the chart draws counts as a change: a style label or a
+        # catalog save alone must not repaint charts.
+        published = (compositions, {layout: (entry['overrides'], entry.get('appearance'), entry['sourceThemeName'])
+                                    for layout, entry in presets.items()})
+        previous = self._published_wheel
+        changed = previous != published
+        if changed and previous is not None and not store.load_error:
+            store.bump()
+        self._published_wheel = copy.deepcopy(published)
+        self._published_wheel_flags = self._wheel_display_flags(opts)
+        for entry in presets.values():
+            entry['revision'] = store.revision
+        opts.wheel_compositions = compositions
+        opts.wheel_geometry_presets = presets
+        opts.wheel_style_catalog = store.public_catalog()
+        opts.wheel_presets_active = True
+        opts.wheel_preset_revision = store.revision
+        return changed
+
+    def refresh_theme_wheel(self):
+        """Republish after a style draft changed the theme's wheel."""
+        with self._lock:
+            store = self._wheel_presets()
+            changed = self._hydrate_wheel_options(store, self.options)
+            refreshed = self._refresh_all('display-overlay') if changed else []
+            return {'changed': changed, 'refreshedDocumentIds': refreshed,
+                    'refreshMode': 'display-overlay' if changed else None}
 
     def _wheel_presets(self):
         opts = self.options
         opts_dir = str(getattr(opts, 'optsdirtxt', '') or '')
         store = getattr(self, '_wheel_preset_store', None)
         if store is not None and (str(store.path.parent) if store.path else '') == opts_dir:
-            if not getattr(opts, 'wheel_presets_active', False) or getattr(opts, 'wheel_preset_revision', None) != store.revision:
+            if (not getattr(opts, 'wheel_presets_active', False) or getattr(opts, 'wheel_preset_revision', None) != store.revision
+                    or self._published_wheel is None):
                 self._hydrate_wheel_options(store, opts)
             return store
         store = WheelPresetStore(opts_dir or None)
@@ -3292,101 +3589,440 @@ class OptionsService:
             self._hydrate_wheel_options(store, self.options)
             return separated
 
+    def _wheel_choice(self, store, layout, preset_id, document):
+        """What choosing a wheel style means for the active theme.
+
+        Returns the design its draft copies for ``layout`` (``None``: nothing
+        to copy), the label the choice selects and the origin the copy
+        records (``KEEP_WHEEL_ORIGIN``: unchanged). A layout's factory
+        original resumes the theme's own wheel (``_resume_theme_wheel``) and
+        its saved origin; a copied style brings its rings' on/off and becomes
+        the wheel's origin. Reads only; caller holds this lock.
+        """
+        if not isinstance(preset_id, str):
+            raise WheelPresetError('unknown wheel preset')
+        by_id = {preset['id']: preset for preset in store.catalog_presets()}
+        preset_id = self._resume_theme_wheel(layout, preset_id, by_id, document)
+        design, origin = None, KEEP_WHEEL_ORIGIN
+        if preset_id != self._theme_wheel_labels(document, by_id)[layout]:
+            if preset_id == f'working.{layout}':
+                design = copy.deepcopy(document['baseline']['designs'][layout])
+                origin = wheel_origin(document['baseline'], layout) or REMOVE_WHEEL_ORIGIN
+            else:
+                reference = self._wheel_reference(layout, preset_id, by_id, document) \
+                    if preset_id in by_id else None
+                design = store.template_design(preset_id, layout)
+                visibility = reference['visibility'] if reference else _wheel_flags(design['composition'])
+                design = {**design, 'composition': _visible_wheel_composition(
+                    layout, design['composition'], {**factory_theme_visibility()[layout], **(visibility or {})})}
+                origin = {'styleId': preset_id, 'design': copy.deepcopy(design)}
+        if design == document['working']['designs'][layout] and (
+                origin is KEEP_WHEEL_ORIGIN or origin == wheel_origin(document['working'], layout)
+                or (origin is REMOVE_WHEEL_ORIGIN and wheel_origin(document['working'], layout) is None)):
+            # Nothing drawn or recorded changes. (A style whose wheel equals
+            # the theme's still becomes its origin: the label follows.)
+            design, origin = None, KEEP_WHEEL_ORIGIN
+        return design, preset_id, origin
+
+    def wheel_style_choice(self, preset_id, layout):
+        """Choosing a wheel style in Settings, the Options menu or the Style
+        Lab: the design the active theme's draft copies and the label chosen.
+
+        Reads only. The caller writes the draft (outside this lock: the draft
+        service calls into this service while holding its own) and then
+        labels the choice with ``select_wheel_style``.
+        """
+        with self._lock:
+            store = self._wheel_presets()
+            if store.load_error:
+                raise WheelPresetError(store.load_error)
+            layout = _wheel_layout(layout)
+            document = self._theme_wheel_document()
+            design, selection, origin = self._wheel_choice(store, layout, preset_id, document)
+            return {'layout': layout, 'design': design, 'selection': selection,
+                    'sourceThemeName': document['source'],
+                    **({'origin': origin} if origin is not KEEP_WHEEL_ORIGIN else {})}
+
+    def wheel_revert_choice(self, layout):
+        """One wheel type's Revert for the active theme: the design its draft
+        returns to (its recorded origin, the shipped theme's wheel, or the
+        factory wheel; ``None`` when the wheel already is that). Reads only;
+        the caller writes the draft outside this lock (origin record kept)."""
+        with self._lock:
+            store = self._wheel_presets()
+            if store.load_error:
+                raise WheelPresetError(store.load_error)
+            layout = _wheel_layout(layout)
+            document = self._theme_wheel_document()
+            design = self._wheel_revert_target(layout, document)
+            if design == document['working']['designs'][layout]:
+                design = None
+            return {'layout': layout, 'design': design, 'selection': None,
+                    'sourceThemeName': document['source']}
+
+    def clear_wheel_ring_choice(self, layout, ring):
+        """The Style Lab's reset for a ring the chart setting overrides: clears
+        the user's houses/terms/decans choice for one wheel type so the
+        theme's value shows again. An options change, never a theme edit."""
+        if ring not in DISPLAY_RING_FIELDS.values():
+            raise WheelPresetError('unknown display ring')
+        with self._lock:
+            store = self._wheel_presets()
+            opts = self.options
+            changed = self.set_display_ring(ring, None, layout=_wheel_layout(layout))
+            if changed:
+                opts.saveAppearance1()
+            flags_changed = self._wheel_display_flags(opts) != self._published_wheel_flags
+            if flags_changed and not store.load_error:
+                store.bump()  # orders the repaint like a display toggle
+            published = self._hydrate_wheel_options(store, opts)
+            changed = changed or flags_changed or published
+            refreshed = self._refresh_all('display-overlay') if changed else []
+            result = self.get_wheel_presets()
+            result.update(changed=changed, refreshMode='display-overlay' if changed else None,
+                          refreshedDocumentIds=refreshed, listDataChanged=False)
+            return result
+
+    def select_wheel_style(self, layout, selection, *, copied=False):
+        """After choosing a style's draft write: republish the theme's wheel
+        (its label follows the origin the draft recorded). Never touches drafts."""
+        with self._lock:
+            store = self._wheel_presets()
+            layout = _wheel_layout(layout)
+            before = store.revision
+            if copied:
+                self.options.saveAppearance1()
+            published = self._hydrate_wheel_options(store, self.options)
+            refreshed = self._refresh_all('display-overlay') if published else []
+            return {'changed': published or store.revision != before,
+                    'refreshMode': 'display-overlay' if published else None,
+                    'refreshedDocumentIds': refreshed,
+                    'wheelPresets': self.get_wheel_presets()}
+
+    def migrate_wheel_document(self, drafts=None):
+        """Versioned one-time move into the theme document; runs once per folder.
+
+        Version 2: every theme's wheel is its saved wheel. The old preset
+        store's leftover working wheel is ignored; every theme draft's wheel
+        is reset to its baseline (seeded from the saved theme when the
+        baseline has none); appearance edits stay.
+
+        Version 3: the Anglo wheel shows the terms ring. Every saved theme and
+        every theme draft (working profile and baseline alike, so no draft
+        gains a modified star) that records Anglo terms off gets it on; with
+        Anglo on screen the terms display option follows.
+
+        Version 4: a theme's rings own their on/off. Loading already folds each
+        theme's and draft's legacy ``wheelVisibility`` into ring ``enabled``
+        (the drawn wheel is unchanged); this step writes that form to disk.
+        Houses/terms/decans become the three-tier choice
+        (wheel_composition.resolve_display_rings): the user starts with no
+        choices, except where the old global houses/showterms/showdecans
+        value differs from the active theme's value for the wheel type on
+        screen, which is recorded as a choice for that wheel type only.
+
+        Each step runs once, in order, and is marked done as it completes.
+        Profiles are rewritten under this service's lock, drafts outside it,
+        and the wheel republished under it.
+        """
+        with self._lock:
+            store = self._wheel_presets()
+            if store.load_error or store.path is None:
+                return None
+            version = store.document_migration()
+            if version >= WHEEL_DOCUMENT_MIGRATION:
+                return None
+        drafts = drafts or self._style_drafts()
+        reset = []
+        if version < 2:
+            reset = drafts.reset_wheels_to_baseline(self._saved_theme_wheel)
+            with self._lock:
+                store.mark_document_migration(2)
+        with self._lock:
+            profiles = self._style_profiles()
+            # A damaged catalog is left untouched; the step reruns next start
+            # (it is idempotent) once the catalog loads again.
+            catalog_ok = not profiles._load_error
+            switched_profiles = []
+            for profile in profiles.payload()['profiles'] if catalog_ok and version < 3 else ():
+                migrated = with_anglo_terms_on(profile)
+                if migrated != profile:
+                    migrated.pop('contentHash', None)
+                    profiles.upsert(migrated)
+                    switched_profiles.append(str(profile['id']))
+        switched_drafts = drafts.migrate_theme_wheels(with_anglo_terms_on) if version < 3 else []
+        with self._lock:
+            opts = self.options
+            if version < 3 and catalog_ok:
+                store.mark_document_migration(3)
+            folded_profiles = profiles.persist_normalized() if catalog_ok else False
+        folded_drafts = drafts.persist_theme_wheels()
+        with self._lock:
+            self._hydrate_wheel_options(store, opts)
+            document = self._theme_wheel_document()
+            terms_shown = False
+            if version < 3 and _active_wheel_layout(opts) == 'anglo' and not getattr(opts, 'showterms', False):
+                # Version 3 showed the theme's Anglo terms with Anglo on screen;
+                # the old global follows so the step below records no choice.
+                theme_terms = resolve_display_rings(SimpleNamespace(
+                    theme=opts.theme, wheel_compositions=opts.wheel_compositions), 'anglo')['terms']
+                if theme_terms:
+                    opts.showterms = True
+                    terms_shown = True
+            recorded = self._record_initial_ring_choices(opts) if catalog_ok else {}
+            if catalog_ok:
+                store.mark_document_migration(WHEEL_DOCUMENT_MIGRATION)
+            if recorded and self._wheel_display_flags(opts) != self._published_wheel_flags:
+                store.bump()
+            self._hydrate_wheel_options(store, opts)
+            if recorded or terms_shown:
+                opts.saveAppearance1()
+        return {'resetDraftIds': reset, 'sourceThemeName': document['source'],
+                'termsProfileIds': switched_profiles, 'termsDraftIds': switched_drafts,
+                'showTerms': terms_shown, 'foldedProfiles': folded_profiles,
+                'foldedDraftIds': folded_drafts, 'ringChoices': recorded}
+
+    @staticmethod
+    def _record_initial_ring_choices(opts):
+        """Version 4: an old global ring toggle that differs from the active
+        theme's value for the wheel type on screen becomes that type's choice."""
+        layout = _active_wheel_layout(opts)
+        base = resolve_display_rings(SimpleNamespace(theme=getattr(opts, 'theme', 0),
+                                                     wheel_compositions=getattr(opts, 'wheel_compositions', {})), layout)
+        available = display_ring_availability(opts, layout)
+        choices = ring_choices(opts)
+        recorded = {}
+        for field, kind in DISPLAY_RING_FIELDS.items():
+            if not available[kind] or kind in choices.get(layout, {}):
+                continue
+            value = bool(getattr(opts, field, kind == 'houses'))
+            if value != base[kind]:
+                choices = with_ring_choice(choices, layout, kind, value)
+                recorded[kind] = value
+        opts.wheel_ring_choices = choices
+        return {layout: recorded} if recorded else {}
+
+    def _saved_theme_wheel(self, source):
+        """A saved theme's wheel; factory when it saved none. Called under the draft lock."""
+        with self._lock:
+            try:
+                saved = (self._style_lab_theme_profile(source) if source else None) or {}
+            except (KeyError, ValueError):
+                saved = {}
+        if saved.get('scope') == 'app':
+            saved = {}
+        return {'wheelGeometry': theme_wheel_geometry(saved)}
+
     def _capture_theme_wheel(self):
-        opts = self.options
-        return self._wheel_presets().capture_theme_geometry(
-            PROFILES[max(0, min(4, int(getattr(opts, 'theme', 0))))])
+        """The active theme's working wheel, as a theme saves it."""
+        document = self._theme_wheel_document()
+        layout = PROFILES[max(0, min(4, int(getattr(self.options, 'theme', 0))))]
+        return {**copy.deepcopy(document['working']), 'layout': layout}
 
     def capture_style_lab_wheel_baseline(self):
         with self._lock:
-            return {'wheelGeometry': self._capture_theme_wheel(),
-                    'wheelVisibility': self._wheel_visibility(self.options)}
+            return {'wheelGeometry': self._capture_theme_wheel()}
 
     def restore_style_lab_wheel_baseline(self, profile, *, source_theme_name=None, expected_wheel_revision=None):
-        """Restore the working wheel only; saved public designs remain intact."""
+        """Draft revert restores the wheel with the rest of the theme document.
+
+        Called while the draft service holds its lock, so nothing here may
+        touch drafts; the revert route republishes the wheel afterwards.
+        """
         with self._lock:
             self._validate_style_lab_wheel_context(source_theme_name, expected_wheel_revision)
-            changed = self._replace_theme_wheel(profile)
-            if changed:
-                self.options.saveAppearance1()
-            refreshed = self._refresh_all('display-overlay') if changed else []
-            return {'changed': changed, 'wheelPresets': self.get_wheel_presets(),
-                    'geometryChanged': changed,
-                    'refreshedDocumentIds': refreshed,
-                    'refreshMode': 'display-overlay' if changed else None,
-                    'listDataChanged': False}
+            return {'changed': False}
 
     def _replace_theme_wheel(self, profile):
-        """Recall theme geometry without changing the selected wheel type."""
-        opts = self.options
-        geometry = (profile or {}).get('wheelGeometry') or factory_theme_geometry()
-        saved_visibility = (profile or {}).get('wheelVisibility') or {}
-        defaults = factory_theme_visibility()
-        visibility = {
-            layout: {**defaults[layout], **saved_visibility.get(layout, {})}
-            for layout in PROFILES
-        }
-        store = self._wheel_presets()
-        changed = store.apply_theme_snapshot(geometry, visibility)
-        # The snapshot's legacy layout is descriptive, not a selection intent.
-        # Wheel type belongs to Settings; themes own each type's geometry.
-        active_layout = PROFILES[max(0, min(4, int(getattr(opts, 'theme', 0))))]
-        for kind, field in VISIBILITY_FIELDS.items():
-            if kind in visibility.get(active_layout, {}):
-                setattr(opts, field, bool(visibility[active_layout][kind]))
-        self._hydrate_wheel_options(store, opts)
-        return changed
+        """A theme became active: publish its wheel (labels follow the theme).
 
-    def _wheel_visibility(self, opts):
-        return {layout: {ring['archetypeId']: ring['enabled'] for ring in composition['rings']}
-                for layout, composition in all_compositions(opts).items()}
+        The theme's wheel is read from its document (parked draft or saved
+        theme); unsaved wheel edits stay parked with that theme. Its rings
+        carry their own on/off; houses, terms and decans then resolve over it
+        (the user's choice for the wheel type wins), so activation never
+        writes an option.
+        """
+        store = self._wheel_presets()
+        return self._hydrate_wheel_options(store, self.options)
 
     def _sync_menu_wheel_visibility(self, opts, fields):
-        """Publish legacy visibility edits through the wheel revision owner."""
+        """Houses/terms/decans are display choices: when what they resolve to
+        changed (a choice, the wheel type), advance the wheel revision so
+        overlapping toggles confirm in order. Never a recalc."""
         if not getattr(opts, 'wheel_presets_active', False):
             return
-        kinds = {kind for kind, field in VISIBILITY_FIELDS.items() if field in fields}
-        if not kinds:
+        if not any(field in fields for field in (*DISPLAY_RING_FIELDS, 'theme', 'wheel_ring_choices')):
             return
         store = self._wheel_presets()
-        saved = store.visibility()
-        # These existing options are global across layouts. Preserve that scope,
-        # including projection compatibility, without modifying preset geometry.
-        visibility = {layout: {ring['archetypeId']: ring['enabled']
-                              for ring in recipe['rings'] if ring['archetypeId'] in kinds}
-                      for layout, recipe in all_compositions(opts).items()}
-        if any(saved.get(layout, {}).get(kind) != enabled
-               for layout, flags in visibility.items() for kind, enabled in flags.items()):
-            store.apply_visibility(visibility)
-            self._hydrate_wheel_options(store, opts)
-
-    def _apply_wheel_visibility(self, opts, visibility):
-        store = self._wheel_presets()
-        before = self._wheel_visibility(opts)
-        store.apply_visibility(visibility)
-        layout = ('classic', 'compact', 'anglo', 'houses', 'cusps')[max(0, min(4, int(getattr(opts, 'theme', 0))))]
-        for kind, field in VISIBILITY_FIELDS.items():
-            if kind in visibility.get(layout, {}):
-                setattr(opts, field, visibility[layout][kind])
+        if self._wheel_display_flags(opts) == self._published_wheel_flags:
+            return
+        if not store.load_error:
+            store.bump()
         self._hydrate_wheel_options(store, opts)
-        return before != self._wheel_visibility(opts)
+
+    @staticmethod
+    def _wheel_display_flags(opts):
+        """What houses/terms/decans resolve to, per wheel type, and the type on screen."""
+        return (_active_wheel_layout(opts),
+                tuple(tuple(resolve_display_rings(opts, layout).values()) for layout in PROFILES))
+
+    def set_display_ring(self, kind, value, *, layout=None, opts=None):
+        """The user's houses/terms/decans choice for one wheel type (default:
+        the one on screen); ``None`` clears it so the theme's value shows.
+
+        A wheel type that cannot draw the ring stores nothing. Returns whether
+        the choice changed. Caller holds this service's lock and persists.
+        """
+        opts = self.options if opts is None else opts
+        layout = layout or _active_wheel_layout(opts)
+        if value is not None and not display_ring_availability(opts, layout)[kind]:
+            return False
+        before = ring_choices(opts)
+        after = with_ring_choice(before, layout, kind, value)
+        if after == before:
+            return False
+        opts.wheel_ring_choices = after
+        return True
+
+    def _apply_display_rings(self, opts, fields) -> bool:
+        """Menu, shortcut and Settings writes of houses/showterms/showdecans:
+        the user's choice for the wheel type on screen."""
+        changed = False
+        for kind, value in _display_ring_patch(fields).items():
+            changed |= self.set_display_ring(kind, value, opts=opts)
+        return changed
 
     def get_wheel_presets(self):
+        """The wheel-style payload, built from the theme document."""
         with self._lock:
             store = self._wheel_presets()
-            payload = store.payload()
             opts = self.options
+            document = self._theme_wheel_document()
+            catalog = store.catalog_presets()
+            by_id = {preset['id']: preset for preset in catalog}
+            selected = ({layout: f'factory.{layout}' for layout in PROFILES} if store.load_error
+                        else self._theme_wheel_labels(document, by_id))
+            active, drafts = {}, {}
+            for layout in PROFILES:
+                design = document['working']['designs'][layout]
+                identity = selected[layout]
+                active[layout] = by_id.get(identity) or store.theme_entry(layout, document['baseline']['designs'][layout])
+                reference = self._wheel_reference(layout, identity, by_id, document)
+                target = self._wheel_revert_target(layout, document)
+                # What the Style Lab's wheel-style row reads: the theme's
+                # overrides and paint (save as style), dirty (the picker's
+                # star: the theme's own rings vs what they came from) and
+                # revertable (the wheel differs from what its one Revert
+                # returns to). The user's houses/terms/decans choices count for
+                # neither. The rings themselves travel in the theme document.
+                drafts[layout] = _wheel_appearance_roles({
+                    'overrides': copy.deepcopy(design['overrides']),
+                    **({'appearance': copy.deepcopy(design['appearance'])} if 'appearance' in design else {}),
+                    'dirty': (design['overrides'] != reference['overrides']
+                              or _wheel_shape(design['composition']) != _wheel_shape(reference['composition'])
+                              or _ring_flags(design['composition']) != _ring_flags(reference['resolved'])),
+                    'revertable': _wheel_differs(design, target),
+                })
+            resolved = resolve_display_rings(opts)
+            payload = {'schemaVersion': 1, 'revision': store.revision, 'presets': catalog,
+                       'activePresets': active, 'selected': selected, 'drafts': drafts,
+                       'loadError': store.load_error,
+                       'ringChoices': ring_choices(opts),
+                       'display': {'theme': int(getattr(opts, 'theme', 0)),
+                                   **{field: resolved[kind] for field, kind in DISPLAY_RING_FIELDS.items()}}}
             if not store.load_error:
-                payload['context'] = {'sourceThemeName': self._active_wheel_theme_source(),
-                                      'revision': store.revision}
-            payload['display'] = {'theme': int(getattr(opts, 'theme', 0)),
-                                  **{field: bool(getattr(opts, field, False)) for field in VISIBILITY_FIELDS.values()}}
-            for layout, draft in payload['drafts'].items():
-                draft['composition'] = effective_composition(self.options, layout)
+                payload['context'] = {'sourceThemeName': document['source'], 'revision': store.revision}
             return payload
+
+    @staticmethod
+    def _wheel_reference(layout, identity, by_id, document):
+        """What "unedited" means for a layout: the style it came from, or the saved theme.
+
+        Carries the rings it draws (``resolved``) and the ring on/off a copy
+        of it brings (``visibility``).
+        """
+        preset = by_id.get(identity)
+        baseline = document['baseline']['designs'][layout]
+        if preset is None or (identity == f'factory.{layout}'
+                              and baseline == factory_theme_geometry()['designs'][layout]):
+            # The theme's own wheel (labelled factory when it is the factory design).
+            reference = copy.deepcopy(baseline)
+            reference['resolved'] = copy.deepcopy(baseline['composition'])
+            reference['visibility'] = _wheel_flags(baseline['composition'])
+            return reference
+        reference = {field: copy.deepcopy(preset[field]) for field in ('overrides', 'composition', 'appearance')
+                     if field in preset}
+        # A saved named style keeps the switches it was saved with.
+        reference['resolved'] = _visible_wheel_composition(layout, preset['composition'], preset.get('visibility') or {})
+        reference['visibility'] = _wheel_flags(reference['resolved'])
+        return reference
+
+    @staticmethod
+    def _theme_wheel_labels(document, catalog_ids):
+        """Which style each wheel type of the active theme is labelled with:
+        the style its wheel was copied from (its recorded origin, while the
+        style is in the catalog), otherwise the factory original when the
+        theme's saved wheel is the factory one, otherwise the theme's own."""
+        factory = factory_theme_geometry()['designs']
+        labels = {}
+        for layout in PROFILES:
+            origin = wheel_origin(document['working'], layout)
+            if origin is not None and origin['styleId'] in catalog_ids:
+                labels[layout] = origin['styleId']
+            elif document['baseline']['designs'][layout] == factory[layout]:
+                labels[layout] = f'factory.{layout}'
+            else:
+                labels[layout] = f'working.{layout}'
+        return labels
+
+    def _wheel_revert_target(self, layout, document):
+        """What one wheel type's Revert returns to: the style the theme's
+        wheel was taken from (its recorded origin), otherwise for a shipped
+        theme that theme's shipped wheel, otherwise the factory wheel."""
+        origin = wheel_origin(document['working'], layout)
+        if origin is not None:
+            return copy.deepcopy(origin['design'])
+        source = document['source']
+        if source and _style_profile_id_from_theme_name(source) is None:
+            try:
+                shipped = theme_wheel_geometry(self._style_lab_factory_theme_profile(source))
+            except (KeyError, ValueError):
+                shipped = None
+            if shipped is not None:
+                return copy.deepcopy(shipped['designs'][layout])
+        return copy.deepcopy(factory_theme_geometry()['designs'][layout])
+
+    # The factory originals a wheel type is chosen by (Settings wheel type,
+    # Options menu); Compact/Traditional and Cusps/Vintage share a layout but
+    # stay distinct choices through their presentation.
+    _FACTORY_ORIGINALS = ('factory.traditional-morinus', 'factory.vintage-magazine', 'factory.theorem')
+
+    @classmethod
+    def _resume_theme_wheel(cls, layout, preset_id, by_id, document):
+        """Choosing a layout's factory original resumes the theme's own wheel.
+
+        When the theme has its own wheel for ``layout`` (it differs from the
+        factory design) with the same presentation as the chosen original,
+        the choice means "this wheel type", not "replace my wheel with the
+        factory one": it resolves to ``working.<layout>``, so nothing is
+        copied and the theme stays unedited (as before the theme document).
+        """
+        preset = by_id.get(preset_id)
+        if (preset_id != f'factory.{layout}' and preset_id not in cls._FACTORY_ORIGINALS) or preset is None \
+                or preset.get('layout') != layout:
+            return preset_id
+        own = document['baseline']['designs'][layout]
+        if own == factory_theme_geometry()['designs'][layout]:
+            return preset_id
+        working = document['working']['designs'][layout]
+        if (preset.get('overrides') or {}).get('wheel.presentation') != working['overrides'].get('wheel.presentation'):
+            return preset_id
+        return f'working.{layout}'
 
     def _active_wheel_theme_source(self):
         """Identity of the theme whose working wheel is currently being edited."""
+        if not str(getattr(self.options, 'optsdirtxt', '') or '').strip():
+            return None  # standalone options have no themes
         active = self._style_profiles().active_profile()
         return (_style_lab_system_preset_name(active)
                 or (_style_profile_theme_name(active['id']) if active else _current_palette_preset_name(self.options)))
@@ -3396,51 +4032,54 @@ class OptionsService:
             return self._wheel_presets().public_catalog()
 
     def mutate_wheel_presets(self, payload):
+        """The wheel-style endpoint: the named-style catalog only (save the
+        theme's wheel as a style, delete a style).
+
+        Choosing a style, Revert and every wheel edit are writes to the
+        theme's draft (``/api/style-lab/drafts``); the ring-choice reset is an
+        options change (``/api/options/wheel-ring-choices/clear``). Neither
+        catalog action touches a theme or its draft.
+        """
+        action = payload.get('action')
+        if type(payload.get('baseRevision')) is not int:
+            raise WheelPresetConflict(self.get_wheel_presets())
+        if payload.get('appearance') is not None and action != 'save':
+            raise WheelPresetError('wheel appearance capture requires save')
         with self._lock:
             store = self._wheel_presets()
-            opts = self.options
-            before = (copy.deepcopy(opts.wheel_geometry_presets), all_compositions(opts))
-            before_layout = opts.theme
+            if store.load_error:
+                raise WheelPresetError(store.load_error)
+            layout = _wheel_layout(payload.get('layout'))
             before_revision = store.revision
-            if payload.get('activateLayout') and payload.get('action') != 'select':
-                raise ValueError('layout activation requires preset selection')
-            store.mutate(payload.get('action'), payload.get('layout'),
-                         base_revision=payload.get('baseRevision'), preset_id=payload.get('presetId'),
-                         name=payload.get('name'), overrides=payload.get('overrides'),
-                         composition=payload.get('composition'), appearance=payload.get('appearance'))
-            if payload.get('activateLayout'):
-                opts.theme = PROFILES.index(payload['layout'])
-            if payload.get('composition') is not None:
-                for ring in payload['composition']['rings']:
-                    field = VISIBILITY_FIELDS.get(ring['archetypeId'])
-                    if field:
-                        setattr(opts, field, ring['enabled'])
-            selecting_theme_geometry = (payload.get('action') in ('select', 'revert')
-                                        and store.effective(payload['layout'])['sourcePresetId'].startswith('working.'))
-            selecting_saved_geometry = (payload.get('action') in ('select', 'revert')
-                                        and store.effective(payload['layout'])['sourcePresetId'].startswith('user.'))
-            selecting_vintage_geometry = (payload.get('action') in ('select', 'revert')
-                                          and store.effective(payload['layout'])['sourcePresetId'] == 'factory.vintage-magazine')
-            restoring_geometry = payload.get('action') == 'restore-factory'
-            if selecting_theme_geometry or selecting_saved_geometry or selecting_vintage_geometry or restoring_geometry:
-                for ring in store.effective(payload['layout'])['composition']['rings']:
-                    field = VISIBILITY_FIELDS.get(ring['archetypeId'])
-                    if field:
-                        setattr(opts, field, ring['enabled'])
-            if payload.get('activateLayout') or selecting_theme_geometry or selecting_saved_geometry or selecting_vintage_geometry or restoring_geometry:
-                opts.saveAppearance1()
-            self._hydrate_wheel_options(store, opts)
-            after = (opts.wheel_geometry_presets, all_compositions(opts))
-            # Saving a name/revision does not require another wheel snapshot.
-            def visual(value):
-                return ({key: (item['overrides'], item.get('appearance', {})) for key, item in value[0].items()}, value[1])
-            changed = before_layout != opts.theme or visual(before) != visual(after)
-            refreshed = self._refresh_all('display-overlay') if changed else []
+            document = self._theme_wheel_document()
+            by_id = {preset['id']: preset for preset in store.catalog_presets()}
+            label = self._theme_wheel_labels(document, by_id)[layout]
+            preset_id = payload.get('presetId')
+            saved_id = None
+            if action == 'save':
+                # "Save wheel as style": the catalog gains a copy of the
+                # theme's own wheel (user choices are not part of it; they
+                # apply over any wheel) with the paint the editor captured.
+                # A copy, never a link: the theme, its draft and the style
+                # its wheel came from stay as they are.
+                saved_id = store.save_style(layout, copy.deepcopy(document['working']['designs'][layout]),
+                                            name=payload.get('name'),
+                                            preset_id=None if payload.get('name') is not None else (preset_id or label),
+                                            appearance=payload.get('appearance'))
+            elif action == 'delete':
+                # The catalog loses the style; no theme changes (themes hold
+                # copies). A wheel labelled with it is labelled as its own.
+                store.delete_style(layout, preset_id or label)
+            else:
+                raise WheelPresetError('unknown wheel preset action')
+            published = self._hydrate_wheel_options(store, self.options)
+            refreshed = self._refresh_all('display-overlay') if published else []
             result = self.get_wheel_presets()
-            result.update(changed=store.revision != before_revision,
-                          refreshMode='display-overlay' if changed else None,
-                          refreshedDocumentIds=refreshed, listDataChanged=False,
-                          themeState=self._read_theme_state(opts))
+            result.update(changed=store.revision != before_revision or published,
+                          refreshMode='display-overlay' if published else None,
+                          refreshedDocumentIds=refreshed, listDataChanged=False)
+            if saved_id is not None:
+                result['savedPresetId'] = saved_id
             return result
 
     def _primary_direction_presets(self):
@@ -3514,6 +4153,7 @@ class OptionsService:
                 'stepAlerts': self._read_step_alerts(opts),
                 'almutens': self._read_almutens(opts),
                 'firdaria': self._read_firdaria(opts),
+                'timeLords': self._read_time_lords(opts),
                 'eclipses': self._read_eclipses(opts),
                 'fixedStars': self._read_fixed_stars(opts),
                 'asteroids': self._read_asteroids(opts),
@@ -3529,6 +4169,7 @@ class OptionsService:
             from .primary_direction_preset_service import snapshot
             payload['primaryDirections']['userPresets'] = self._primary_direction_presets().state(
                 snapshot(payload['primaryDirections'], opts), opts)
+            payload['primaryDirections']['pointDefaults'] = self._primary_direction_point_defaults(opts)
             retained_list_data_key = self._retained_list_data_key_from_payload(payload)
             self._retained_list_data_key = retained_list_data_key
             payload['retainedListDataKey'] = retained_list_data_key
@@ -3606,7 +4247,7 @@ class OptionsService:
             if group == 'primaryDirections' and isinstance(value, Mapping):
                 semantic[group] = {
                     key: item for key, item in value.items()
-                    if key != 'userPresets' and key not in _PD_LIST_DISPLAY_FIELDS
+                    if key not in ('userPresets', 'pointDefaults') and key not in _PD_LIST_DISPLAY_FIELDS
                 }
                 continue
             if group == 'asteroids' and isinstance(value, Mapping):
@@ -3771,7 +4412,8 @@ class OptionsService:
             self._validate_style_lab_wheel_context(source_theme_name, expected_wheel_revision)
             source = self.migrate_wheel_profile(profile)
             if source.get('scope') != 'app':
-                source = validate_style_profile({**source, 'wheelVisibility': self._wheel_visibility(self.options),
+                # The theme's own wheel (its base); user choices are not theme content.
+                source = validate_style_profile({**{key: value for key, value in source.items() if key != 'wheelVisibility'},
                                                 'wheelGeometry': self._capture_theme_wheel()})
             if source.get('basePresetId') is None:
                 return source
@@ -3936,10 +4578,11 @@ class OptionsService:
     def _validate_style_lab_wheel_context(self, source_theme_name, expected_wheel_revision):
         if source_theme_name is None and expected_wheel_revision is None:
             return
+        # The wheel is part of the theme document and saved under the draft's
+        # own revision; only the source theme identity is still checked here.
         wheel = self._wheel_presets()
         context = {'sourceThemeName': self._active_wheel_theme_source(), 'revision': wheel.revision}
-        if (source_theme_name != context['sourceThemeName']
-                or type(expected_wheel_revision) is not int or expected_wheel_revision != wheel.revision):
+        if source_theme_name is not None and source_theme_name != context['sourceThemeName']:
             from .style_draft_service import StyleDraftConflictError
             raise StyleDraftConflictError({'wheelContext': context})
 
@@ -3950,11 +4593,11 @@ class OptionsService:
             # A factory source lacking an authored wheel means pristine factory
             # recipes, never the migration receipt of its later saved edits.
             if profile.get('scope') != 'app' and 'wheelGeometry' not in profile:
-                profile = {**profile, 'wheelGeometry': factory_theme_geometry(),
-                           'wheelVisibility': factory_theme_visibility()}
+                profile = {**profile, 'wheelGeometry': factory_theme_geometry()}
             profile = self.migrate_wheel_profile(profile)
-            wheel_changed = self._replace_theme_wheel(profile)
+            # Save first: the published wheel is read from the saved theme.
             result = self.save_style_profile(profile)
+            wheel_changed = self._replace_theme_wheel(profile)
             if wheel_changed:
                 self.options.saveAppearance1()
                 result.update(geometryChanged=True, refreshedDocumentIds=self._refresh_all('display-overlay'),
@@ -3971,7 +4614,9 @@ class OptionsService:
             self._validate_style_profile_base(profile)
             before = store.active_profile()
             if capture_wheel_composition and profile.get('scope') != 'app':
-                profile = {**profile, 'wheelVisibility': self._wheel_visibility(self.options),
+                # Saves the theme's own wheel (its base), never the drawn
+                # houses/terms/decans, so a user choice never becomes theme content.
+                profile = {**{key: value for key, value in profile.items() if key != 'wheelVisibility'},
                            'wheelGeometry': self._capture_theme_wheel()}
             saved = store.upsert(profile, activate=activate)
             after = store.active_profile()
@@ -3992,9 +4637,7 @@ class OptionsService:
             self._validate_style_profile_base(candidate)
             active = store.activate(profile_id)
             return self._style_profile_mutation_result(
-                changed=self._active_style_profile_changed(before, active) or bool(
-                    active and active.get('wheelVisibility') and
-                    self._wheel_visibility(self.options) != active['wheelVisibility']),
+                changed=self._active_style_profile_changed(before, active),
                 profile=active,
                 recall_geometry=True,
             )
@@ -4102,9 +4745,6 @@ class OptionsService:
             changed |= geometry_changed
             if geometry_changed:
                 self.options.saveAppearance1()
-        elif changed and profile and profile.get('wheelVisibility'):
-            self._apply_wheel_visibility(self.options, profile['wheelVisibility'])
-            self.options.saveAppearance1()
         elif changed and getattr(self.options, 'wheel_presets_active', False):
             # Appearance activation/deletion can change source identity while
             # leaving the selected wheel preset and dimensions intact.
@@ -4155,6 +4795,12 @@ class OptionsService:
         if mode not in (0, 1, 2):
             mode = 0
         return {'mode': mode}
+
+    def get_primary_directions_launch_predicate(self) -> dict:
+        """Saved Primary Directions launcher mode: 0 PDs-in-Chart chart,
+        1 list, 2 both (default) — the progressions Chart/Table/Both enum."""
+        with self._lock:
+            return {'mode': primary_directions_launch_mode(self.options)}
 
     def get_revolution_location_predicate(self, kind: str, planet_type: Optional[int] = None) -> dict:
         """Return the saved wx Revolution location-mode predicate.
@@ -4221,6 +4867,27 @@ class OptionsService:
         if len(out) < length:
             out.extend([False] * (length - len(out)))
         return out
+
+    def _primary_direction_point_defaults(self, opts) -> dict:
+        """Shipped promissor, significator and aspect choices.
+
+        Directions settings' Default restores these when neither a saved
+        preset nor a shipped engine preset owns the section. The fixed-star
+        choice is carried by star code onto the current star catalog.
+        """
+        shipped = copy.copy(opts)
+        for name in list(vars(opts)):
+            attr = name[4:]
+            if name.startswith('def_') and attr.startswith(('pd', 'prom', 'sig')):
+                setattr(shipped, attr, copy.deepcopy(getattr(opts, name)))
+        default_selection = list(getattr(opts, 'def_pdfixstarssel', None) or [])
+        default_codes = {
+            code for index, code in enumerate(getattr(opts, 'def_fixstars', None) or {})
+            if index < len(default_selection) and default_selection[index]
+        }
+        shipped.pdfixstarssel = [code in default_codes for code in (getattr(opts, 'fixstars', None) or {})]
+        fields = self._read_primary_directions(shipped)
+        return {key: fields[key] for key in _PD_POINT_DEFAULT_FIELDS if key in fields}
 
     @staticmethod
     def _normalize_pd_in_chart_options(opts) -> bool:
@@ -4617,6 +5284,166 @@ class OptionsService:
             value = bool(fields['isfirbonatti'])
             if bool(getattr(opts, 'isfirbonatti', True)) != value:
                 opts.isfirbonatti = value
+                changed = True
+        return changed
+
+    def _read_time_lords(self, opts) -> dict:
+        """The Time Lord list choices every chart shares
+        (tables_service.TIME_LORD_SHARED_BINDING_OPTIONS, and Vimshottari's
+        saved list preferences), with the choices Settings offers."""
+        import zodiacalreleasing
+        import common
+
+        from . import tables_service as ts
+
+        def planet_name(body_id: int) -> str:
+            key = common._PLANET_NAME_KEYS[body_id]
+            return mtexts.txts.get(key, key)
+
+        vimshottari = opts._normalize_sidebar_list_preferences(
+            getattr(opts, 'sidebar_list_preferences', None)
+        )['vimshottari']
+        releaser = str(getattr(opts, 'zr_releaser', zodiacalreleasing.RELEASER_SPIRIT))
+        releasers = [
+            {'value': zodiacalreleasing.RELEASER_SPIRIT, 'label': ts._txt('ZRReleaserSpirit', 'Spirit (Daimon)')},
+            {'value': zodiacalreleasing.RELEASER_FORTUNE, 'label': ts._txt('ZRReleaserFortune', 'Fortune')},
+            {'value': zodiacalreleasing.RELEASER_SIGN, 'label': ts._txt('ZRReleaserManual', 'Manual sign')},
+        ]
+        if releaser not in zodiacalreleasing.VALID_RELEASERS:
+            name = zodiacalreleasing.arabic_part_name_from_releaser(releaser)
+            if name:
+                releasers.insert(2, {'value': releaser, 'label': name})
+        profect_from = str(getattr(opts, 'profections_profect_from', 'asc') or 'asc')
+        profect_choices = [
+            {'value': 'asc', 'label': mtexts.txts.get('Asc', 'Asc')},
+            {'value': 'mc', 'label': mtexts.txts.get('MC', 'MC')},
+            *(
+                {'value': f'body:{body_id}', 'label': planet_name(body_id)}
+                for body_id in range(7)
+            ),
+            {'value': 'fortune', 'label': mtexts.txts.get('LotOfFortune', 'Fortuna')},
+        ]
+        if profect_from not in {choice['value'] for choice in profect_choices} and profect_from.startswith('body:'):
+            try:
+                profect_choices.insert(-1, {
+                    'value': profect_from,
+                    'label': planet_name(int(profect_from[5:])),
+                })
+            except (TypeError, ValueError, IndexError, KeyError):
+                pass
+
+        def choices(pairs):
+            return [{'value': token, 'label': label} for token, label in pairs]
+
+        return {
+            'vimshottariAnchor': vimshottari['anchor'],
+            'vimshottariStartStar': vimshottari['startStar'],
+            'vimshottariYearDays': vimshottari['yearDays'],
+            'vimshottariAyanamsha': vimshottari['ayanamsha'],
+            'firdariaBonatti': bool(getattr(opts, 'isfirbonatti', True)),
+            'decennialStartToken': str(getattr(opts, 'decennial_start_token', 'valens_apheta')),
+            'decennialAphetaHouseSystem': str(getattr(opts, 'decennial_apheta_house_system', 'whole_sign')),
+            'decennialOverlapResolution': str(getattr(opts, 'decennial_overlap_resolution', 'table')),
+            'decennialLowerLevelMethod': str(getattr(opts, 'decennial_lower_level_method', 'proportional')),
+            'triplicityExtendedDepth': bool(getattr(opts, 'triplicity_extended_depth', False)),
+            'zrReleaser': releaser,
+            'zrApplySpiritShift': bool(getattr(opts, 'zr_apply_spirit_shift', True)),
+            'profectionsMainsigs': bool(getattr(opts, 'profections_mainsigs', True)),
+            'profectionsMonthlySteps12': bool(getattr(opts, 'profections_monthly_steps12', True)),
+            'profectionsProfectFrom': profect_from,
+            'choices': {
+                'decennialStart': choices(ts._DECENNIAL_START_OPTIONS),
+                'decennialAphetaHouseSystem': choices(ts._DECENNIAL_HOUSE_SYSTEM_OPTIONS),
+                'decennialOverlapResolution': choices(ts._DECENNIAL_OVERLAP_OPTIONS),
+                'decennialLowerLevelMethod': choices(ts._DECENNIAL_LOWER_LEVEL_METHOD_OPTIONS),
+                'zrReleaser': releasers,
+                'profectFrom': profect_choices,
+                'vimshottariAyanamsha': [
+                    {'value': int(index), 'label': str(label)}
+                    for index, label in mtexts.ayanamsha_display_entries()
+                ],
+                'profectionsDisplay': [
+                    {'value': True, 'label': ts._txt('ProfsMainSignificatorsOnly', 'Main significators only')},
+                    {'value': False, 'label': ts._txt('ProfsAll', 'All')},
+                ],
+                'profectionsMonthly': [
+                    {'value': True, 'label': ts._txt('Steps12', '12 steps')},
+                    {'value': False, 'label': ts._txt('Steps13', '13 steps')},
+                ],
+            },
+            'labels': {
+                'zrSpiritShift': ts._txt('ZRApplySpiritShift', 'Apply Spirit↔Fortune shift'),
+            },
+        }
+
+    # timeLords field -> (options attribute, allowed values or a type).
+    _TIME_LORD_OPTION_FIELDS = {
+        'firdariaBonatti': ('isfirbonatti', bool),
+        'decennialStartToken': ('decennial_start_token', frozenset({
+            'valens_apheta', 'sect', 'sun', 'moon', 'mercury', 'venus', 'mars', 'jupiter', 'saturn',
+            'asc', 'mc', 'prenatal_new_moon', 'fortune',
+        })),
+        'decennialAphetaHouseSystem': ('decennial_apheta_house_system', frozenset({'whole_sign', 'porphyry'})),
+        'decennialOverlapResolution': ('decennial_overlap_resolution', frozenset({'table', 'sun_ray', 'moon_ray'})),
+        'decennialLowerLevelMethod': ('decennial_lower_level_method', frozenset({'proportional', 'repeating_cycles'})),
+        'triplicityExtendedDepth': ('triplicity_extended_depth', bool),
+        'zrReleaser': ('zr_releaser', str),
+        'zrApplySpiritShift': ('zr_apply_spirit_shift', bool),
+        'profectionsMainsigs': ('profections_mainsigs', bool),
+        'profectionsMonthlySteps12': ('profections_monthly_steps12', bool),
+        'profectionsProfectFrom': ('profections_profect_from', str),
+    }
+    _TIME_LORD_VIMSHOTTARI_FIELDS = {
+        'vimshottariAnchor': 'anchor',
+        'vimshottariStartStar': 'startStar',
+        'vimshottariYearDays': 'yearDays',
+        'vimshottariAyanamsha': 'ayanamsha',
+    }
+
+    def _apply_time_lords(self, opts, fields: dict) -> bool:
+        """Write the shared Time Lord choices. Returns whether any changed;
+        Vimshottari's are its saved list preferences (persisted here)."""
+        import zodiacalreleasing
+
+        changed = False
+        for field, (attr, allowed) in self._TIME_LORD_OPTION_FIELDS.items():
+            if field not in fields:
+                continue
+            raw = fields[field]
+            if allowed is bool:
+                value = bool(raw)
+            else:
+                value = str(raw or '').strip().lower() if attr != 'profections_profect_from' else str(raw or '').strip()
+                if isinstance(allowed, frozenset) and value not in allowed:
+                    continue
+                if attr == 'zr_releaser' and (
+                    value not in zodiacalreleasing.VALID_RELEASERS
+                    and not zodiacalreleasing.is_arabic_part_releaser_token(value)
+                ):
+                    continue
+                if attr == 'profections_profect_from' and not (
+                    value in {'asc', 'mc', 'fortune'} or re.fullmatch(r'body:\d+', value)
+                ):
+                    continue
+            if getattr(opts, attr, None) != value:
+                setattr(opts, attr, value)
+                changed = True
+        vimshottari_patch = {
+            key: fields[field]
+            for field, key in self._TIME_LORD_VIMSHOTTARI_FIELDS.items()
+            if field in fields
+        }
+        if vimshottari_patch:
+            current = opts._normalize_sidebar_list_preferences(
+                getattr(opts, 'sidebar_list_preferences', None)
+            )
+            candidate = copy.deepcopy(current)
+            candidate['vimshottari'] = {**candidate.get('vimshottari', {}), **vimshottari_patch}
+            normalized = opts._normalize_sidebar_list_preferences(candidate)
+            if normalized != current:
+                opts.sidebar_list_preferences = copy.deepcopy(normalized)
+                if not opts.saveSidebarListPreferences():
+                    raise RuntimeError('could not persist sidebar list preferences')
                 changed = True
         return changed
 
@@ -5109,6 +5936,7 @@ class OptionsService:
             'composite_method': method,
             'synastry_opens_composite_first': bool(
                 getattr(opts, 'synastry_opens_composite_first', False)),
+            'side_by_side_relationship_counterpart': side_by_side_relationship_counterpart(opts),
         }
 
     def _apply_relationship_charts(self, opts, fields: dict) -> bool:
@@ -5125,6 +5953,11 @@ class OptionsService:
             value = bool(fields['synastry_opens_composite_first'])
             if bool(getattr(opts, 'synastry_opens_composite_first', False)) != value:
                 opts.synastry_opens_composite_first = value
+                changed = True
+        if 'side_by_side_relationship_counterpart' in fields:
+            value = str(fields['side_by_side_relationship_counterpart'] or '')
+            if value in SIDE_BY_SIDE_RELATIONSHIP_COUNTERPARTS and side_by_side_relationship_counterpart(opts) != value:
+                opts.side_by_side_relationship_counterpart = value
                 changed = True
         return changed
 
@@ -5226,6 +6059,7 @@ class OptionsService:
             'quickcharts_prompt': bool(getattr(opts, 'quickcharts_prompt', True)),
             'supplementary_location': (
                 'default' if getattr(opts, 'supplementary_location', 'radix') == 'default' else 'radix'),
+            'untimedcast': untimed_chart.cast_mode(opts),
             'quickcharts_anchor_to_radix': 1 if int(getattr(opts, 'quickcharts_anchor_to_radix', 0) or 0) == 1 else 0,
             'timed_chart_show_radix_default': bool(
                 getattr(opts, 'timed_chart_show_radix_default', False)),
@@ -5237,6 +6071,7 @@ class OptionsService:
             'chart_ring_count': chart_ring_count(opts),
             'chart_ring_zodiac': chart_ring_zodiac(opts),
             'secondary_progression_launch_mode': int(getattr(opts, 'secondary_progression_launch_mode', 0) or 0),
+            'primary_directions_launch_mode': primary_directions_launch_mode(opts),
             'aspectlist_prebirth_secondary_converse': bool(
                 getattr(opts, 'aspectlist_prebirth_secondary_converse', True)),
             'at_reclick_behavior': str(getattr(opts, 'at_reclick_behavior', 'focus_only') or 'focus_only'),
@@ -5281,6 +6116,12 @@ class OptionsService:
             value = str(fields['supplementary_location'])
             if value in ('radix', 'default') and getattr(opts, 'supplementary_location', 'radix') != value:
                 opts.supplementary_location = value
+                changed = True
+
+        if 'untimedcast' in fields:
+            value = str(fields['untimedcast'])
+            if value in untimed_chart.CAST_MODES and untimed_chart.cast_mode(opts) != value:
+                opts.untimedcast = value
                 changed = True
 
         if 'quickcharts_anchor_to_radix' in fields:
@@ -5341,6 +6182,15 @@ class OptionsService:
                 value = None
             if value is not None and int(getattr(opts, 'secondary_progression_launch_mode', 0) or 0) != value:
                 opts.secondary_progression_launch_mode = value
+                changed = True
+
+        if 'primary_directions_launch_mode' in fields:
+            try:
+                value = int(fields['primary_directions_launch_mode'])
+            except (TypeError, ValueError):
+                value = None
+            if value in (0, 1, 2) and primary_directions_launch_mode(opts) != value:
+                opts.primary_directions_launch_mode = value
                 changed = True
 
         if 'aspectlist_prebirth_secondary_converse' in fields:
@@ -5688,9 +6538,9 @@ class OptionsService:
                 {'value': 1, 'label': _txt('Parent', 'Parent')},
             ],
             'secondaryLaunchModes': [
-                {'value': 0, 'label': _txt('Chart', 'Chart')},
-                {'value': 1, 'label': _txt('Table', 'Table')},
-                {'value': 2, 'label': _txt('Both', 'Both')},
+                {'value': 0, 'label': _txt('LaunchModeBiwheel', 'Biwheel')},
+                {'value': 1, 'label': _txt('LaunchModeList', 'List')},
+                {'value': 2, 'label': _txt('LaunchModeBiwheelAndList', 'Biwheel and list')},
             ],
             'atReclickModes': [
                 {'value': 'focus_only', 'label': _txt('AtReclickFocusOnly', 'Focus existing tab (keep stepped position)')},
@@ -5812,6 +6662,10 @@ class OptionsService:
         )
         for attr in _DISPLAY_BOOL_FIELDS:
             out[attr] = bool(getattr(opts, attr, False))
+        # What the chart draws for the wheel type on screen: the user's
+        # choice, else the theme's (menu ticks and Settings read these).
+        resolved = resolve_display_rings(opts)
+        out.update({field: resolved[kind] for field, kind in DISPLAY_RING_FIELDS.items()})
         for attr in _DISPLAY_INT_FIELDS:
             default = _SOLAR_CONDITION_MODE_DEFAULT if attr == 'solarconditionmode' else 0
             value = getattr(opts, attr, default)
@@ -5822,6 +6676,11 @@ class OptionsService:
             out[attr] = int(getattr(opts, attr, 0) or 0)
         for attr in _DISPLAY_FLOAT_SLIDER_FIELDS:
             out[attr] = float(getattr(opts, attr, 0.0) or 0.0)
+        # The chart navigation bar's right-click menu.
+        out['navbar_step_counts'] = _navbar_step_counts(getattr(opts, 'navbar_step_counts', {}))
+        out['navbar_units'] = _navbar_units(getattr(opts, 'navbar_units', {}))
+        out['navbar_show_date'] = getattr(opts, 'navbar_show_date', False) is True
+        out['rectification_step_seconds'] = _rectification_step_seconds(opts)
         for attr in _DISPLAY_ENUM_STR_FIELDS:
             if attr == 'dateconvention':
                 out[attr] = dateformat.date_convention_from_options(opts)
@@ -5830,9 +6689,13 @@ class OptionsService:
                 out[attr] = value if value in ('normal', 'larger', 'extra-large') else 'normal'
             elif attr == 'inspector_speculum_precision':
                 out[attr] = _inspector_speculum_precision(opts)
+            elif attr == 'table_font':
+                out[attr] = _table_font(opts)
             elif attr == 'ascensional_readout':
                 value = getattr(opts, attr, 'mdo-quadrant')
                 out[attr] = value if value in ('mdo-quadrant', 'absolute', 'equatorial-signs') else 'mdo-quadrant'
+            elif attr == 'biwheel_style':
+                out[attr] = normalize_biwheel_style(getattr(opts, attr, None))
             elif attr == 'ascensional_precession_measure':
                 value = getattr(opts, attr, 'ecliptic')
                 out[attr] = value if value in _ASCENSIONAL_PRECESSION_MEASURES else 'ecliptic'
@@ -5841,16 +6704,22 @@ class OptionsService:
                 out[attr] = value if value in _ANGLO_DENSE_LABEL_LAYOUT_VALUES else 'routed-cusps'
             else:
                 out[attr] = str(getattr(opts, attr, '') or '')
-        # fontfamily — an app/combined theme's typeface is what the interface
-        # shows, so Settings reports it; otherwise the stored profile, with
+        # fontfamily — a theme that brings its own typeface shows it (its
+        # working copy's, unsaved edits included), so Settings reports it and
+        # a choice there edits that theme; otherwise the stored profile, with
         # unknown stored values coerced to the default.
-        theme_typeface = _theme_ui_typeface(active_profile)
+        theme_typeface = self._effective_theme_typeface(active_profile)
+        out['fontfamily_from_theme'] = theme_typeface is not None
         if theme_typeface is not None:
             out['fontfamily'] = (
                 _font_profile_for_stack(theme_typeface) or _THEME_FONT_PROFILE
             )
         else:
             out['fontfamily'] = _coerce_font_profile(getattr(opts, 'fontfamily', None))
+        out.update({
+            glyph_set_service.GLYPH_SET_OPTION_FOR_KIND[kind]: value
+            for kind, value in glyph_set_service.selected_glyph_sets(opts).items()
+        })
         out['wheel_compositions'] = all_compositions(opts)
         out['wheel_preset_revision'] = getattr(opts, 'wheel_preset_revision', 0)
         layout = PROFILES[max(0, min(4, int(getattr(opts, 'theme', 0))))]
@@ -5933,8 +6802,8 @@ class OptionsService:
             'F': _txt('HSFortuneWholeSign', 'Fortune Houses'),
             'X': _txt('AxialRotation', 'Axial Rotation'),
             'Q': _txt('TrueAscendant', 'True Ascendant'), 'M': 'Morinus',
-            'H': _txt('Horizon', 'Horizon'), 'T': 'Polich-Page (Topocentric)', 'B': 'Alcabitius',
-            'O': 'Porphyry', 'N': _txt('None', 'None'),
+            'H': _txt('HSHorizontal', 'Horizontal'), 'T': 'Polich-Page (Topocentric)', 'B': 'Alcabitius',
+            'O': 'Porphyry', 'N': 'Angles only (no house lines)', 'Z': 'None (15° Aries left)',
         }
         return {
             'hsys': str(getattr(opts, 'hsys', 'P')),
@@ -5943,7 +6812,7 @@ class OptionsService:
                 {
                     'code': c,
                     'label': labels.get(c, c),
-                    **({'labelKey': 'chartmenu.hsFortuneWholeSign'} if c == 'F' else {}),
+                    **({'labelKey': _HOUSE_SYSTEM_LABEL_KEYS[c]} if c in _HOUSE_SYSTEM_LABEL_KEYS else {}),
                 }
                 for c in codes
             ],
@@ -6010,6 +6879,7 @@ class OptionsService:
         out: dict[str, Any] = {}
         for attr in _DIGNITY_BOOL_FIELDS:
             out[attr] = bool(getattr(opts, attr, False))
+        out['showterms'] = resolve_display_rings(opts)['terms']
         for attr in _DIGNITY_INT_FIELDS:
             out[attr] = int(getattr(opts, attr, 0) or 0)
         for attr in _DIGNITY_LIST_FIELDS:
@@ -6578,6 +7448,7 @@ class OptionsService:
             'Sirius': 'dark',
             'Astro Zone': 'light',
             'Neo Tokyo': 'light',
+            'Neo Tokyo Night': 'dark',
             'Starved Rock': 'light',
         }
         visible_names = list(settings_registry.SHIPPING_THEME_PRESET_NAMES)
@@ -6682,7 +7553,7 @@ class OptionsService:
                     'revolutions_planetslocationmode'}):
                 continue
             if group == 'quickCharts' and set(fields).issubset({
-                    'supplementary_location',
+                    'supplementary_location', 'primary_directions_launch_mode',
                     'multiwheel_open_at_three', 'chart_ring_count', 'chart_ring_zodiac'}):
                 continue
             # The same stored flag is mirrored through Appearance and
@@ -6743,10 +7614,12 @@ class OptionsService:
             fields = patch.get('speculum')
             if isinstance(fields, dict) and fields:
                 return 'speculum'
+        # 'outer-ring': the ring's points changed, which the Aspect List and
+        # the Speculum (its outer-ring section) both read.
         if set(patch) == {'asteroids'}:
             fields = patch.get('asteroids')
             if isinstance(fields, dict) and fields and not set(fields).issubset({'outerRingAll'}):
-                return 'aspect-list'
+                return 'outer-ring'
         if set(patch) == {'display'}:
             fields = patch.get('display')
             if (
@@ -6756,7 +7629,7 @@ class OptionsService:
                     'showfixstars', 'aspects', 'aspect', 'traditionalaspects'
                 })
             ):
-                return 'aspect-list'
+                return 'outer-ring' if 'showfixstars' in fields else 'aspect-list'
         return None
 
     def set_options(self, patch: dict) -> dict:
@@ -6820,6 +7693,7 @@ class OptionsService:
                         patch[group] = {**patch.get(group, {}), **fields}
             patch = {group: fields for group, fields in patch.items() if fields}
             changed = False
+            theme_font = None
             refresh_mode: Optional[str] = None
             inspector_data_changed = False
 
@@ -6853,6 +7727,13 @@ class OptionsService:
                     )
                     previous_precession_measure = getattr(opts, 'ascensional_precession_measure', 'ecliptic')
                     previous_void_course_policy = getattr(opts, 'voidcoursepolicy', 0)
+                    if 'fontfamily' in fields:
+                        theme_font = self._settings_theme_font(fields['fontfamily'])
+                        if theme_font is not None:
+                            # The active theme brings its own font: the choice
+                            # edits that theme (written after this lock).
+                            fields = {key: value for key, value in fields.items() if key != 'fontfamily'}
+                            patch[group] = fields
                     group_changed = self._apply_display(opts, fields)
                     inspector_data_changed |= (
                         getattr(opts, 'voidcoursepolicy', 0) != previous_void_course_policy
@@ -6884,8 +7765,6 @@ class OptionsService:
                             )
                             != previous_solar_condition_mode
                         )
-                    if group_changed and 'fontfamily' in fields:
-                        self._update_active_profile_ui_typeface(opts)
                     changed |= group_changed
                     if group_changed:
                         request_refresh(self._display_refresh_mode(fields))
@@ -7010,6 +7889,10 @@ class OptionsService:
                     changed |= qc_changed
                     if qc_changed and 'supplementary_location' in fields:
                         request_refresh('ui-style')
+                    if qc_changed and 'untimedcast' in fields:
+                        # Untimed charts move to the new cast moment
+                        # (Chart.recalc recasts them): positions change.
+                        request_refresh('recalc')
                     if qc_changed and 'event_table_time_basis' in fields:
                         request_refresh('display-text')
                     if qc_changed and any(key in fields for key in (
@@ -7070,6 +7953,15 @@ class OptionsService:
                     if fir_changed:
                         request_refresh('recalc')
                     self._autosave_group(opts, group, fields, fir_changed)
+                elif group == 'timeLords':
+                    tl_changed = self._apply_time_lords(opts, fields)
+                    changed |= tl_changed
+                    if tl_changed:
+                        # Only the Time Lord lists, their ephemeris lanes and
+                        # the confluence read these: their rows reload through
+                        # the retained list data key; no chart recalculates.
+                        request_refresh('retained-data')
+                    self._autosave_group(opts, group, fields, tl_changed)
                 elif group == 'eclipses':
                     ecl_changed = self._apply_eclipses(opts, fields)
                     changed |= ecl_changed
@@ -7110,7 +8002,9 @@ class OptionsService:
                 elif group == 'relationshipCharts':
                     rel_changed = self._apply_relationship_charts(opts, fields)
                     changed |= rel_changed
-                    if rel_changed:
+                    # The side-by-side counterpart only steers the next pane
+                    # placement; nothing on screen is recalculated for it.
+                    if rel_changed and set(fields) - {'side_by_side_relationship_counterpart'}:
                         request_refresh('recalc')
                     self._autosave_group(opts, group, fields, rel_changed)
                 elif group == 'languages':
@@ -7149,7 +8043,12 @@ class OptionsService:
                     }
                     else self._refresh_all(resolved_refresh_mode) if refresh_mode else []
                 )
+        # Outside the options lock: the draft service calls into this service
+        # while holding its own.
+        theme_draft = self._write_settings_theme_font(theme_font) if theme_font else None
         result = self.get_options()
+        if theme_draft is not None:
+            result['styleDraft'] = theme_draft
         result['refreshedDocumentIds'] = refreshed
         result['refreshMode'] = resolved_refresh_mode if refresh_mode else ('ui-style' if preset_command or asteroid_selection_command else None)
         result['listDataChanged'] = self._patch_affects_list_data(patch)
@@ -7158,30 +8057,61 @@ class OptionsService:
         result['inspectorDataChanged'] = inspector_data_changed
         return result
 
-    def _update_active_profile_ui_typeface(self, opts) -> bool:
-        """Persist Settings' typeface choice into the active app theme.
+    @staticmethod
+    def _theme_typeface_source(profile):
+        """The theme name a profile's drafts are kept under."""
+        source = _style_lab_system_preset_name(profile)
+        return source if source is not None else _style_profile_theme_name(str(profile['id']))
 
-        A combined/app profile is the final CSS authority, so changing only the
-        legacy option would appear to do nothing until that profile was
-        deactivated. Keep the normal Settings control authoritative by editing
-        the active theme in place; chart-only profiles continue to inherit the
-        legacy application typeface.
-        """
-        store = self._style_profiles()
-        profile = store.active_profile()
+    def _effective_theme_typeface(self, profile):
+        """The interface typeface an app/combined theme shows: its working
+        copy's when it has one (unsaved edits included), else its saved one;
+        None when the theme brings no font (your Settings font shows).
+        Reads the draft index lock-free (safe under this service's lock)."""
         if not profile or profile.get('scope') not in ('app', 'combined'):
-            return False
-        overrides = copy.deepcopy(profile.get('overrides') or {})
-        font_stack = _font_profile_stack(getattr(opts, 'fontfamily', 'freesans'))
-        if overrides.get('app.type.familyUi') == font_stack:
-            return False
-        overrides['app.type.familyUi'] = font_stack
-        updated = copy.deepcopy(profile)
-        updated['overrides'] = overrides
-        updated.pop('contentHash', None)
-        self._validate_style_profile_base(updated)
-        store.upsert(updated, activate=True)
-        return True
+            return None
+        entry = self._style_drafts().ui_typeface_for_source(self._theme_typeface_source(profile))
+        return entry['uiTypeface'] if entry is not None else _theme_ui_typeface(profile)
+
+    def _settings_theme_font(self, value):
+        """Settings' typeface choice when the active theme brings its own
+        font: an edit to that theme, returned as what to write into its
+        working copy. None when the theme brings no font (the choice is then
+        your setting). Caller holds this service's lock; nothing is written."""
+        profile = self._style_profiles().active_profile()
+        if self._effective_theme_typeface(profile) is None:
+            return None
+        if value == _THEME_FONT_PROFILE:
+            # The theme's own face, listed first when it is no catalog font.
+            stack = _theme_ui_typeface(profile) or self._effective_theme_typeface(profile)
+        else:
+            stack = _font_profile_stack(_coerce_font_profile(value))
+        return {'source': self._theme_typeface_source(profile), 'stack': stack}
+
+    def _write_settings_theme_font(self, edit):
+        """Write a theme-owned font choice into that theme's working copy
+        (opened from the saved theme on first edit). The saved theme stays as
+        it is until Save; choosing its own font again clears the edit. Never
+        under this service's lock. Returns the draft write's result."""
+        from webapp.daemon.style_draft_service import StyleDraftConflictError
+        drafts = self._style_drafts()
+        source = edit['source']
+        entry = drafts.ui_typeface_for_source(source)
+        if entry is not None:
+            draft_id = entry['draftId']
+        else:
+            profile = self.migrate_wheel_profile(self.get_style_lab_theme_profile(source))
+            draft_id = drafts.create_draft(profile=profile, profile_id=profile.get('id'),
+                                           source_theme_name=source)['draftId']
+        for attempt in range(3):
+            try:
+                return drafts.patch_draft(draft_id, {'app.type.familyUi': edit['stack']},
+                                          expected=drafts.get_draft(draft_id)['revision'])
+            except StyleDraftConflictError:
+                # Another writer moved the draft between read and write; the
+                # one-key edit applies to the newer revision as well.
+                if attempt == 2:
+                    raise
 
     def set_revolutions_scoped(self, fields: dict) -> dict:
         """Apply Revolutions options without the global open-document refresh.
@@ -7208,9 +8138,20 @@ class OptionsService:
         # Direct presentation commands have no Apply/Save control.
         force_presentation_save = (
             group == 'display' and (
-                'presentation_cursor' in fields or set(fields) == {'inspector_speculum_precision'}
+                'presentation_cursor' in fields or set(fields) <= {'inspector_speculum_precision', 'table_font'}
+                or {'square_traditional_points', 'single_charts_open_square'}.intersection(fields)
+                # The Glyphs pickers write through like the other direct
+                # Style Lab commands; there is no Apply.
+                or set(fields) <= glyph_set_service.GLYPH_SET_OPTION_FIELDS
+                # The navigation bar's step sizes, units and date field are
+                # set on the bar itself (its menu, a double-click): no Apply.
+                or set(fields) <= _NAVBAR_DIRECT_FIELDS
+                or set(fields) <= _RECTIFICATION_DIRECT_FIELDS
             )
-        ) or (group == 'asteroids' and 'outerRingAll' in fields)
+        ) or (group == 'asteroids' and 'outerRingAll' in fields) or (
+            # Set on the lists, lane menus and Settings alike (no Apply).
+            group == 'timeLords'
+        )
         if not force_presentation_save and not getattr(opts, 'autosave', False):
             return
 
@@ -7272,6 +8213,10 @@ class OptionsService:
             savers.append('saveChartAlmuten')
         elif group == 'firdaria':
             savers.append('saveFirdaria')
+        elif group == 'timeLords':
+            if 'firdariaBonatti' in fields:
+                savers.append('saveFirdaria')
+            savers.append('saveTimeLords')
         elif group == 'eclipses':
             # eclipse_chart_moment persists inside the quickcharts.opt pickle
             # (options.saveQuickCharts, options.py:2734).
@@ -7395,23 +8340,18 @@ class OptionsService:
             )
         if compositions is not None:
             if getattr(opts, 'wheel_presets_active', False):
-                store = self._wheel_presets()
-                revision = fields.get('wheel_preset_revision', store.payload()['revision'])
-                for layout, composition in compositions.items():
-                    state = store.mutate('patch', layout, base_revision=revision, composition=composition)
-                    revision = state['revision']
-                    for ring in composition['rings']:
-                        field = VISIBILITY_FIELDS.get(ring['archetypeId'])
-                        if field:
-                            setattr(opts, field, ring['enabled'])
-                self._hydrate_wheel_options(store, opts)
+                # Ring layout belongs to the theme document; it is edited through
+                # the wheel-style endpoint, which can write the theme's draft.
+                raise ValueError('wheel ring layout is edited through /api/options/wheel-presets')
             else:
                 for composition in compositions.values():
                     composition['customized'] = True
                 opts.wheel_compositions = {**getattr(opts, 'wheel_compositions', {}), **compositions}
             changed = True
         for attr in _DISPLAY_BOOL_FIELDS:
-            if attr in fields:
+            # Houses/terms/decans are the user's choice per wheel type
+            # (_apply_display_rings), never these stored options.
+            if attr in fields and attr not in DISPLAY_RING_FIELDS:
                 setattr(opts, attr, bool(fields[attr]))
                 changed = True
         for attr in _DISPLAY_INT_FIELDS:
@@ -7485,11 +8425,17 @@ class OptionsService:
                     val not in _INSPECTOR_SPECULUM_PRECISIONS or val == _inspector_speculum_precision(opts)
                 ):
                     continue
+                if attr == 'table_font' and (val not in _TABLE_FONTS or val == _table_font(opts)):
+                    continue
                 if attr == 'keyprompts_style' and val not in _KEYPROMPT_STYLE_CATALOG:
                     continue
                 if attr == 'dateconvention':
                     val = dateformat.coerce_date_convention(val)
                 if attr == 'ascensional_readout' and val not in ('mdo-quadrant', 'absolute', 'equatorial-signs'):
+                    continue
+                if attr == 'biwheel_style' and (
+                    val not in BIWHEEL_STYLES or val == getattr(opts, attr, None)
+                ):
                     continue
                 if attr == 'ascensional_precession_measure' and (
                     val not in _ASCENSIONAL_PRECESSION_MEASURES or val == getattr(opts, attr, 'ecliptic')
@@ -7499,11 +8445,39 @@ class OptionsService:
                     continue
                 setattr(opts, attr, val)
                 changed = True
+        if 'navbar_step_counts' in fields and isinstance(fields['navbar_step_counts'], dict):
+            counts = _navbar_step_counts(fields['navbar_step_counts'])
+            if counts != _navbar_step_counts(getattr(opts, 'navbar_step_counts', {})):
+                opts.navbar_step_counts = counts
+                changed = True
+        if 'navbar_units' in fields and isinstance(fields['navbar_units'], dict):
+            units = _navbar_units(fields['navbar_units'])
+            if units != _navbar_units(getattr(opts, 'navbar_units', {})):
+                opts.navbar_units = units
+                changed = True
+        if 'navbar_show_date' in fields and isinstance(fields['navbar_show_date'], bool):
+            if fields['navbar_show_date'] != (getattr(opts, 'navbar_show_date', False) is True):
+                opts.navbar_show_date = fields['navbar_show_date']
+                changed = True
+        if 'rectification_step_seconds' in fields:
+            step = fields['rectification_step_seconds']
+            if (
+                not isinstance(step, bool) and step in RECTIFICATION_STEP_SECONDS
+                and int(step) != _rectification_step_seconds(opts)
+            ):
+                opts.rectification_step_seconds = int(step)
+                changed = True
         if 'fontfamily' in fields and fields['fontfamily'] != _THEME_FONT_PROFILE:
             opts.fontfamily = _coerce_font_profile(fields['fontfamily'])
             changed = True
-        sync_display_flags(opts, fields)
-        sync_legacy_display_flags(opts)
+        for kind, attr in glyph_set_service.GLYPH_SET_OPTION_FOR_KIND.items():
+            if attr not in fields:
+                continue
+            value = glyph_set_service.coerce_glyph_set(opts, kind, fields[attr])
+            if value is not None and value != getattr(opts, attr, None):
+                setattr(opts, attr, value)
+                changed = True
+        changed |= self._apply_display_rings(opts, fields)
         self._sync_menu_wheel_visibility(opts, fields)
         return changed
 
@@ -7586,13 +8560,8 @@ class OptionsService:
             code = str(fields['hsys'])
             if code in houses.Houses.hsystems:
                 opts.hsys = code
-                # The label overlay is an independent display preference.
-                # Choosing Angles only used to disable it, leaving later house
-                # systems unlabeled; Whole Sign likewise forced it on.  A
-                # system selection may restore house geometry, but must not
-                # rewrite the user's overlay toggle.
-                if code != 'N' and not bool(getattr(opts, 'houses', False)):
-                    opts.houses = True
+                # The label overlay and the houses ring are independent display
+                # choices; a system selection never rewrites either.
                 changed = True
             else:
                 raise ValueError(f'unknown house system code: {code!r}')
@@ -7709,7 +8678,7 @@ class OptionsService:
     def _apply_dignities(self, opts, fields: dict) -> bool:
         changed = False
         for attr in _DIGNITY_BOOL_FIELDS:
-            if attr in fields:
+            if attr in fields and attr not in DISPLAY_RING_FIELDS:
                 setattr(opts, attr, bool(fields[attr]))
                 changed = True
         for attr in _DIGNITY_INT_FIELDS:
@@ -7730,8 +8699,7 @@ class OptionsService:
             if attr in fields and isinstance(fields[attr], list):
                 setattr(opts, attr, fields[attr])
                 changed = True
-        sync_display_flags(opts, fields)
-        sync_legacy_display_flags(opts)
+        changed |= self._apply_display_rings(opts, fields)
         self._sync_menu_wheel_visibility(opts, fields)
         return changed
 
@@ -8186,21 +9154,20 @@ class OptionsService:
         result['refreshedDocumentIds'] = refreshed
         result['refreshMode'] = refresh_mode
         result['listDataChanged'] = True
-        result['retainedListTarget'] = 'aspect-list'
+        result['retainedListTarget'] = 'outer-ring'
         return result
 
     def toggle_houses(self, *, compact: bool = False) -> dict:
-        """Flip the Appearance1 "Houses" option (draw house cusps / division
-        lines) — headless analogue of morin.onToggleHouses (morin.py:19535).
-        Reads the current global ``options.houses``, inverts it, persists via
-        ``saveAppearance1`` when autosave is on (matching the desktop), then
-        invalidates open chart snapshots without rebuilding chart semantics.
+        """Flip the houses ring (house cusps / division lines) for the wheel
+        type on screen: the user's choice, which wins over the theme's in
+        every theme. Persists via ``saveAppearance1`` when autosave is on,
+        then repaints open charts without rebuilding chart semantics.
         Returns the resulting options + the new value + refreshedDocumentIds."""
         with self._lock:
             opts = self.options
-            new_value = not bool(getattr(opts, 'houses', True))
-            opts.houses = new_value
-            sync_display_flags(opts, {'houses': new_value})
+            new_value = not resolve_display_rings(opts)['houses']
+            self.set_display_ring('houses', new_value)
+            new_value = resolve_display_rings(opts)['houses']
             self._sync_menu_wheel_visibility(opts, {'houses': new_value})
             if getattr(opts, 'autosave', False):
                 try:

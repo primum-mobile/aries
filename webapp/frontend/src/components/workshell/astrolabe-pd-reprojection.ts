@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type { CanvasDraw } from "@/lib/chart/canvas-draw";
-import type { AstrolabeRenderStyle } from "@/lib/chart/astrolabe-render-style";
+import { astrolabeStrokeZoom, scaleAstrolabeDash, type AstrolabeRenderStyle } from "@/lib/chart/astrolabe-render-style";
 import type {
   AstrolabeGeometry, AstrolabePdArc, AstrolabePdPair, AstrolabePoint, PolarAzimuthalGeometry,
 } from "@/lib/daemon/client";
 import {
-  astrolabeZoomDetail, mapPoint, pointInView, traceVisiblePolyline,
+  astrolabeZoomDetail, mapPoint, pointInView, traceAstrolabePolyline,
   type AstrolabeHoverTarget, type AstrolabeReteSurface, type Layout, type ViewRect,
 } from "./astrolabe-canvas";
 
@@ -29,11 +29,20 @@ function isDrawn(geo: Geometry, pair: AstrolabePdPair, targets: readonly Astrola
     || (pair.metadata?.semanticId != null && object.id === pair.metadata.semanticId));
 }
 
-/** Unit normal away from the pole, which the natal ecliptic encloses in both
- * projections; mapPoint is a uniform scale, so it holds on screen too. */
-function outwardNormal(p: { x: number; y: number; tx: number; ty: number }): [number, number] {
+/** Unit screen normal on the outward side of the natal ecliptic. */
+function outwardNormal(p: { x: number; y: number; tx: number; ty: number }, layout: Layout): [number, number] {
   const nx = -p.ty, ny = p.tx;
-  return nx * p.x + ny * p.y < 0 ? [-nx, -ny] : [nx, ny];
+  const side = nx * p.x + ny * p.y < 0 ? -1 : 1;
+  if (!layout.wrap || !layout.project) return [nx * side, ny * side];
+  const [x, y] = layout.project(p.x, p.y);
+  const [tx, ty] = layout.project(p.x + p.tx * 1e-4, p.y + p.ty * 1e-4);
+  const [ox, oy] = layout.project(p.x + nx * side * 1e-4, p.y + ny * side * 1e-4);
+  const near = (offset: number) => offset - Math.round(offset / layout.wrap!.width) * layout.wrap!.width;
+  const dx = near(tx - x), dy = ty - y;
+  const len = Math.hypot(dx, dy);
+  if (!Number.isFinite(len) || len === 0) return [nx * side, ny * side];
+  const sign = -dy * near(ox - x) + dx * (oy - y) < 0 ? -1 : 1;
+  return [-dy * sign / len, dx * sign / len];
 }
 
 function inspectorForPair(pair: AstrolabePdPair): AstrolabeHoverTarget["inspector"] {
@@ -73,10 +82,10 @@ const degreesMinutes = (deg: number) => {
   return `${Math.floor(minutes / 60)}°${String(minutes % 60).padStart(2, "0")}′`;
 };
 
-function ringNormal(points: readonly AstrolabePoint[], i: number): [number, number] {
+function ringNormal(points: readonly AstrolabePoint[], i: number, layout: Layout): [number, number] {
   const [a, b] = [points[Math.max(0, i - 1)], points[Math.min(points.length - 1, i + 1)]];
   const d = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-  return outwardNormal({ ...points[i], tx: (b.x - a.x) / d, ty: (b.y - a.y) / d });
+  return outwardNormal({ ...points[i], tx: (b.x - a.x) / d, ty: (b.y - a.y) / d }, layout);
 }
 
 /** An aspect as it lies on the fixed natal ring: a solid arc in the point's
@@ -101,14 +110,14 @@ function paintRingArc(
   if (arc.points.length < 2) return;
   const ctx = draw.ctx;
   const [sx, sy] = mapPoint(layout, arc.points[0].x, arc.points[0].y);
-  const [nx, ny] = ringNormal(arc.points, 0);
+  const [nx, ny] = ringNormal(arc.points, 0, layout);
   ctx.save();
   ctx.globalAlpha = opacity;
   ctx.strokeStyle = color;
   ctx.lineWidth = width * 2;
   ctx.setLineDash([]);
   ctx.beginPath();
-  traceVisiblePolyline(ctx, arc.points.map((p) => mapPoint(layout, p.x, p.y)), view);
+  traceAstrolabePolyline(ctx, arc.points.map((p) => mapPoint(layout, p.x, p.y)), view, layout.wrap);
   if (pointInView(view, sx, sy, r * 1.5)) {
     ctx.moveTo(sx - nx * r * 1.5, sy - ny * r * 1.5);
     ctx.lineTo(sx + nx * r * 1.5, sy + ny * r * 1.5);
@@ -118,7 +127,7 @@ function paintRingArc(
   if (!glyph) return;
   const middle = Math.floor((arc.points.length - 1) / 2);
   const [mx, my] = mapPoint(layout, arc.points[middle].x, arc.points[middle].y);
-  const [ox, oy] = ringNormal(arc.points, middle);
+  const [ox, oy] = ringNormal(arc.points, middle, layout);
   const [gx, gy] = [mx + ox * (r * 2 + size * 0.7), my + oy * (r * 2 + size * 0.7)];
   if (!pointInView(view, gx, gy, size)) return;
   draw.text([gx, gy], glyph, { font: style.typography.fontSymbols, size, fill: color, opacity,
@@ -176,7 +185,7 @@ function paintSignificators(
     const opacity = focused ? 1 : detail.opacity;
     for (const { mark, symbol, label, ink } of marks) {
       const [mx, my] = mapPoint(layout, mark.x, mark.y);
-      const [nx, ny] = outwardNormal(mark);
+      const [nx, ny] = outwardNormal(mark, layout);
       const [ex, ey] = [mx - nx * tick, my - ny * tick];
       if (!pointInView(view, mx, my, tick)) continue;
       draw.line([[mx, my], [ex, ey]], { fill: ink, width: focused ? width * 2 : width, pixelSnap: false });
@@ -216,6 +225,8 @@ export function paintPdReprojection(
 ) {
   const overlay = geo.pdReprojection;
   if (!overlay || Math.abs(overlay.signedArc) < 1e-9) return;
+  // `width` already carries the zoom's line weight; dashes lengthen with it.
+  const connectorDash = scaleAstrolabeDash([...style.strokes.dashes.connector], astrolabeStrokeZoom(style, zoom));
   // Focus is exclusive, as aspect focus on the wheel: every significator mark
   // stays, but only the focused significator's nearest contacts draw. Until
   // its payload arrives, its in-orb rows stand in.
@@ -247,9 +258,9 @@ export function paintPdReprojection(
   ctx.strokeStyle = style.palette.ecliptic;
   ctx.lineWidth = width;
   ctx.globalAlpha = style.strokes.connectorOpacity;
-  ctx.setLineDash([...style.strokes.dashes.connector]);
+  ctx.setLineDash(connectorDash);
   ctx.beginPath();
-  traceVisiblePolyline(ctx, overlay.natalEcliptic.map((p) => mapPoint(layout, p.x, p.y)), view);
+  traceAstrolabePolyline(ctx, overlay.natalEcliptic.map((p) => mapPoint(layout, p.x, p.y)), view, layout.wrap);
   ctx.stroke();
   // The radix zodiac stays quiet: solid sign-start ticks across the fixed
   // circle, with sign glyphs fading in at the same close-up detail as below.
@@ -259,7 +270,7 @@ export function paintPdReprojection(
   for (const { start } of overlay.natalSigns ?? []) {
     const [sx, sy] = mapPoint(layout, start.x, start.y);
     if (!pointInView(view, sx, sy, tick)) continue;
-    const [nx, ny] = outwardNormal(start);
+    const [nx, ny] = outwardNormal(start, layout);
     ctx.moveTo(sx - nx * tick, sy - ny * tick);
     ctx.lineTo(sx + nx * tick, sy + ny * tick);
   }
@@ -269,7 +280,7 @@ export function paintPdReprojection(
     const gap = tick + detail.size * 0.7;
     for (const sign of overlay.natalSigns ?? []) {
       const [mx, my] = mapPoint(layout, sign.middle.x, sign.middle.y);
-      const [nx, ny] = outwardNormal(sign.middle);
+      const [nx, ny] = outwardNormal(sign.middle, layout);
       const [gx, gy] = [mx + nx * gap, my + ny * gap];
       if (!pointInView(view, gx, gy, detail.size)) continue;
       draw.text([gx, gy], sign.glyph, {
@@ -305,11 +316,10 @@ export function paintPdReprojection(
     ctx.strokeStyle = ink;
     ctx.lineWidth = width;
     ctx.globalAlpha = style.strokes.connectorOpacity * fade;
-    ctx.setLineDash([...style.strokes.dashes.connector]);
+    ctx.setLineDash(connectorDash);
     ctx.beginPath();
-    traceVisiblePolyline(ctx, pair.locus?.length
-      ? smoothLocus([[ax, ay], ...pair.locus.map((p) => mapPoint(layout, p.x, p.y)), [fx, fy]])
-      : [[ax, ay], [fx, fy]], view);
+    const locus: [number, number][] = [[ax, ay], ...(pair.locus ?? []).map((p) => mapPoint(layout, p.x, p.y)), [fx, fy]];
+    traceAstrolabePolyline(ctx, !layout.wrap && locus.length > 2 ? smoothLocus(locus) : locus, view, layout.wrap);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.globalAlpha = fade;

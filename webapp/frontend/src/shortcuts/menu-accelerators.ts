@@ -13,9 +13,13 @@ import {
   usesAppleShortcuts,
   type ShortcutChord,
 } from "@/lib/shortcut-display";
-import { getShellMenuStateSnapshot, resolveShellHost } from "@/lib/shell-host";
+import { getShellMenuStateSnapshot, resolveShellHost, shellMenuItemEnabled } from "@/lib/shell-host";
 
-export type MenuAccelerator = { id: string; chord: ShortcutChord };
+export type MenuAccelerator = {
+  id: string;
+  item: Exclude<NativeMenuNode, { type: "separator" | "submenu" }>;
+  chord: ShortcutChord;
+};
 
 /** Every daemon menu item with an accelerator the platform can offer. */
 export function collectMenuAccelerators(
@@ -31,7 +35,7 @@ export function collectMenuAccelerators(
     }
     if (!node.accelerator) return;
     const chord = parseAcceleratorChord(node.accelerator);
-    if (chord && chordAvailable(chord, apple)) accelerators.push({ id: node.id, chord });
+    if (chord && chordAvailable(chord, apple)) accelerators.push({ id: node.id, item: node, chord });
   };
   menus.forEach(visit);
   return accelerators;
@@ -87,7 +91,7 @@ export function useInPageMenuAccelerators(
         window.removeEventListener("keydown", finish);
         if (event.defaultPrevented) return;
         event.preventDefault();
-        const enabled = getShellMenuStateSnapshot().enabled[match.id] ?? isCommandEnabled(match.id);
+        const enabled = shellMenuItemEnabled(match.item, getShellMenuStateSnapshot(), isCommandEnabled);
         if (enabled) dispatch(match.id);
       };
       window.addEventListener("keydown", finish);

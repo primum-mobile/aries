@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type { DaemonWorkspaceState } from "@/stores/daemon-workspace-store";
+import type { ChartRenderSnapshot, SideBySideView } from "@/lib/chart/types";
 
 type RefreshState = Pick<DaemonWorkspaceState,
   "lastSessionChange" | "lastOptionsChange" | "steppedSnapshot" | "commandSnapshot">;
@@ -54,4 +55,25 @@ export function splitSnapshotForDocument(
   }
   return snapshot.document?.documentId === documentId ? snapshot
     : snapshot.sideBySideSnapshots?.[documentId] ?? null;
+}
+
+/** Label key for a pane whose view differs from the chart's own name: the
+ * ascensional view says so in the pane's chart pill. */
+export function splitPaneViewLabelKey(snapshot: ChartRenderSnapshot | null | undefined): "chartmenu.ascensional" | null {
+  return snapshot?.document?.chartPresentation?.coordinateMode === "ascensional" ? "chartmenu.ascensional" : null;
+}
+
+/** Corner edge a pane leaves out when both panes show one chart in two views:
+ * its info, place, overlays and house system are identical, so the left pane
+ * keeps the left corners and the right pane the right ones. Relationship panes
+ * show different charts and keep every corner. */
+export function splitHiddenCornerEdge(
+  view: SideBySideView,
+  side: "left" | "right",
+  snapshot: ChartRenderSnapshot | null | undefined,
+): "left" | "right" | null {
+  if (!view.leftDocumentId || view.leftDocumentId !== view.rightDocumentId) return null;
+  const kind = snapshot?.document?.compoundKind;
+  if (kind === "synastry" || kind === "composite_from_synastry") return null;
+  return side === "left" ? "right" : "left";
 }

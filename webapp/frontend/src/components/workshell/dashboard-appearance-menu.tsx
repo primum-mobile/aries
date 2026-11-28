@@ -12,11 +12,22 @@ import { useT } from "@/lib/i18n/i18n";
 /** The same daemon-owned display options as Settings → Appearance. */
 export function DashboardAppearanceMenu({ dashboard }: { dashboard: ChartDashboard }) {
   const t = useT();
-  const groups = [
+  // Biwheels, composite and Davison show the grid only.
+  const kind = dashboard.kind ?? "radix";
+  const allGroups = [
     [
-      { option: "dashboard_aspect_grid", label: "settings.dashboard.aspectGrid", checked: dashboard.modules.aspectGrid },
-      { option: "dashboard_grid_large", label: "settings.dashboard.aspectGridLarge", checked: Boolean(dashboard.gridLarge), disabled: !dashboard.modules.aspectGrid },
-      { option: "dashboard_grid_orbs", label: "settings.dashboard.aspectGridOrbs", checked: dashboard.gridOrbs, disabled: !dashboard.modules.aspectGrid },
+      // Outside radix charts the grid is the whole dashboard (Shift+Tab switches it).
+      ...(kind === "radix" ? [
+        { option: "dashboard_aspect_grid", label: "settings.dashboard.aspectGrid", checked: dashboard.modules.aspectGrid },
+      ] as const : []),
+      // A biwheel's grid takes the size its space allows, so it has no larger setting.
+      ...(kind === "biwheel" ? [] : [
+        { option: "dashboard_grid_large", label: "settings.dashboard.aspectGridLarge", checked: Boolean(dashboard.gridLarge), disabled: !dashboard.modules.aspectGrid },
+      ] as const),
+      // A biwheel shows orbs by themselves whenever its cells fit them.
+      ...(kind === "biwheel" ? [] : [
+        { option: "dashboard_grid_orbs", label: "settings.dashboard.aspectGridOrbs", checked: dashboard.gridOrbs, disabled: !dashboard.modules.aspectGrid },
+      ] as const),
       { option: "dashboard_grid_parallels", label: "settings.dashboard.aspectGridParallels", checked: dashboard.gridParallels !== false, disabled: !dashboard.modules.aspectGrid },
     ],
     [
@@ -29,6 +40,7 @@ export function DashboardAppearanceMenu({ dashboard }: { dashboard: ChartDashboa
       { option: "dashboard_moon_all_bodies", label: "settings.dashboard.moonAllBodies", checked: Boolean(dashboard.moonAllBodies), disabled: !dashboard.modules.moon },
     ],
   ] as const;
+  const groups = kind === "radix" ? allGroups : allGroups.slice(0, 1);
 
   return groups.map((items, index) => (
     <Fragment key={index}>

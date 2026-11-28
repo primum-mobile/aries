@@ -134,6 +134,8 @@ export interface ChartHouses {
 
 export interface ChartFortune extends DrawingPoint {
   longitude: number;
+  /** The engine's house position (1–12); omitted for an untimed chart. */
+  house?: number;
   glyph?: string;
   color?: string;
   degText?: string;
@@ -245,6 +247,7 @@ export interface OverlayInfoRow {
   glyphs: Array<{
     char: string;
     color?: string; // CSS color; optional override of palette.angles
+    colorRole?: string; // live `--morinus-*` role for `color`
     kind?: "planet" | "sign" | "aspect";
     seId?: number; // when kind = planet — picks color from palette
   }>;
@@ -438,6 +441,12 @@ export interface Chart {
     showHouses?: boolean;
     /** Daemon-owned house-line capability, including angles-only comparisons. */
     houseLinesAvailable?: boolean;
+    /** "None" house system: 0° Aries fixed on the left, angles not drawn. */
+    fixedZodiacWheel?: boolean;
+    /** "Birth time unknown": angles, Lots, houses and clock-bound techniques are unavailable for this chart. */
+    timeUnknown?: boolean;
+    /** Untimed chart only: the Moon's longitudes at local 00:00 and 24:00 of its date (chart zodiac); the forward arc is its possible positions. */
+    moonDayRange?: { start: number; end: number };
     showOuterHouseLines?: boolean;
     showPositions?: boolean;
     showPositionMinutes?: boolean;
@@ -457,6 +466,7 @@ export interface Chart {
     multiwheelShowPositions?: boolean;
     multiwheelShowMinutes?: boolean;
     multiwheelUseSignColors?: boolean;
+    biwheelStyle?: "standard" | "classic" | "hamburg";
     multiwheelShowAngleLabels?: boolean;
     multiwheelSignColors?: string[];
     selectedTermSet?: number;
@@ -493,6 +503,8 @@ export interface ChartPresentation {
   schemaVersion: 1;
   revision: number;
   coordinateMode: "zodiacal" | "ascensional";
+  /** How a single wheel is drawn; the daemon sends squareChart while it applies. */
+  chartDrawing?: "wheel" | "square";
   convention: "aries-mdo-asc0-ic90-dsc180-mc270";
   showEquatorialSigns: boolean;
   readout: "mdo-quadrant" | "absolute" | "equatorial-signs";
@@ -500,6 +512,7 @@ export interface ChartPresentation {
     "drawAspects" | "houses" | "positions" | "information" | "planetarydayhour" |
     "housesystem" | "showlof" | "showvertex" | "showprenatalsyzygy" | "showprenataleclipse", boolean
   >> & { showfixstars?: number };
+  squareLayerOverrides?: Record<string, boolean>;
 }
 
 export interface AscensionalScenePoint {
@@ -543,6 +556,27 @@ export interface AscensionalScene {
     ramc: number; geographicLatitude: number; sourceJd: number;
     ayanamshaOffset: number; points?: AscensionalScenePoint[];
   }>;
+  /** PDs-in-Chart terrestrial wheel, `subprimarydir` Both, no row: the
+   * zodiacal conjunctions near the current arc (daemon
+   * `ascensional_scene.zodiacal_ghosts`). Absent when there are none. */
+  zodiacalGhosts?: ZodiacalGhosts;
+}
+
+export interface ZodiacalGhostPoint {
+  id: string;
+  /** "primary" = fixed radix ring, "outer" = moving ring. */
+  chartRole: string;
+  semanticKey: string;
+  role: "promissor" | "significator";
+  drawingAngle: number;
+  glyph: string;
+  glyphFont: "morinus" | "text";
+}
+
+export interface ZodiacalGhosts {
+  points: ZodiacalGhostPoint[];
+  /** The localized "Z" mark; absent when it has no text. */
+  mark?: string;
 }
 
 export interface SnapshotDocumentMeta {
@@ -656,9 +690,25 @@ export type ChartDashboardMoon = {
 
 export type ChartDashboardModules = { aspectGrid: boolean; declination: boolean; moon: boolean };
 
+/** Which dashboard a chart view has (daemon `chart_dashboard.dashboard_kind`):
+ * radix (every module, Tab), relationship (composite/Davison: the triangle
+ * grid), biwheel (the cross grid between the two rings). */
+export type ChartDashboardKind = "radix" | "relationship" | "biwheel";
+
+/** Biwheel cross grid: rows are the inner chart's grid bodies (`bodies`),
+ * columns the outer chart's same bodies; cells keyed `planet:<inner>:planet:<outer>`. */
+export type ChartDashboardCross = {
+  innerName: string;
+  outerName: string;
+  outer: ChartDashboardBody[];
+  cells: Record<string, ChartDashboardCell>;
+};
+
 export interface ChartDashboard {
-  /** Singleton (radix-only) chart: Tab switches the dashboard. */
+  /** The view has a dashboard: Shift+Tab switches it (Tab too on radix charts). */
   eligible: boolean;
+  /** Absent on older payloads: radix. */
+  kind?: ChartDashboardKind;
   enabled: boolean;
   modules: ChartDashboardModules;
   gridOrbs: boolean;
@@ -677,6 +727,8 @@ export interface ChartDashboard {
   /** Present only while the dashboard shows. */
   bodies?: ChartDashboardBody[];
   grid?: { cells: Record<string, ChartDashboardCell> };
+  /** Biwheel only, in place of `grid`. */
+  cross?: ChartDashboardCross;
   declination?: {
     obliquity: number;
     points: Array<{ planet: number; declination: number }>;
@@ -688,6 +740,11 @@ export interface ChartDashboard {
 
 export interface ChartRenderSnapshot {
   dashboard?: ChartDashboard | null;
+  /** What Tab does on this view (daemon `_tab_action`); null: nothing. */
+  tabAction?: string | null;
+  /** Present only while the view draws the chart as the square figure (a
+   * single timed zodiacal wheel). Absent: the wheel draws round. */
+  squareChart?: import("@/lib/daemon/client").SquareChartData | null;
   ascensionalScene?: AscensionalScene;
   /** Both visible panes are exported from one committed daemon state. */
   viewSide?: "left" | "right";

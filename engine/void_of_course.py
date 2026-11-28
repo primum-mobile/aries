@@ -229,14 +229,31 @@ def chart_sky(chrt, bodies):
     Compare every participating body; an unchanged Moon alone does not prove
     that the remaining positions belong to this astronomical sky.
     """
+    import untimed_chart
+    if untimed_chart.technique_unsupported_reason(chrt, "void_of_course"):
+        # Birth time unknown: the void state depends on the hour; unavailable.
+        return None
     context = EphemerisContext.for_chart(chrt, ephe_path=common.get_ephe_path())
     jd = float(chrt.time.jd)
-    for body in (astrology.SE_MOON, *bodies):
+    return extend_sky(chrt, (jd, context), (astrology.SE_MOON, *bodies))
+
+
+def extend_sky(chrt, sky, bodies):
+    """``sky`` (from chart_sky) when ``bodies`` too are the chart's own sky.
+
+    chart_sky(chrt, a + b) equals extend_sky(chrt, chart_sky(chrt, a), b):
+    the same per-body checks in the same order, so a caller that needs two
+    body sets checks the shared ones once.
+    """
+    if sky is None:
+        return None
+    jd, context = sky
+    for body in bodies:
         actual = _state(context, jd, body)[0]
         displayed = float(chrt.get_planet_body(body).data[0])
         if abs((actual - displayed + 180.0) % 360.0 - 180.0) > 1e-5:
             return None
-    return jd, context
+    return sky
 
 
 def for_chart(chrt, options=None):
@@ -253,6 +270,87 @@ def for_chart(chrt, options=None):
         return VoidCourseState(policy, None)
     jd, context = sky
     return calculate(jd, policy, context)
+
+
+# A void state holds between the events that switch it, so a time step inside
+# one stretch reuses the stretch instead of searching again. calculate(t):
+#   Hellenistic: not void iff some contact c has T_c < t < c, T_c being when
+#     the Moon stood 30 degrees behind its position at c (within LUNAR_30_DAYS);
+#   modern: not void iff some contact c has (ingress before c) < t < c;
+#   Lilly: applying iff some residual lies in [-moiety, 0], the Moon being the
+#     faster body; entries (residual -moiety) and perfections switch it.
+# Contacts are the same Moon-to-target ASPECTS calculate() searches, so the
+# state is constant between consecutive events of {contacts, T_c / ingresses
+# / moiety entries}. Each stretch keeps VOID_BRACKET_MARGIN clear of either
+# event (solver roots and calculate's TIME_EPS live far inside it); a moment
+# outside every stored stretch is calculated fresh. The answer at the moment
+# that found a stretch is calculate()'s own, so a stretch never disagrees
+# with a fresh calculation anywhere inside it.
+VOID_BRACKET_MARGIN = 1e-5  # days, about a second
+VOID_BRACKET_BEFORE = 1.0   # days searched before the moment
+VOID_BRACKET_AFTER = 6.0    # days searched after it
+LUNAR_30_DAYS = 4.0         # bounds 30 degrees of lunar travel (calculate)
+VOID_BRACKET_KEYS = 16      # (policy, context) pairs kept
+VOID_BRACKET_SPANS = 8      # stretches kept per pair
+_VOID_BRACKETS: "OrderedDict[tuple, list]" = OrderedDict()
+_VOID_BRACKETS_LOCK = threading.Lock()
+
+
+def _void_bracket(jd, policy, context):
+    """(start, end) around ``jd`` over which calculate().is_void is constant."""
+    if context.flags & (astrology.SEFLG_HELCTR | astrology.SEFLG_BARYCTR):
+        return None  # the Moon is not the fast, never-retrograde body there
+    targets = MODERN_PLANETS if policy == MODERN else TRADITIONAL
+    lo, hi = jd - VOID_BRACKET_BEFORE, jd + VOID_BRACKET_AFTER
+    contacts = _contacts(context, targets, lo, hi)
+    events = list(contacts)
+    complete_hi = hi
+    if policy == HELLENISTIC:
+        # Every T in [lo, hi - 4] belongs to a contact in [lo, hi]. A pass of
+        # one of these longitudes that is no T only adds a harmless event.
+        behind = sorted({(_state(context, c, astrology.SE_MOON)[0] - 30.0) % 360.0
+                         for c in contacts})
+        if behind:
+            events.extend(hit.jd_ut for hit in api.search_longitude_transits(
+                astrology.SE_MOON, lo, hi, behind, context=context,
+            ))
+        complete_hi = hi - LUNAR_30_DAYS
+    elif policy == LILLY:
+        for body in targets:
+            allowance = (LILLY_ORBS[astrology.SE_MOON] + LILLY_ORBS[body]) / 2.0
+            events.extend(_contacts(context, (body,), lo, hi, -allowance))
+    else:
+        events.extend(_ingresses(context, lo, hi))
+    start = max([lo, *(e for e in events if e <= jd)]) + VOID_BRACKET_MARGIN
+    end = min([complete_hi, *(e for e in events if e > jd)]) - VOID_BRACKET_MARGIN
+    return (start, end) if start <= jd <= end else None
+
+
+def is_void_at(jd, policy, context):
+    """``calculate(jd, policy, context).is_void``, reusing a known stretch."""
+    jd, policy = float(jd), normalize_policy(policy)
+    key = (policy, context)
+    with _VOID_BRACKETS_LOCK:
+        spans = _VOID_BRACKETS.get(key)
+        if spans is not None:
+            _VOID_BRACKETS.move_to_end(key)
+            for start, end, value in spans:
+                if start <= jd <= end:
+                    return value
+    value = calculate(jd, policy, context).is_void
+    try:
+        bracket = _void_bracket(jd, policy, context)
+    except (ValueError, RuntimeError):
+        bracket = None
+    if bracket is not None:
+        with _VOID_BRACKETS_LOCK:
+            spans = _VOID_BRACKETS.setdefault(key, [])
+            _VOID_BRACKETS.move_to_end(key)
+            spans.insert(0, (bracket[0], bracket[1], value))
+            del spans[VOID_BRACKET_SPANS:]
+            while len(_VOID_BRACKETS) > VOID_BRACKET_KEYS:
+                _VOID_BRACKETS.popitem(last=False)
+    return value
 
 
 @dataclass(frozen=True)

@@ -9,6 +9,7 @@ import { KeyRound, LoaderCircle, Monitor, RefreshCw, Trash2 } from "lucide-react
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useLocale, useT } from "@/lib/i18n/i18n";
+import { formatDateTimeMedium } from "@/lib/i18n/locale-format";
 import {
   activateLicense,
   deactivateLicense,
@@ -65,7 +66,7 @@ export function LicenseManagementPanel({
   const [busy, setBusy] = React.useState<string | null>("load");
 
   const dateFormatter = React.useMemo(
-    () => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }),
+    () => ({ format: (date: Date) => formatDateTimeMedium(date, locale) }),
     [locale],
   );
 

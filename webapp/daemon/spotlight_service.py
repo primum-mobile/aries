@@ -8,6 +8,7 @@ import datetime
 import re
 from typing import Any, Optional
 
+import dateformat
 import datetime_parser
 import geonames
 import localcities
@@ -15,7 +16,7 @@ import localcities
 from webapp.daemon.chart_picker_service import chart_picker_service
 from webapp.daemon.chart_service import chart_snapshot_service
 from webapp.daemon.editor_service import editor_service
-from webapp.daemon.workspace_service import workspace_service
+from webapp.daemon.workspace_service import WorkspaceService, workspace_service
 from webapp.frontend.scripts import export_chart_json
 from engine import chart_factory
 from engine.geo_coordinates import parse_coordinate_pair
@@ -45,7 +46,7 @@ class SpotlightService:
         if pair is not None:
             return pair
 
-        parsed = datetime_parser.parse_spotlight(query)
+        parsed = self._parse(query)
         has_temporal = self._parsed_has_temporal(parsed)
         location_only = bool(
             parsed is not None
@@ -109,7 +110,7 @@ class SpotlightService:
                 record_index=chart_ref.get("recordIndex"),
             )
 
-        parsed = datetime_parser.parse_spotlight(query)
+        parsed = self._parse(query)
         if parsed is None:
             raise ValueError("spotlight input did not resolve")
         if place is not None:
@@ -158,6 +159,13 @@ class SpotlightService:
         )
 
     @staticmethod
+    def _parse(query: str) -> Optional[datetime_parser.ParsedDateTime]:
+        # An ambiguous pair like 9 5 follows the date-format setting.
+        options = getattr(chart_snapshot_service, "options", None)
+        month_first = dateformat.date_convention_from_options(options) == dateformat.DATE_CONVENTION_MDY
+        return datetime_parser.parse_spotlight(query, month_first=month_first)
+
+    @staticmethod
     def _none() -> dict[str, Any]:
         return {
             "kind": "none",
@@ -187,6 +195,9 @@ class SpotlightService:
 
         actions = self._action_specs(parsed)
         default_action = self._default_action(parsed, actions)
+        can_confirm = bool(default_action)
+        if can_confirm and default_action == "current" and parsed.location_query and coordinates is None:
+            can_confirm = self._has_local_location_hit(parsed.location_query)
         return {
             "kind": "datetime",
             "primary": primary,
@@ -195,7 +206,7 @@ class SpotlightService:
             "parsed": self._serialize_parsed(parsed),
             "actions": actions,
             "defaultAction": default_action,
-            "canConfirm": bool(default_action),
+            "canConfirm": can_confirm,
         }
 
     def _match_chart_pair(self, query: str) -> Optional[dict[str, Any]]:
@@ -356,7 +367,8 @@ class SpotlightService:
         active = self._active_document_summary()
         if self._targets_active_steppable_chart(parsed, active):
             actions.append({"id": "current", "label": mtexts.txts.get("CurrentChart", "Current Chart")})
-        if not self._parsed_has_temporal(parsed):
+        # An offset ("+3d") only moves the chart on screen; it opens nothing.
+        if parsed.relative or not self._parsed_has_temporal(parsed):
             return actions
         actions.append({"id": "radix", "label": mtexts.txts.get("Radix", "Radix")})
         actions.append({"id": "horary", "label": mtexts.txts.get("Horary", "Horary")})
@@ -628,7 +640,10 @@ class SpotlightService:
         if active is None or not self._can_update_current_chart(parsed):
             return False
         try:
-            if active.get("launcherKind") in ("astrolabe", "ephemeris"):
+            # A preference read (class-level): which views keep their own cursor.
+            if active.get("launcherKind") in WorkspaceService.spotlight_own_cursor_kinds():
+                if parsed.relative:
+                    return False
                 return bool(workspace_service.spotlight_current_supported(
                     temporal=self._parsed_has_temporal(parsed) and not parsed.location_query,
                 ))
@@ -638,6 +653,8 @@ class SpotlightService:
 
     @staticmethod
     def _can_update_current_chart(parsed: datetime_parser.ParsedDateTime) -> bool:
+        if parsed.relative:
+            return True
         # A complete datetime creates a new chart, even when a place is supplied.
         if parsed.has_date and parsed.has_time:
             return False
@@ -657,7 +674,7 @@ class SpotlightService:
     def _parsed_has_temporal(parsed: Optional[datetime_parser.ParsedDateTime]) -> bool:
         if parsed is None:
             return False
-        if parsed.has_date or parsed.has_time:
+        if parsed.has_date or parsed.has_time or parsed.relative:
             return True
         return any(
             getattr(parsed, attr, None) is not None
@@ -677,6 +694,7 @@ class SpotlightService:
             "locationQuery": parsed.location_query,
             "hasDate": parsed.has_date,
             "hasTime": parsed.has_time,
+            "relative": [[unit, int(delta)] for unit, delta in parsed.relative],
         }
 
     @staticmethod
@@ -741,6 +759,13 @@ class SpotlightService:
         if hit is None:
             return display_query
         return self._location_label(hit, display_query=display_query, state_hint=state_hint)
+
+    def _has_local_location_hit(self, query: str) -> bool:
+        try:
+            _, _, hit, _ = self._resolve_location_hit(query)
+        except Exception:
+            return False
+        return hit is not None
 
     def _needs_exact_place_search(self, query: str) -> bool:
         normalized = localcities.normalize_text(query)

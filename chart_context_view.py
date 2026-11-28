@@ -138,7 +138,7 @@ def _format_runtime_status_datetime(ctx, options=None):
 	elif t.zt == chart.Time.LOCALMEAN or t.zt == chart.Time.LOCALAPPARENT:
 		ztxt = mtexts.txts['LC']
 	try:
-		month_name = common.common.months[m - 1]
+		month_name = common.common.months_day[m - 1]
 	except Exception:
 		month_name = str(m).zfill(2)
 	date_txt = dateformat.date_text_named_month(

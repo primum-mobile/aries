@@ -5,6 +5,7 @@ import astrology
 import common
 import houses
 import planets
+import untimed_chart
 import util
 
 
@@ -41,6 +42,9 @@ def _body_longitude(chrt, body_id):
 def exact_asc_conjunction_hits(radix, moving_chart, planet_ids=None, orb=EXACT_ASC_CONJUNCTION_ORB):
 	if radix is None or moving_chart is None:
 		return ()
+	if not untimed_chart.angle_points_supported(radix):
+		# Birth time unknown: the radix Asc is unsupported, never a target.
+		return ()
 
 	try:
 		asc_lon = radix.houses.ascmc[houses.Houses.ASC]
@@ -67,7 +71,12 @@ def selected_step_alert_metrics(radix, moving_chart, options, orb=EXACT_ASC_CONJ
 	hits = {}
 	proms = getattr(options, 'stepalerts_promplanets', ())
 	sig_planets = getattr(options, 'stepalerts_sigplanets', ())
-	sig_angles = getattr(options, 'stepalerts_sigangles', ())
+	# Angle targets of an untimed radix are unsupported. Masked here at read
+	# time; the global stepalerts_sigangles selection is never rewritten.
+	sig_angles = (
+		getattr(options, 'stepalerts_sigangles', ())
+		if untimed_chart.angle_points_supported(radix) else ()
+	)
 
 	for mover_slot, mover_body_id in enumerate(STEP_ALERT_BODY_IDS):
 		if mover_slot >= len(proms) or not proms[mover_slot]:

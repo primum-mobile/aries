@@ -1,29 +1,46 @@
 // Copyright (C) 2026 Max Lange
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Graphic Ephemeris block store: the one loader for everything time-indexed
-// the plate draws. Decoded calendar-month blocks keyed by (dataKey, month),
-// one longitude-station layer per calendar year, and registered year layers
-// (planet contacts, each radix's crossings) keyed by their own layer key.
-// Views declare the time range they show (where a step is heading) and the
-// year layers they draw. Two tiers: curves (the month series) always load
-// first, heading then ahead then behind, and gate steps; overlays (each
-// month's marks, station years, year layers) load once the range holds
-// still. Contiguous months batch into one request, a few requests are in
-// flight across every kind (overlays never take the last slot), and an LRU
-// byte budget evicts what no view needs. Paint never waits: it draws
-// whatever is resident and repaints when data lands.
+// Graphic Ephemeris block store: the one loader for the time-indexed data
+// the plate fetches. Decoded calendar-month blocks keyed by (dataKey, month)
+// and one longitude-station layer per calendar year. Rings (radix crossings)
+// and planet contacts are derived from the resident curves
+// (ephemeris-derived.ts) and never fetched.
+// Views declare the time range they show (where a step is heading). Two
+// tiers: curves (the month series) always load first, heading then ahead
+// then behind, and gate steps; overlays (each month's marks, station years)
+// load once the range holds still. The eclipse index (one request per
+// decade: every eclipse lunation, exactly as the month's marks carry it) is
+// tiny and loads ahead of the curves without waiting, so an eclipse shows
+// with its curves however late the marks come. Contiguous months batch into one
+// request, a few requests are in flight across every kind (overlays never
+// take the last slot), and an LRU byte budget evicts what no view needs.
+// Paint never waits: it draws whatever is resident and repaints when data
+// lands.
 // After a data-key change the old blocks stay drawable until the new key
 // covers the visible range: one loader for the plate.
+// Asteroid curves ride the same months: each view names the asteroids it
+// shows (setAsteroids); curve requests ask for them, and a resident month
+// missing one gets its rows alone (the asteroid tier, right after that
+// view's curves), merged into the block in place, so a pick only adds rows
+// and never refetches or blanks what is drawn.
 
-import type { EphemerisBlocksWire, EphemerisYearStationsWire } from "@/lib/daemon/client";
+import type {
+  EphemerisBlocksWire,
+  EphemerisEclipsesWire,
+  EphemerisLunation,
+  EphemerisYearStationsWire,
+} from "@/lib/daemon/client";
 
 import { monthIndexOfJd, monthIndexYearMonth } from "./ephemeris-camera";
 import {
   decodeEphemerisBlocks,
+  decodeEphemerisEclipses,
   decodeEphemerisStationYear,
+  mergeEphemerisAsteroidRows,
   mergeEphemerisMarks,
   type EphemerisBlock,
+  type EphemerisEclipseSpan,
   type EphemerisStationYear,
 } from "./ephemeris-wire";
 
@@ -33,24 +50,25 @@ export type EphemerisBlockFetchers = Readonly<{
   fetchStationYear: (year: number, signal: AbortSignal) => Promise<EphemerisYearStationsWire>;
   /** The curves alone. With it the camera steps on curves and the marks
    * follow as an overlay tier; without it a block carries both. */
-  fetchSeries?: (year: number, month: number, count: number, signal: AbortSignal) => Promise<EphemerisBlocksWire>;
+  fetchSeries?: (
+    year: number, month: number, count: number, signal: AbortSignal, asteroids?: readonly number[],
+  ) => Promise<EphemerisBlocksWire>;
+  /** The rows of `asteroids` alone, merged into resident months. Without it
+   * a pick waits for the months' next curve request. */
+  fetchAsteroidRows?: (
+    year: number, month: number, count: number, asteroids: readonly number[], signal: AbortSignal,
+  ) => Promise<EphemerisBlocksWire>;
+  /** The eclipse index of `count` calendar years from `year`. With it a
+   * month's eclipses paint (and hit) before its marks land. */
+  fetchEclipses?: (year: number, count: number, signal: AbortSignal) => Promise<EphemerisEclipsesWire>;
 }>;
 
-/** A view's visible time range, its last pan direction (-1 earlier, 1
- * later) and the year layers it draws over that range. */
+/** A view's visible time range and its last pan direction (-1 earlier, 1
+ * later). */
 export type EphemerisInterest = Readonly<{
   startJd: number;
   endJd: number;
   panDirection: -1 | 0 | 1;
-  layers?: readonly string[];
-}>;
-
-/** A year layer: rows per calendar year from one daemon route. `decode`
- * returns null to refuse a response (computed for another key); a refusal
- * backs off like a failed fetch. */
-export type EphemerisYearLayerSpec = Readonly<{
-  fetchYear: (year: number, signal: AbortSignal) => Promise<unknown>;
-  decode: (wire: unknown) => readonly unknown[] | null;
 }>;
 
 export type EphemerisMonthWindow = Readonly<{
@@ -63,7 +81,7 @@ export type EphemerisMonthWindow = Readonly<{
 }>;
 
 export type EphemerisFetchSample = Readonly<{
-  kind: "blocks" | "marks" | "stations" | "layer";
+  kind: "blocks" | "marks" | "asteroids" | "stations" | "eclipses";
   label: string;
   wireBytes: number;
   residentBytes: number;
@@ -77,7 +95,7 @@ export type EphemerisStoreOptions = Readonly<{
   /** Margin on each side as a fraction of the visible months (at least one). */
   marginFraction?: number;
   /** How long the view range must stay put before overlay work (marks,
-   * stations, year layers) starts; see OVERLAY_SETTLE_MS. */
+   * stations) starts; see OVERLAY_SETTLE_MS. */
   settleMs?: number;
   /** First retry delay after a failed fetch; doubles up to `retryMaxMs`. */
   retryMinMs?: number;
@@ -94,21 +112,31 @@ export type EphemerisFrameData = Readonly<{
   /** Resident blocks over the range, ascending; gaps are simply missing. */
   blocks: readonly EphemerisBlock[];
   stationYears: readonly EphemerisStationYear[];
+  /** The eclipse index's rows over the range (ascending) for months whose
+   * marks are not resident: exact daemon rows, so they paint and hit like
+   * the marks' own, which take over once the month's marks land (never
+   * both). Absent from hand-built frames. */
+  eclipses?: readonly EphemerisLunation[];
 }>;
 
 export type EphemerisRequestPlan =
   | Readonly<{ kind: "blocks"; startIndex: number; count: number }>
   | Readonly<{ kind: "marks"; startIndex: number; count: number }>
+  | Readonly<{ kind: "asteroids"; startIndex: number; count: number }>
   | Readonly<{ kind: "stations"; year: number }>
-  | Readonly<{ kind: "layer"; layerId: string; year: number }>;
+  | Readonly<{ kind: "eclipses"; year: number }>;
 
 type PlanGroup =
   | Readonly<{ kind: "blocks"; months: readonly number[] }>
   | Readonly<{ kind: "marks"; months: readonly number[] }>
+  | Readonly<{ kind: "asteroids"; months: readonly number[] }>
   | Readonly<{ kind: "stations"; years: readonly number[] }>
-  | Readonly<{ kind: "layer"; layerId: string; years: readonly number[] }>;
+  | Readonly<{ kind: "eclipses"; decades: readonly number[] }>;
 
-type WantedFn = (kind: "blocks" | "marks" | "stations" | "layer", id: number, layerId?: string) => boolean;
+type WantedFn = (kind: "blocks" | "marks" | "asteroids" | "stations" | "eclipses", id: number) => boolean;
+
+/** Calendar years per eclipse index request: about 45 rows, 13 kB. */
+export const EPHEMERIS_ECLIPSE_SPAN_YEARS = 10;
 
 export const EPHEMERIS_MAX_BATCH_MONTHS = 24;
 /** Months per request by default: one year step's worth, so the year a step
@@ -119,7 +147,7 @@ const DEFAULT_MAX_IN_FLIGHT = 3;
 /** After a data-key switch, wait this long for the new key's stations once
  * its curves cover the view, then swap without them. */
 const STATION_SWAP_GRACE_MS = 1200;
-/** Overlay work (marks, station letters, year layers) waits until the view
+/** Overlay work (marks, station letters) waits until the view
  * range has held still this long. Longer than the key-repeat delay, so a
  * held arrow's first repeat does not find slow overlay requests queued in
  * the daemon in front of the next curves; short enough that a released
@@ -127,9 +155,6 @@ const STATION_SWAP_GRACE_MS = 1200;
 const OVERLAY_SETTLE_MS = 250;
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 30_000;
-/** Resident estimate of one decoded year-layer row (a small frozen object). */
-const LAYER_ROW_BYTES = 64;
-const LAYER_YEAR_OVERHEAD_BYTES = 256;
 const MIN_MARGIN_MONTHS = 12;
 /** Over budget, evict down to this fraction of it, so eviction runs rarely
  * and in batches rather than on every insert at the edge of a burst. */
@@ -173,6 +198,21 @@ function yearsOf(months: readonly number[]): number[] {
   return years;
 }
 
+/** First year of the eclipse index span holding `year`. */
+export function ephemerisEclipseSpanYear(year: number): number {
+  return Math.floor(year / EPHEMERIS_ECLIPSE_SPAN_YEARS) * EPHEMERIS_ECLIPSE_SPAN_YEARS;
+}
+
+/** Eclipse index spans of a month list, in its order (nearest first). */
+function decadesOf(months: readonly number[]): number[] {
+  const decades: number[] = [];
+  for (const year of yearsOf(months)) {
+    const decade = ephemerisEclipseSpanYear(year);
+    if (!decades.includes(decade)) decades.push(decade);
+  }
+  return decades;
+}
+
 /** Turn priority groups into requests: each group's wanted months become
  * contiguous runs of at most `maxBatch`, ordered by their best priority. */
 export function planEphemerisRequests(
@@ -183,26 +223,18 @@ export function planEphemerisRequests(
   const plan: EphemerisRequestPlan[] = [];
   const planned = new Set<string>();
   for (const group of groups) {
-    if (group.kind === "layer") {
-      for (const year of group.years) {
-        const id = `l${group.layerId}\u0001${year}`;
-        if (planned.has(id) || !wanted("layer", year, group.layerId)) continue;
+    if (group.kind === "stations" || group.kind === "eclipses") {
+      const kind = group.kind;
+      for (const year of kind === "stations" ? group.years : group.decades) {
+        const id = `${kind === "stations" ? "s" : "e"}${year}`;
+        if (planned.has(id) || !wanted(kind, year)) continue;
         planned.add(id);
-        plan.push({ kind: "layer", layerId: group.layerId, year });
-      }
-      continue;
-    }
-    if (group.kind === "stations") {
-      for (const year of group.years) {
-        const id = `s${year}`;
-        if (planned.has(id) || !wanted("stations", year)) continue;
-        planned.add(id);
-        plan.push({ kind: "stations", year });
+        plan.push({ kind, year });
       }
       continue;
     }
     const tier = group.kind;
-    const prefix = tier === "marks" ? "m" : "b";
+    const prefix = tier === "marks" ? "m" : tier === "asteroids" ? "a" : "b";
     const priority = new Map<number, number>();
     group.months.forEach((index, order) => {
       if (!planned.has(`${prefix}${index}`) && !priority.has(index) && wanted(tier, index)) priority.set(index, order);
@@ -232,11 +264,10 @@ type Pending = {
   controller: AbortController;
   dataKey: string;
   ids: string[];
-  /** Curves gate the camera; overlays (marks, stations, layers) fill in. */
+  /** Curves gate the camera; overlays (marks, stations) fill in. */
   overlay: boolean;
-  /** Year-layer requests: the layer and the layer key they were sent under. */
-  layerId?: string;
-  layerKey?: string;
+  /** The asteroids a curve or asteroid request asked for. */
+  asteroids: readonly number[];
 };
 
 type Interested = {
@@ -244,25 +275,22 @@ type Interested = {
   window: EphemerisMonthWindow;
   first: number;
   last: number;
-  layers: readonly string[];
 };
 
 /** One resident entry in LRU order (a Map in insertion order: least
  * recently used first; touch = delete + re-set). */
-type LruEntry = Readonly<{ bytes: number; dataKey: string; kind: "block" | "stations" | "layer" }>;
+type LruEntry = Readonly<{ bytes: number; dataKey: string; kind: "block" | "stations" | "eclipses" }>;
 
 type FrameMemo = { key: string | null; first: number; last: number; revision: number; data: EphemerisFrameData };
 type ResidentMemo = { revision: number; resident: boolean };
-type LayerState = { spec: EphemerisYearLayerSpec; key: string; asked: Set<number> };
-type LayerRowsMemo = { key: string; years: string; revision: number; rows: readonly unknown[] };
 
 const blockId = (dataKey: string, index: number) => `${dataKey}|${index}`;
 const marksId = (dataKey: string, index: number) => `${dataKey}|m${index}`;
+const asteroidsId = (dataKey: string, index: number) => `${dataKey}|a${index}`;
+const NO_ASTEROIDS: readonly number[] = Object.freeze([]);
 const yearId = (dataKey: string, year: number) => `${dataKey}|y${year}`;
-const layerYearId = (layerId: string, layerKey: string, year: number) => `L${layerId}\u0001${layerKey}\u0001${year}`;
-const EMPTY_ROWS: readonly unknown[] = Object.freeze([]);
-const sameLayers = (a: readonly string[], b: readonly string[]) =>
-  a.length === b.length && a.every((id, i) => id === b[i]);
+const eclipseId = (dataKey: string, decade: number) => `${dataKey}|e${decade}`;
+const NO_ECLIPSES: readonly EphemerisLunation[] = Object.freeze([]);
 const NO_KEY = "\u0000";
 const queueTask =
   typeof queueMicrotask === "function" ? queueMicrotask : (task: () => void) => void Promise.resolve().then(task);
@@ -283,10 +311,7 @@ export class EphemerisBlockStore {
 
   private readonly blocks = new Map<string, EphemerisBlock>();
   private readonly years = new Map<string, EphemerisStationYear>();
-  /** Registered year layers and their decoded rows per (layer, key, year). */
-  private readonly layers = new Map<string, LayerState>();
-  private readonly layerYears = new Map<string, readonly unknown[]>();
-  private readonly layerRowsMemo = new Map<string, LayerRowsMemo>();
+  private readonly eclipseSpans = new Map<string, EphemerisEclipseSpan>();
   /** Every resident block and station year, least recently used first. */
   private readonly lru = new Map<string, LruEntry>();
   private readonly pending = new Set<Pending>();
@@ -295,6 +320,9 @@ export class EphemerisBlockStore {
   private retryPruneAt = RETRY_PRUNE_MIN;
   /** Views in recency order (most recently declared last). */
   private readonly interests = new Map<string, Interested>();
+  /** The asteroids each view shows, and their union (ascending). */
+  private readonly asteroidWants = new Map<string, readonly number[]>();
+  private asteroids: readonly number[] = NO_ASTEROIDS;
   private lastInterestId: string | null = null;
   private readonly listeners = new Set<() => void>();
   private notifyQueued = false;
@@ -347,102 +375,14 @@ export class EphemerisBlockStore {
     return this.lastError;
   }
 
-  stats(): { residentBytes: number; blocks: number; stationYears: number; layerYears: number; inFlight: number } {
+  stats(): { residentBytes: number; blocks: number; stationYears: number; eclipseSpans: number; inFlight: number } {
     return {
       residentBytes: this.residentBytes,
       blocks: this.blocks.size,
       stationYears: this.years.size,
-      layerYears: this.layerYears.size,
+      eclipseSpans: this.eclipseSpans.size,
       inFlight: this.pending.size,
     };
-  }
-
-  /** Register a year layer once (later calls keep the first spec). */
-  defineYearLayer(layerId: string, spec: EphemerisYearLayerSpec): void {
-    if (!this.layers.has(layerId)) this.layers.set(layerId, { spec, key: "", asked: new Set() });
-  }
-
-  /** The layer's identity (e.g. radix point set + data key); "" disables it.
-   * A new key aborts the layer's requests under the old one; old rows stay
-   * in the LRU (a quick return is warm) but are never drawn. */
-  setLayerKey(layerId: string, key: string): void {
-    const layer = this.layers.get(layerId);
-    if (!layer || layer.key === key) return;
-    layer.key = key;
-    layer.asked.clear();
-    this.pinnedDirty = true;
-    this.revision += 1;
-    this.pump();
-    this.notify();
-  }
-
-  layerKey(layerId: string): string {
-    return this.layers.get(layerId)?.key ?? "";
-  }
-
-  /** Ask for layer years outside any view's range (an export, a test); they
-   * go first and stay pinned until they load or fail. */
-  askLayerYears(layerId: string, years: readonly number[]): void {
-    const layer = this.layers.get(layerId);
-    if (!layer || !layer.key) return;
-    for (const year of years) {
-      if (!this.layerYears.has(layerYearId(layerId, layer.key, year))) layer.asked.add(year);
-    }
-    this.pinnedDirty = true;
-    this.pump();
-  }
-
-  /** Resident rows of a layer over the given years under its current key,
-   * concatenated in year order; the same years over unchanged data return
-   * the previous array (so per-frame filters can memo on identity). */
-  layerRows(layerId: string, years: readonly number[]): readonly unknown[] {
-    const layer = this.layers.get(layerId);
-    if (!layer || !layer.key) return EMPTY_ROWS;
-    const yearsKey = years.join(",");
-    const memo = this.layerRowsMemo.get(layerId);
-    if (memo && memo.key === layer.key && memo.years === yearsKey && memo.revision === this.revision) {
-      for (const year of years) this.touch(layerYearId(layerId, layer.key, year));
-      return memo.rows;
-    }
-    const rows: unknown[] = [];
-    for (const year of years) {
-      const id = layerYearId(layerId, layer.key, year);
-      const resident = this.layerYears.get(id);
-      if (!resident) continue;
-      this.touch(id);
-      for (const row of resident) rows.push(row);
-    }
-    const frozen = Object.freeze(rows);
-    this.layerRowsMemo.set(layerId, { key: layer.key, years: yearsKey, revision: this.revision, rows: frozen });
-    return frozen;
-  }
-
-  /** Every year resident or settled on a failure (an export paints what a
-   * settled frame would show), or after `timeoutMs`. */
-  whenLayerSettled(layerId: string, years: readonly number[], timeoutMs = 8000): Promise<void> {
-    this.askLayerYears(layerId, years);
-    const settled = () => {
-      const layer = this.layers.get(layerId);
-      if (!layer || !layer.key) return true;
-      return years.every((year) => {
-        const id = layerYearId(layerId, layer.key, year);
-        return this.layerYears.has(id) || (!this.inFlightIds.has(id) && this.retry.has(id));
-      });
-    };
-    if (settled()) return Promise.resolve();
-    return new Promise((resolve) => {
-      let unsubscribe = () => {};
-      const timer = setTimeout(() => {
-        unsubscribe();
-        resolve();
-      }, timeoutMs);
-      unsubscribe = this.subscribe(() => {
-        if (!settled()) return;
-        clearTimeout(timer);
-        unsubscribe();
-        resolve();
-      });
-    });
   }
 
   /** The meta revision's data identity. Old blocks stay drawable until the
@@ -463,6 +403,22 @@ export class EphemerisBlockStore {
     this.pump();
   }
 
+  /** The asteroids one view shows (empty or null: none). Picking one asks
+   * the months' rows; dropping one keeps the rows (hidden by the view). */
+  setAsteroids(viewId: string, ids: readonly number[] | null): void {
+    if (ids && ids.length) this.asteroidWants.set(viewId, [...new Set(ids)].sort((a, b) => a - b));
+    else this.asteroidWants.delete(viewId);
+    const union = [...new Set([...this.asteroidWants.values()].flat())].sort((a, b) => a - b);
+    if (union.length === this.asteroids.length && union.every((id, i) => id === this.asteroids[i])) return;
+    this.asteroids = union.length ? Object.freeze(union) : NO_ASTEROIDS;
+    this.pump();
+  }
+
+  /** Whether any view declares a range on this store. */
+  hasInterest(): boolean {
+    return this.interests.size > 0;
+  }
+
   /** Declare (or with null withdraw) one view's range; cheap to call per
    * frame: an unchanged month window is a no-op beyond recency. */
   setInterest(viewId: string, interest: EphemerisInterest | null): void {
@@ -475,7 +431,6 @@ export class EphemerisBlockStore {
       return;
     }
     const { first, last } = rangeMonths(interest.startJd, interest.endJd);
-    const layers = interest.layers ?? [];
     const previous = this.interests.get(viewId);
     if (this.lastInterestId !== viewId) {
       // Most recently declared view last; only reorders when views alternate.
@@ -486,8 +441,7 @@ export class EphemerisBlockStore {
       previous &&
       previous.first === first &&
       previous.last === last &&
-      previous.interest.panDirection === interest.panDirection &&
-      sameLayers(previous.layers, layers)
+      previous.interest.panDirection === interest.panDirection
     ) {
       previous.interest = interest;
       if (!this.interests.has(viewId)) this.interests.set(viewId, previous);
@@ -495,7 +449,7 @@ export class EphemerisBlockStore {
     }
     const window = ephemerisMonthWindow(interest, this.marginFraction);
     if (previous && (previous.first !== first || previous.last !== last)) this.movedAt = this.now();
-    this.interests.set(viewId, { interest, window, first, last, layers: [...layers] });
+    this.interests.set(viewId, { interest, window, first, last });
     this.pinnedDirty = true;
     this.pump();
   }
@@ -529,39 +483,52 @@ export class EphemerisBlockStore {
         stationYears.push(layer);
       }
     }
-    const data: EphemerisFrameData = { dataKey: key, blocks, stationYears };
+    const eclipses = key ? this.frameEclipses(key, first, last) : NO_ECLIPSES;
+    const data: EphemerisFrameData = { dataKey: key, blocks, stationYears, eclipses };
     this.frameMemo = { key, first, last, revision: this.revision, data };
     return data;
   }
 
-  /** Whether every month (and station year) of the range is resident for
-   * the current key, and every year of the given layers under theirs (a
-   * step lands on this; export waits for it). A layer without a key has
-   * nothing to wait for. */
-  isResident(startJd: number, endJd: number, includeStations = true, layers: readonly string[] = []): boolean {
+  /** The eclipse index rows of months first..last whose marks are not
+   * resident (a resident month's marks carry its eclipses). */
+  private frameEclipses(key: string, first: number, last: number): readonly EphemerisLunation[] {
+    let out: EphemerisLunation[] | null = null;
+    const firstDecade = ephemerisEclipseSpanYear(monthIndexYearMonth(first).year);
+    const lastDecade = ephemerisEclipseSpanYear(monthIndexYearMonth(last).year);
+    for (let decade = firstDecade; decade <= lastDecade; decade += EPHEMERIS_ECLIPSE_SPAN_YEARS) {
+      const id = eclipseId(key, decade);
+      const span = this.eclipseSpans.get(id);
+      if (!span) continue;
+      this.touch(id);
+      for (const row of span.lunations) {
+        const index = monthIndexOfJd(row.jd);
+        if (index < first || index > last || this.blocks.get(blockId(key, index))?.marks) continue;
+        (out ??= []).push(row);
+      }
+    }
+    return out ?? NO_ECLIPSES;
+  }
+
+  /** Whether every month (and, with `includeStations`, its marks and every
+   * station year) of the range is resident for the current key (a step
+   * lands on this; export waits for it). */
+  isResident(startJd: number, endJd: number, includeStations = true): boolean {
     const key = this.currentKey;
     if (!key) return false;
     const { first, last } = rangeMonths(startJd, endJd);
-    const layerKeys = layers.map((id) => `${id}\u0001${this.layerKey(id)}`).join("\u0002");
-    const memoKey = `${key}|${first}|${last}|${includeStations ? 1 : 0}|${layerKeys}`;
+    const memoKey = `${key}|${first}|${last}|${includeStations ? 1 : 0}`;
     const memo = this.residentMemo.get(memoKey);
     if (memo && memo.revision === this.revision) return memo.resident;
-    let resident = this.covers(key, first, last, includeStations);
-    if (resident && layers.length) {
-      const years = yearsOf([first, last]);
-      for (let year = years[0]; resident && year <= years[years.length - 1]; year++) {
-        for (const id of layers) {
-          const layerKey = this.layerKey(id);
-          if (layerKey && !this.layerYears.has(layerYearId(id, layerKey, year))) {
-            resident = false;
-            break;
-          }
-        }
-      }
-    }
+    const resident = this.covers(key, first, last, includeStations);
     if (this.residentMemo.size >= 8) this.residentMemo.clear();
     this.residentMemo.set(memoKey, { revision: this.revision, resident });
     return resident;
+  }
+
+  /** The resident block of a key and month, recency untouched: a neighbour
+   * lookup (the curve stencil at a frame's edges), cheap enough per frame. */
+  peekBlock(dataKey: string, monthIndex: number): EphemerisBlock | undefined {
+    return this.blocks.get(blockId(dataKey, monthIndex));
   }
 
   /** Resolve once the range is resident (or after `timeoutMs`). */
@@ -670,19 +637,9 @@ export class EphemerisBlockStore {
         for (const months of [window.visible, window.ahead, window.behind]) {
           for (const index of months) ids.add(blockId(key, index));
           for (const year of yearsOf(months)) ids.add(yearId(key, year));
+          for (const decade of decadesOf(months)) ids.add(eclipseId(key, decade));
         }
       }
-    }
-    for (const { window, layers } of this.interests.values()) {
-      if (!layers.length) continue;
-      const years = yearsOf([...window.visible, ...window.ahead, ...window.behind]);
-      for (const layerId of layers) {
-        const layerKey = this.layerKey(layerId);
-        if (layerKey) for (const year of years) ids.add(layerYearId(layerId, layerKey, year));
-      }
-    }
-    for (const [layerId, layer] of this.layers) {
-      if (layer.key) for (const year of layer.asked) ids.add(layerYearId(layerId, layer.key, year));
     }
     this.pinned = ids;
     this.pinnedDirty = false;
@@ -705,53 +662,39 @@ export class EphemerisBlockStore {
   private pump(): void {
     const key = this.currentKey ?? NO_KEY;
     for (const request of this.pending) {
-      const stale =
-        request.layerId != null ? this.layerKey(request.layerId) !== request.layerKey : request.dataKey !== key;
-      if (stale) this.cancel(request);
+      if (request.dataKey !== key) this.cancel(request);
     }
     if (this.pending.size >= this.maxInFlight) return;
-    // Priority: curves first (where the camera lands, the pan direction,
-    // behind), always; overlays (the months' marks, the year layers drawn
-    // over them, station letters: heading, then ahead, then behind) only
-    // once the range has held still for `settleMs`.
+    // Priority: the eclipse index of the visible span (a request a decade),
+    // then curves (where the camera lands, the pan direction, behind) with
+    // the index of the margins after the visible curves, always; overlays
+    // (the months' marks, station letters: heading, then ahead, then
+    // behind) only once the range has held still for `settleMs`.
     const groups: PlanGroup[] = [];
     const interests = this.interestsByRecency();
     const now = this.now();
     const settledAt = this.movedAt + this.settleMs;
     const settled = now >= settledAt;
-    const layerGroups = (yearsFor: (window: EphemerisMonthWindow) => number[]) => {
-      for (const { window, layers } of interests) {
-        if (!layers.length) continue;
-        const years = yearsFor(window);
-        for (const layerId of layers) groups.push({ kind: "layer", layerId, years });
-      }
-    };
+    for (const { window } of interests) groups.push({ kind: "eclipses", decades: decadesOf(window.visible) });
     for (const { window } of interests) groups.push({ kind: "blocks", months: window.visible });
-    for (const [layerId, layer] of this.layers) {
-      if (layer.asked.size) groups.push({ kind: "layer", layerId, years: [...layer.asked] });
-    }
+    // A picked asteroid's rows for resident months: curves, never waiting.
+    for (const { window } of interests) groups.push({ kind: "asteroids", months: window.visible });
+    for (const { window } of interests) groups.push({ kind: "eclipses", decades: decadesOf([...window.ahead, ...window.behind]) });
     for (const { window } of interests) groups.push({ kind: "blocks", months: window.ahead });
     for (const { window } of interests) groups.push({ kind: "blocks", months: window.behind });
+    for (const { window } of interests) groups.push({ kind: "asteroids", months: [...window.ahead, ...window.behind] });
     if (settled) {
       for (const { window } of interests) groups.push({ kind: "marks", months: window.visible });
-      layerGroups((window) => yearsOf(window.visible));
       for (const { window } of interests) groups.push({ kind: "stations", years: yearsOf(window.visible) });
       for (const { window } of interests) groups.push({ kind: "marks", months: window.ahead });
-      layerGroups((window) => yearsOf(window.ahead));
       for (const { window } of interests) groups.push({ kind: "marks", months: window.behind });
       for (const { window } of interests) groups.push({ kind: "stations", years: yearsOf([...window.ahead, ...window.behind]) });
-      layerGroups((window) => yearsOf(window.behind));
     }
     this.pruneRetry(now);
     let nextRetry = Infinity;
-    const wanted: WantedFn = (kind, id, layerId) => {
+    const wanted: WantedFn = (kind, id) => {
       let fullId: string;
-      if (kind === "layer") {
-        const layerKey = layerId != null ? this.layerKey(layerId) : "";
-        if (!layerKey) return false;
-        fullId = layerYearId(layerId as string, layerKey, id);
-        if (this.layerYears.has(fullId) || this.inFlightIds.has(fullId)) return false;
-      } else if (kind === "marks") {
+      if (kind === "marks") {
         // Only for curves already resident; without a series route a
         // block brings its marks with it.
         if (!this.fetchers.fetchSeries) return false;
@@ -759,6 +702,16 @@ export class EphemerisBlockStore {
         if (!block || block.marks) return false;
         fullId = marksId(key, id);
         if (this.inFlightIds.has(fullId)) return false;
+      } else if (kind === "asteroids") {
+        if (!this.fetchers.fetchAsteroidRows || !this.asteroids.length) return false;
+        const block = this.blocks.get(blockId(key, id));
+        if (!block || this.asteroids.every((asteroid) => block.asteroidsAsked.includes(asteroid))) return false;
+        fullId = asteroidsId(key, id);
+        if (this.inFlightIds.has(fullId) || this.inFlightIds.has(blockId(key, id))) return false;
+      } else if (kind === "eclipses") {
+        if (!this.fetchers.fetchEclipses) return false;
+        fullId = eclipseId(key, id);
+        if (this.eclipseSpans.has(fullId) || this.inFlightIds.has(fullId)) return false;
       } else {
         fullId = kind === "blocks" ? blockId(key, id) : yearId(key, id);
         if (this.blocks.has(fullId) || this.years.has(fullId) || this.inFlightIds.has(fullId)) return false;
@@ -771,14 +724,15 @@ export class EphemerisBlockStore {
       return true;
     };
     const plan = planEphemerisRequests(groups, wanted, this.maxBatch);
-    // Overlays never take the last slot: a curve request the next step
-    // needs always finds one free.
+    // Overlays (and the eclipse index, which does not wait for the range to
+    // settle) never take the last slot: a curve request the next step needs
+    // always finds one free.
     const overlayCap = Math.max(1, this.maxInFlight - 1);
     let overlays = 0;
     for (const request of this.pending) if (request.overlay) overlays += 1;
     for (const request of plan) {
       if (this.pending.size >= this.maxInFlight) break;
-      const overlay = request.kind !== "blocks";
+      const overlay = request.kind !== "blocks" && request.kind !== "asteroids";
       if (overlay && overlays >= overlayCap) continue;
       if (overlay) overlays += 1;
       this.start(key, request);
@@ -789,20 +743,16 @@ export class EphemerisBlockStore {
 
   private start(key: string, request: EphemerisRequestPlan): void {
     const controller = new AbortController();
-    const layerKey = request.kind === "layer" ? this.layerKey(request.layerId) : undefined;
     const ids =
-      request.kind === "blocks" || request.kind === "marks"
+      request.kind === "blocks" || request.kind === "marks" || request.kind === "asteroids"
         ? Array.from({ length: request.count }, (_, k) =>
-            (request.kind === "marks" ? marksId : blockId)(key, request.startIndex + k),
+            (request.kind === "marks" ? marksId : request.kind === "asteroids" ? asteroidsId : blockId)(
+              key, request.startIndex + k),
           )
-        : request.kind === "layer"
-          ? [layerYearId(request.layerId, layerKey as string, request.year)]
-          : [yearId(key, request.year)];
-    const overlay = request.kind !== "blocks";
-    const entry: Pending =
-      request.kind === "layer"
-        ? { controller, dataKey: key, ids, overlay, layerId: request.layerId, layerKey }
-        : { controller, dataKey: key, ids, overlay };
+        : [(request.kind === "eclipses" ? eclipseId : yearId)(key, request.year)];
+    const overlay = request.kind !== "blocks" && request.kind !== "asteroids";
+    const asked = request.kind === "blocks" || request.kind === "asteroids" ? this.asteroids : NO_ASTEROIDS;
+    const entry: Pending = { controller, dataKey: key, ids, overlay, asteroids: asked };
     this.pending.add(entry);
     for (const id of ids) this.inFlightIds.add(id);
     const startedAt = this.now();
@@ -812,15 +762,32 @@ export class EphemerisBlockStore {
     };
     let label: string;
     let work: Promise<void>;
-    if (request.kind === "blocks" || request.kind === "marks") {
+    if (request.kind === "asteroids") {
+      const { year, month } = monthIndexYearMonth(request.startIndex);
+      label = `asteroids ${year}-${month}+${request.count}`;
+      const fetchRows = this.fetchers.fetchAsteroidRows;
+      work = (fetchRows
+        ? fetchRows(year, month, request.count, asked, controller.signal)
+        : Promise.reject(new Error("no asteroid rows route"))
+      ).then((wire) => {
+        if (controller.signal.aborted) return;
+        let resident = 0;
+        for (const rows of decodeEphemerisBlocks(wire, asked)) {
+          resident += this.insertAsteroidRows(key, rows);
+        }
+        this.onFetch?.({ kind: "asteroids", label, wireBytes: wire.wireBytes ?? 0, residentBytes: resident, ms: this.now() - startedAt });
+      });
+    } else if (request.kind === "blocks" || request.kind === "marks") {
       const { year, month } = monthIndexYearMonth(request.startIndex);
       const kind = request.kind;
       label = `${kind === "marks" ? "marks " : ""}${year}-${month}+${request.count}`;
-      const fetch =
-        kind === "blocks" ? (this.fetchers.fetchSeries ?? this.fetchers.fetchBlocks) : this.fetchers.fetchBlocks;
+      const fetchSeries = this.fetchers.fetchSeries;
+      const fetch = kind === "blocks" && fetchSeries
+        ? (y: number, m: number, count: number, signal: AbortSignal) => fetchSeries(y, m, count, signal, asked)
+        : this.fetchers.fetchBlocks;
       work = fetch(year, month, request.count, controller.signal).then((wire) => {
         if (controller.signal.aborted) return;
-        const decoded = decodeEphemerisBlocks(wire);
+        const decoded = decodeEphemerisBlocks(wire, kind === "blocks" && fetchSeries ? asked : NO_ASTEROIDS);
         let resident = 0;
         for (const block of decoded) {
           resident += block.bytes;
@@ -829,22 +796,19 @@ export class EphemerisBlockStore {
         this.adoptResponseKey(entry, wire.dataKey);
         this.onFetch?.({ kind, label, wireBytes: wire.wireBytes ?? 0, residentBytes: resident, ms: this.now() - startedAt });
       });
-    } else if (request.kind === "layer") {
-      const layerId = request.layerId;
-      const spec = this.layers.get(layerId)?.spec;
-      label = `${layerId} ${request.year}`;
-      work = (spec ? spec.fetchYear(request.year, controller.signal) : Promise.reject(new Error(`no layer ${layerId}`))).then(
-        (wire) => {
-          if (controller.signal.aborted) return;
-          const rows = spec?.decode(wire);
-          if (!rows) throw new Error(`${label}: refused`);
-          const frozen = Object.isFrozen(rows) ? rows : Object.freeze([...rows]);
-          const bytes = LAYER_YEAR_OVERHEAD_BYTES + frozen.length * LAYER_ROW_BYTES;
-          this.insertLayerYear(ids[0], frozen, layerKey as string, bytes);
-          if (this.layers.get(layerId)?.asked.delete(request.year)) this.pinnedDirty = true;
-          this.onFetch?.({ kind: "layer", label, wireBytes: 0, residentBytes: bytes, ms: this.now() - startedAt });
-        },
-      );
+    } else if (request.kind === "eclipses") {
+      const fetchEclipses = this.fetchers.fetchEclipses;
+      label = `eclipses ${request.year}+${EPHEMERIS_ECLIPSE_SPAN_YEARS}`;
+      work = (fetchEclipses
+        ? fetchEclipses(request.year, EPHEMERIS_ECLIPSE_SPAN_YEARS, controller.signal)
+        : Promise.reject(new Error("no eclipse index route"))
+      ).then((wire) => {
+        if (controller.signal.aborted) return;
+        const span = decodeEphemerisEclipses(wire);
+        this.insertEclipses(span);
+        this.adoptResponseKey(entry, wire.dataKey);
+        this.onFetch?.({ kind: "eclipses", label, wireBytes: wire.wireBytes ?? 0, residentBytes: span.bytes, ms: this.now() - startedAt });
+      });
     } else {
       label = `stations ${request.year}`;
       work = this.fetchers.fetchStationYear(request.year, controller.signal).then((wire) => {
@@ -876,14 +840,7 @@ export class EphemerisBlockStore {
           const delay = Math.min(this.retryMaxMs, (this.retry.get(id)?.delay ?? this.retryMinMs / 2) * 2);
           this.retry.set(id, { until: now + delay, delay });
         }
-        if (request.kind === "layer") {
-          // A failed ask settles (an export paints without it); the view's
-          // interest keeps asking after the backoff.
-          this.layers.get(request.layerId)?.asked.delete(request.year);
-          this.pinnedDirty = true;
-        } else {
-          this.lastError = error instanceof Error ? error.message : String(error);
-        }
+        this.lastError = error instanceof Error ? error.message : String(error);
         this.pump();
         this.notify();
       });
@@ -956,6 +913,19 @@ export class EphemerisBlockStore {
     this.remember(id, { bytes: block.bytes, dataKey: block.dataKey, kind: "block" }, previous);
   }
 
+  /** A month's asteroid rows into its resident block, under the key they
+   * were asked for (dropped when the curves have gone: asked again with
+   * them). Returns the resident bytes added. */
+  private insertAsteroidRows(key: string, rows: EphemerisBlock): number {
+    const id = blockId(key, rows.monthIndex);
+    const existing = this.blocks.get(id);
+    if (!existing) return 0;
+    const block = mergeEphemerisAsteroidRows(existing, rows);
+    this.blocks.set(id, block);
+    this.remember(id, { bytes: block.bytes, dataKey: existing.dataKey, kind: "block" }, existing.bytes);
+    return block.bytes - existing.bytes;
+  }
+
   private insertYear(layer: EphemerisStationYear): void {
     const id = yearId(layer.dataKey, layer.year);
     const previous = this.years.get(id)?.bytes ?? 0;
@@ -963,10 +933,11 @@ export class EphemerisBlockStore {
     this.remember(id, { bytes: layer.bytes, dataKey: layer.dataKey, kind: "stations" }, previous);
   }
 
-  private insertLayerYear(id: string, rows: readonly unknown[], layerKey: string, bytes: number): void {
-    const previous = this.lru.get(id)?.bytes ?? 0;
-    this.layerYears.set(id, rows);
-    this.remember(id, { bytes, dataKey: layerKey, kind: "layer" }, previous);
+  private insertEclipses(span: EphemerisEclipseSpan): void {
+    const id = eclipseId(span.dataKey, span.year);
+    const previous = this.eclipseSpans.get(id)?.bytes ?? 0;
+    this.eclipseSpans.set(id, span);
+    this.remember(id, { bytes: span.bytes, dataKey: span.dataKey, kind: "eclipses" }, previous);
   }
 
   /** After the drawn key moves on, entries of keys no view draws go to the
@@ -975,8 +946,7 @@ export class EphemerisBlockStore {
     const live: LruEntry[] = [];
     const liveIds: string[] = [];
     for (const [id, entry] of this.lru) {
-      // Layer entries keep their place: their key is the layer's own.
-      if (entry.kind !== "layer" && entry.dataKey !== this.currentKey && entry.dataKey !== this.drawKey) continue;
+      if (entry.dataKey !== this.currentKey && entry.dataKey !== this.drawKey) continue;
       this.lru.delete(id);
       liveIds.push(id);
       live.push(entry);
@@ -998,7 +968,7 @@ export class EphemerisBlockStore {
       if (pinned.has(id)) continue;
       this.lru.delete(id);
       if (entry.kind === "stations") this.years.delete(id);
-      else if (entry.kind === "layer") this.layerYears.delete(id);
+      else if (entry.kind === "eclipses") this.eclipseSpans.delete(id);
       else this.blocks.delete(id);
       this.residentBytes -= entry.bytes;
       removed = true;

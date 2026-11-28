@@ -17,6 +17,7 @@ export type ChartExportRenderRequest = {
   watermarkLabel: string;
   watermarkStyle: PngWatermarkStyle;
   output?: "base64" | "bytes";
+  clipboard?: boolean;
   colorMode: PdfChartColorMode | PngChartAppearance;
   rasterPreset: PdfChartRasterPreset;
   /** Portrait page; A3 paints the A4 layout at a higher pixel density. PNG
@@ -33,6 +34,9 @@ export type ChartExportRenderResult = {
   pngBytes?: Uint8Array;
   width: number;
   height: number;
+  /** PDF page orientation; portrait unless the surface asks for landscape
+   * (the Graphic Ephemeris plate). */
+  pageOrientation?: "portrait" | "landscape";
 };
 
 export type ChartExportRenderer = (

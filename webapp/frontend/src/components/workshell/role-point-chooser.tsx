@@ -5,6 +5,7 @@ import * as React from "react";
 import { Button } from "@/components/ui/button";
 import type { PointRoleSide } from "@/lib/point-role-selection";
 import { useT } from "@/lib/i18n/i18n";
+import { SYMBOL_FONT_CSS } from "@/lib/chart/symbol-font";
 
 export type RolePointItem = {
   id: string;
@@ -80,7 +81,7 @@ export function RolePointChooser({ items, side, selected, onToggle, hideUnsuppor
                 className="h-6 max-w-44 justify-start gap-1 px-2 text-[length:var(--aries-font-size-small)]"
                 title={item.label}
               >
-                {item.glyph ? <span aria-hidden="true" style={{ fontFamily: item.glyphFont === "text" ? undefined : "AriesMorinus" }}>{item.glyph}</span> : null}
+                {item.glyph ? <span aria-hidden="true" style={{ fontFamily: item.glyphFont === "text" ? undefined : SYMBOL_FONT_CSS }}>{item.glyph}</span> : null}
                 <span className="truncate">{item.label}</span>
                 {item.marker ? <span className="text-[length:var(--aries-font-size-section)] text-muted-foreground">{item.marker}</span> : null}
               </Button>

@@ -17,6 +17,7 @@ import mtexts
 import planets
 import radixsignals
 import searchcatalog
+import untimed_chart
 import util
 from aries.astrology.ephemeris_context import EphemerisContext
 from engine import void_of_course
@@ -148,7 +149,7 @@ def search_chart_infos(chart_infos, options, query, should_cancel=None, limit=10
 			summary.scanned += 1
 			if compiled.moon_void_path and _moon_void_fast_supported(record):
 				matches = _match_moon_void_record(record, options, active_aspects[0])
-			elif compiled.fast_path:
+			elif compiled.fast_path and not _record_untimed(record):
 				matches = _match_chart_fast(record, options, active_placements, active_aspects, query)
 			else:
 				matches = _match_chart_full(record, options, active_placements, active_aspects, query, catalog_factory)
@@ -193,11 +194,17 @@ class _CompiledCollectionQuery(object):
 		return True
 
 
+def _record_untimed(record):
+	# An untimed record ("birth time unknown") is cast at its options moment
+	# and has no angles, houses or Lots: only the full chart path knows both.
+	return record.get('time_unknown') is True
+
+
 def _moon_void_fast_supported(record):
 	# These saved charts use the record's actual sky. Other chart types and
 	# fractional-second records retain the full chart validation path.
 	return (record.get('type', 'radix') in ('radix', 'horary', 'transit', 'solar', 'lunar', 'revolution')
-		and not record.get('second_fraction'))
+		and not record.get('second_fraction') and not _record_untimed(record))
 
 
 def _match_moon_void_record(record, options, clause):
@@ -726,17 +733,23 @@ def _match_aspect_clause(chrt, catalog, clause, query=None):
 	)
 
 
+def _computable(obj):
+	# The catalog keeps an untimed chart's angles and Lots for their labels
+	# only (SearchObject.unsupported_reason): they never match.
+	return obj is not None and getattr(obj, 'unsupported_reason', None) is None
+
+
 def _objects_for_ids(catalog, object_ids, query=None):
 	objects = []
 	include_asteroids = bool(getattr(query, 'include_asteroids', False))
 	if not object_ids:
-		return [obj for obj in catalog.objects if include_asteroids or not obj.id.startswith('asteroid:')]
+		return [obj for obj in catalog.objects if _computable(obj) and (include_asteroids or not obj.id.startswith('asteroid:'))]
 	for object_id in object_ids:
 		if object_id == OBJECT_FAMILY_PART:
-			objects.extend([obj for obj in catalog.objects if obj.family == searchcatalog.SearchObject.FAMILY_PART])
+			objects.extend([obj for obj in catalog.objects if obj.family == searchcatalog.SearchObject.FAMILY_PART and _computable(obj)])
 			continue
 		obj = catalog.get(object_id)
-		if obj is not None:
+		if _computable(obj):
 			objects.append(obj)
 	return objects
 
@@ -781,7 +794,7 @@ def _format_compact_longitude(display_longitude):
 
 def _object_house(chrt, obj):
 	lon = _object_longitude(obj)
-	if lon is None:
+	if lon is None or not untimed_chart.houses_supported(chrt):
 		return None
 	try:
 		return int(chrt.houses.getHousePos(lon, chrt.options, False)) + 1

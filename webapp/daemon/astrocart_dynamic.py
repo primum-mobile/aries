@@ -453,6 +453,9 @@ def compute_dynamic_layer(
         return None
     if coordinate_system not in astrocart_spec.COORDINATE_SYSTEMS:
         return None
+    if astrocart_spec.dynamic_technique_unsupported_reason(radix, layer.technique) is not None:
+        # Untimed radix: progressions/solar arc inherit it, Lewis CCG reads its angles.
+        return None
 
     role = DYNAMIC_ROLE[layer.technique]
     requested = set(layer.selected_actor_ids)

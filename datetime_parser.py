@@ -7,9 +7,12 @@ Morinus spotlight date/time parser.
 Freeform human input -> structured date/time dict.
 
 Disambiguation rules:
-  - Euro day-first by default: 24 12 00 -> 24 Dec 2000
+  - Euro day-first by default: 24 12 00 -> 24 Dec 2000; month-first
+    (5 9 83 -> 9 May 1983) when the date format is MM/DD/YYYY
   - US fallback when first <= 12 and second > 12: 5 17 93 -> 17 May 1993
   - Year-first when first token > 31 or >= 100: 2000 1 2 -> 2 Jan 2000
+  - A full year first (>= 100) is always year-month-day (ISO order):
+    1983-05-09, 1983/05/09, 1983.05.09 -> 9 May 1983
   - Month names always recognised: jan 2 00, june 8th 96
   - Time via colon/dot (14:32, 4.19) or trailing space-separated nums
   - am/pm supported: 2pm, 4:13am
@@ -71,6 +74,8 @@ class ParsedDateTime:
     second: Optional[int] = None
     location_query: str = ''
     calendar: Optional[str] = None
+    # Signed offsets from the merged moment, in typed order: ("day", 3).
+    relative: tuple = ()
 
     @property
     def has_date(self) -> bool:
@@ -107,6 +112,13 @@ class ParsedDateTime:
             if self.second:
                 t += f':{self.second:02d}'
             out += (' \u00b7 ' if out else '') + t
+
+        if self.relative:
+            shift = ' '.join(
+                f"{'+' if delta >= 0 else '-'}{abs(delta)} {RELATIVE_UNIT_ABBR[unit]}"
+                for unit, delta in self.relative
+            )
+            out += (' ' if out else '') + shift
 
         return out
 
@@ -186,20 +198,41 @@ def _expand_year(v: int) -> int:
     return 2000 + v if v <= 30 else 1900 + v
 
 
-def _assign_day_month(a: int, b: int):
-    """Euro-first disambiguation for two numbers that are day and month."""
+def _assign_day_month(a: int, b: int, month_first: bool = False):
+    """Day/month disambiguation for two numbers; returns (day, month).
+
+    A number above 12 can only be the day. Otherwise the order follows the
+    date-format setting: day first (default), or month first for MM/DD/YYYY.
+    """
     if a > 12 and b <= 12:
         return a, b  # a must be day
     if b > 12 and a <= 12:
         return b, a  # b must be day, a is month (US)
+    if month_first:
+        return b, a  # ambiguous -> US setting (a=month, b=day)
     return a, b      # ambiguous -> euro default (a=day, b=month)
 
 
-def parse(raw: str) -> Optional[ParsedDateTime]:
-    """Parse freeform date/time string. Returns None on empty or invalid input."""
+def _assign_year_first(a: int, b: int, c: int, month_first: bool = False):
+    """Year-first numeric date: a full year reads year-month-day (ISO)."""
+    year = _expand_year(a)
+    if a >= 100 and not (b > 12 and c <= 12):
+        return year, c, b  # ISO: b is month, c is day
+    day, month = _assign_day_month(b, c, month_first)
+    return year, day, month
+
+
+def parse(raw: str, month_first: bool = False) -> Optional[ParsedDateTime]:
+    """Parse freeform date/time string. Returns None on empty or invalid input.
+
+    ``month_first`` reads an ambiguous pair like 9 5 as month, day (the
+    MM/DD/YYYY date format); otherwise day, month.
+    """
     s = raw.strip().lower()
     s = re.sub(r',', ' ', s)
     s = re.sub(r'(\d)(st|nd|rd|th)\b', r'\1', s)
+    # ISO date-time: 1981-03-06T14:30
+    s = re.sub(r'(\d)t(\d)', r'\1 \2', s)
     if not s:
         return None
 
@@ -216,7 +249,7 @@ def parse(raw: str) -> Optional[ParsedDateTime]:
     # dates like 23.2.88 are not partially consumed as invalid times.
     tm = re.search(r'\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b', s)
     if tm is None:
-        tm = re.search(r'(?<![.\d])(\d{1,2})\.(\d{2})(?!\.\d)', s)
+        tm = re.search(r'(?<![.\d])(\d{1,2})\.(\d{2})(?![.\d])', s)
     if tm:
         hour, minute = int(tm.group(1)), int(tm.group(2))
         second = int(tm.group(3)) if tm.lastindex and tm.lastindex >= 3 and tm.group(3) else 0
@@ -224,7 +257,14 @@ def parse(raw: str) -> Optional[ParsedDateTime]:
 
     # standalone hour [minute] before am/pm: "2pm", "11am", "4 19pm"
     if tm is None and ampm:
-        duo = re.search(r'\b(\d{1,2})\s+(\d{1,2})\s*$', s)
+        # The hour must stand alone, not end a dated form like 1983-05-09.
+        # "hour minute" only when it can be: "4 19pm" or after a full date
+        # ("23 2 1583 4 19pm"); "1981 3 6 2pm" is a date and an hour.
+        number_count = len(re.findall(r'\d+', s))
+        duo = (
+            re.search(r'(?<![\d./-])(\d{1,2})\s+(\d{1,2})\s*$', s)
+            if number_count == 2 or number_count >= 5 else None
+        )
         if duo:
             duo_hour, duo_minute = int(duo.group(1)), int(duo.group(2))
             if 0 <= duo_hour <= 23 and 0 <= duo_minute <= 59:
@@ -316,41 +356,44 @@ def parse(raw: str) -> Optional[ParsedDateTime]:
         if len(nums) >= 5 and hour is None:
             a, b, c = nums[0], nums[1], nums[2]
             if a > 31 or a >= 100:
-                year = _expand_year(a)
-                day, month = _assign_day_month(b, c)
+                year, day, month = _assign_year_first(a, b, c, month_first)
             elif c > 31 or c >= 100:
                 year = _expand_year(c)
-                day, month = _assign_day_month(a, b)
+                day, month = _assign_day_month(a, b, month_first)
             else:
-                day, month = _assign_day_month(a, b)
+                day, month = _assign_day_month(a, b, month_first)
                 year = _expand_year(c)
             hour, minute = nums[3], nums[4]
             second = nums[5] if len(nums) > 5 else 0
         elif len(nums) == 4 and hour is None:
             a, b, c = nums[0], nums[1], nums[2]
             if a > 31 or a >= 100:
-                year = _expand_year(a)
-                day, month = _assign_day_month(b, c)
+                year, day, month = _assign_year_first(a, b, c, month_first)
             elif c > 31 or c >= 100:
                 year = _expand_year(c)
-                day, month = _assign_day_month(a, b)
+                day, month = _assign_day_month(a, b, month_first)
             else:
-                day, month = _assign_day_month(a, b)
+                day, month = _assign_day_month(a, b, month_first)
                 year = _expand_year(c)
             hour, minute, second = nums[3], 0, 0
         elif len(nums) == 3:
             a, b, c = nums[0], nums[1], nums[2]
             if a > 31 or a >= 100:
-                year = _expand_year(a)
-                day, month = _assign_day_month(b, c)
+                year, day, month = _assign_year_first(a, b, c, month_first)
             elif c > 31 or c >= 100:
                 year = _expand_year(c)
-                day, month = _assign_day_month(a, b)
+                day, month = _assign_day_month(a, b, month_first)
             else:
-                day, month = _assign_day_month(a, b)
+                day, month = _assign_day_month(a, b, month_first)
                 year = _expand_year(c)
         elif len(nums) == 2 and month is None:
-            day, month = _assign_day_month(nums[0], nums[1])
+            a, b = nums
+            if a > 31 and 1 <= b <= 12:
+                year, month = _expand_year(a), b      # 1981 3, 1981-03
+            elif b > 31 and 1 <= a <= 12:
+                month, year = a, _expand_year(b)      # 3 1981, 03/1981
+            else:
+                day, month = _assign_day_month(a, b, month_first)
         elif len(nums) == 1 and month is None:
             if nums[0] > 31:
                 year = _expand_year(nums[0])
@@ -385,8 +428,62 @@ def parse(raw: str) -> Optional[ParsedDateTime]:
     return result
 
 
-def parse_spotlight(raw: str) -> Optional[ParsedDateTime]:
-    """Parse spotlight input with optional freeform location before/after datetime."""
+_RELATIVE_UNITS = (
+    ('years', 'year'), ('year', 'year'), ('yrs', 'year'), ('yr', 'year'), ('y', 'year'),
+    ('months', 'month'), ('month', 'month'), ('mon', 'month'), ('mo', 'month'),
+    ('weeks', 'week'), ('week', 'week'), ('wks', 'week'), ('wk', 'week'), ('w', 'week'),
+    ('days', 'day'), ('day', 'day'), ('d', 'day'),
+    ('hours', 'hour'), ('hour', 'hour'), ('hrs', 'hour'), ('hr', 'hour'), ('h', 'hour'),
+    ('minutes', 'minute'), ('minute', 'minute'), ('mins', 'minute'), ('min', 'minute'), ('m', 'minute'),
+    ('seconds', 'second'), ('second', 'second'), ('secs', 'second'), ('sec', 'second'), ('s', 'second'),
+)
+RELATIVE_UNIT_ABBR = {
+    'year': 'y', 'month': 'mo', 'week': 'w', 'day': 'd', 'hour': 'h', 'minute': 'm', 'second': 's',
+}
+_RELATIVE_UNIT_RE = '|'.join(name for name, _ in _RELATIVE_UNITS)
+_RELATIVE_PART = rf'(\d+)\s*({_RELATIVE_UNIT_RE})(?![a-z])'
+# "+3d", "-2h", "+1y 2mo", "+1d2h": a sign that starts a token, then one or
+# more number+unit parts. Date forms such as 1981-03 never start with a sign.
+_RELATIVE_RE = re.compile(
+    rf'(?<![\w.:/-])([+-])\s*((?:\d+\s*(?:{_RELATIVE_UNIT_RE})(?![a-z])\s*)+)',
+    re.IGNORECASE,
+)
+
+
+def _extract_relative(text: str) -> tuple[str, tuple]:
+    """Strip signed offsets ("+3d -2h") from ``text``; return the rest and them."""
+    units = dict(_RELATIVE_UNITS)
+    offsets = []
+
+    def take(match):
+        sign = -1 if match.group(1) == '-' else 1
+        for amount, unit in re.findall(_RELATIVE_PART, match.group(2), re.IGNORECASE):
+            offsets.append((units[unit.lower()], sign * int(amount)))
+        return ' '
+
+    rest = _RELATIVE_RE.sub(take, text)
+    return re.sub(r'\s+', ' ', rest).strip(), tuple(offsets)
+
+
+def parse_spotlight(raw: str, month_first: bool = False) -> Optional[ParsedDateTime]:
+    """Parse spotlight input with optional freeform location before/after datetime.
+
+    Signed offsets ("+3d", "-2h", "+1mo") move the merged moment; alone they
+    move the chart's current moment.
+    """
+    rest, relative = _extract_relative(raw or '')
+    if relative:
+        if not rest:
+            return ParsedDateTime(relative=relative)
+        parsed = _parse_spotlight_absolute(rest, month_first)
+        if parsed is None or parsed.location_query:
+            return None
+        parsed.relative = relative
+        return parsed
+    return _parse_spotlight_absolute(raw, month_first)
+
+
+def _parse_spotlight_absolute(raw: str, month_first: bool = False) -> Optional[ParsedDateTime]:
     text = (raw or '').strip()
     try:
         if parse_coordinate_pair(text, spotlight=True) is not None:
@@ -398,7 +495,7 @@ def parse_spotlight(raw: str) -> Optional[ParsedDateTime]:
             right = text[split.end():].strip(' ,')
             for location, date in ((left, right), (right, left)):
                 if parse_coordinate_pair(location, spotlight=True) is not None:
-                    parsed = parse(date)
+                    parsed = parse(date, month_first)
                     if parsed is not None:
                         parsed.location_query = location
                         return parsed
@@ -439,7 +536,7 @@ def parse_spotlight(raw: str) -> Optional[ParsedDateTime]:
         )
 
     has_letters = any(ch.isalpha() for ch in (raw or ''))
-    base = parse(raw)
+    base = parse(raw, month_first)
     if base is not None and has_letters is False:
         return base
 
@@ -456,11 +553,11 @@ def parse_spotlight(raw: str) -> Optional[ParsedDateTime]:
             left = ' '.join(parts[:idx]).strip(' ,')
             right = ' '.join(parts[idx:]).strip(' ,')
             if _looks_like_location(left):
-                parsed = parse(right)
+                parsed = parse(right, month_first)
                 if _has_temporal(parsed):
                     candidates.append((idx, parsed, left))
             if _looks_like_location(right):
-                parsed = parse(left)
+                parsed = parse(left, month_first)
                 if _has_temporal(parsed):
                     candidates.append((len(parts) - idx, parsed, right))
 
@@ -473,7 +570,7 @@ def parse_spotlight(raw: str) -> Optional[ParsedDateTime]:
                 end += 1
             location = ' '.join(parts[start:end + 1]).strip(' ,')
             remaining = ' '.join(parts[:start] + parts[end + 1:]).strip(' ,')
-            parsed = parse(remaining)
+            parsed = parse(remaining, month_first)
             if _has_temporal(parsed):
                 candidates.append((0, parsed, location))
 

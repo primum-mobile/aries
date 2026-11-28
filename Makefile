@@ -1,12 +1,12 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help run check package build-ext clean web web-browser-smoke web-tauri web-tauri-status web-tauri-test-frontend
-.PHONY: web-tauri-stop web-tauri-reset web-live-smoke web-daemon web-dev
-.PHONY: perf-check perf-report speedlog
+.PHONY: help run check test-py package build-ext clean clean-build web web-browser-smoke web-tauri web-tauri-status
+.PHONY: web-tauri-test-frontend web-tauri-test-resources web-tauri-stop web-tauri-reset web-live-smoke web-daemon
+.PHONY: perf-check perf-report speedlog frame-baseline frame-rehearsal
 .PHONY: worktree-check worktree-bootstrap
-.PHONY: web-frontend web-hosted-build web-notes web-corpus web-runtime-resources web-legal web-venv web-build-deps web-check-deps
+.PHONY: web-hosted-build web-notes web-corpus web-runtime-resources web-legal web-venv web-build-deps web-check-deps
 .PHONY: app-preflight web-frontend-preflight web-tauri-before-build
-.PHONY: web-daemon-current web-daemon-binary web-verify-parity style-check style-token-check
+.PHONY: web-daemon-binary web-verify-parity style-check style-token-check
 .PHONY: web-dev-runtime web-venv-python
 # These targets expect a POSIX shell (macOS, Linux, Git Bash); the Windows
 # installer is built by the Tauri Windows configuration's PowerShell prebuild.
@@ -31,28 +31,28 @@ ARIES_PACK_SEED_SOURCES ?= $(wildcard corpus/valens corpus/hephaistion corpus/do
 PUBLIC_MACOS_ICON := Res/OpenAries.icns
 PUBLIC_TAURI_ICON_CONFIG := {"bundle":{"icon":["../../../$(PUBLIC_MACOS_ICON)","icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.ico"]}}
 export ARIES_VERSION
-
-DAEMON_BUILD_STAMP := webapp/frontend/.tmp/daemon-build.stamp
-DAEMON_BUILD_INPUTS := Makefile scripts/build_sweastrology.sh scripts/build_transit_kernel.py
-DAEMON_BUILD_INPUTS += webapp/frontend/src/lib/chart/wheel-ring-archetypes.json
-DAEMON_BUILD_INPUTS += webapp/frontend/src/lib/chart/dignity-display-policy.json
-DAEMON_BUILD_INPUTS += $(wildcard webapp/frontend/src/lib/chart/wheel-factory-*.json)
-DAEMON_BUILD_INPUTS += webapp/frontend/src/lib/chart/wheel-geometry-ownership.json
-DAEMON_BUILD_INPUTS += webapp/daemon/shipping-style-profiles.json
-DAEMON_BUILD_INPUTS += $(wildcard *.py)
-DAEMON_BUILD_INPUTS += $(shell find aries engine forecasting parsers rectification SWEP/src webapp/daemon webapp/frontend/scripts webapp/interface \
-	-type f \( -name '*.py' -o -name '*.pyx' -o -name '*.pxd' -o -name '*.c' -o -name '*.h' -o -name '*.spec' \) \
-	-not -path '*/__pycache__/*' 2>/dev/null)
+# Dev and test cargo builds of every checkout share one build dir in the
+# primary checkout (see webapp/frontend/scripts/tauri-dev-up.sh); release
+# builds keep their own. Empty outside a git checkout.
+CARGO_SHARED_BUILD_DIR := $(shell d=$$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && echo "$$(dirname "$$d")/webapp/frontend/src-tauri/target/shared-build")
+CARGO_DEV := $(if $(CARGO_BUILD_BUILD_DIR),,$(if $(CARGO_SHARED_BUILD_DIR),CARGO_BUILD_BUILD_DIR="$(CARGO_SHARED_BUILD_DIR)" ))cargo
 
 # Public command surface. Owner-only signing and release targets are loaded from
 # ops/ in the private workspace and are intentionally absent from source exports.
+# Test tiers, fastest first: smoke (`make run`: source daemon, no packaging),
+# fast checks (`make check`: lint, typecheck, frontend tests, cargo test and the
+# transit-kernel tests), the full Python suite (`make test-py`), then packaging
+# (`make package`; owner `make app`, tester and beta), which adds the
+# localization, style and bundle gates.
 help:
 	@printf '%s\n' \
 		'Aries commands:' \
 		'  make run    Open the native development app' \
 		'  make check  Run public static and backend checks' \
+		'  make test-py  Run the full Python test suite' \
 		'  make package  Build an unlocked, unsigned local package' \
-		'  make web    Build and smoke-test the browser (WASM) app'
+		'  make web    Build and smoke-test the browser (WASM) app' \
+		'  make clean-build  Delete regenerable build outputs and caches'
 	@if [ -n "$(ARIES_OWNER_RELEASE)" ]; then \
 		$(MAKE) --no-print-directory owner-help; \
 	fi
@@ -65,11 +65,11 @@ run: worktree-check web-dev-runtime
 web-dev-runtime: web-venv-python
 	$(WEB_PYTHON) -m webapp.daemon.dev_runtime
 
-check: build-ext web-corpus web-runtime-resources web-legal web-check-deps web-tauri-test-frontend
+check: build-ext web-corpus web-tauri-test-resources web-legal web-check-deps web-tauri-test-frontend
 	cd webapp/frontend && npm run lint
 	cd webapp/frontend && npm run typecheck
 	cd webapp/frontend && npm test
-	cd webapp/frontend/src-tauri && cargo test
+	cd webapp/frontend/src-tauri && $(CARGO_DEV) test
 	@if find tests aries -type f -name 'test_*.py' -print -quit 2>/dev/null | grep -q .; then \
 		PYTHONPATH=$(SWEP_SRC) $(WEB_PYTHON) -m pytest -q \
 			aries/astrology/transit_fast/tests tests/test_public_readme_shortcuts.py; \
@@ -79,6 +79,15 @@ check: build-ext web-corpus web-runtime-resources web-legal web-check-deps web-t
 	$(WEB_PYTHON) -m compileall -q *.py aries engine parsers webapp/daemon \
 		scripts/stage_corpus_resources.py scripts/stage_tauri_runtime_resources.py \
 		scripts/stage_tauri_legal_artifacts.py
+
+# The whole Python suite (about 8,900 tests), the slow tier `make check` leaves
+# out. It runs in parallel when pytest-xdist is installed in the venv; extra
+# pytest arguments go in PYTEST_ARGS (e.g. PYTEST_ARGS='-x -k primary').
+PYTHON_TEST_PATHS := $(wildcard tests aries/astrology/transit_fast/tests engine/tests services/licensing/tests)
+test-py: build-ext web-check-deps
+	@test -n "$(PYTHON_TEST_PATHS)" || { echo 'No Python tests in this source export.'; exit 0; }; \
+	workers=$$($(WEB_PYTHON) -c 'import xdist' 2>/dev/null && echo '-n auto'); \
+	PYTHONPATH=$(SWEP_SRC) $(WEB_PYTHON) -m pytest -q $$workers $(PYTHON_TEST_PATHS) $(PYTEST_ARGS)
 
 perf-check:
 	@curl -fsS http://127.0.0.1:3000/ >/dev/null 2>&1 || { \
@@ -98,16 +107,33 @@ speedlog:
 	@LOG_PATH="$$($(PYTHON) -c 'import tempfile; print(tempfile.gettempdir() + "/aries-speedlog.jsonl")')"; \
 	if [ -f "$$LOG_PATH" ]; then tail -n 20 "$$LOG_PATH"; else printf '%s\n' "No automatic speedlog yet: $$LOG_PATH"; fi
 
+# Gesture frame baseline per module and config, from the native speed log
+# (FRAME_BASELINE_ARGS: --all for every session, --since=<minutes>).
+frame-baseline:
+	@cd webapp/frontend && node ./scripts/frame-baseline-report.mjs $(FRAME_BASELINE_ARGS)
+
+# Play the astrolabe's fixed gesture script in the running make run app and print
+# this run's frame baseline (FRAME_REHEARSAL_ARGS: e.g. --plates=stereo --sky=on).
+frame-rehearsal:
+	@cd webapp/frontend && node ./scripts/frame-rehearsal.mjs $(FRAME_REHEARSAL_ARGS)
+
 worktree-check:
 	@$(PYTHON) scripts/worktree_runtime.py check
 
 worktree-bootstrap:
 	@$(PYTHON) scripts/worktree_runtime.py bootstrap
 
-# Native extensions compile with the venv's setuptools (requirements-build.txt).
+# Native extensions compile with the venv's setuptools (requirements-build.txt),
+# only when a source changed or another interpreter or architecture built them
+# last (webapp/daemon/dev_runtime.py ensure_native, shared with make run and
+# scripts/build_sweastrology.sh). The engine imports sweastrology from the repo
+# root, so link this interpreter's build there by its ABI suffix; Python then
+# never falls back to a stale or other-version root module.
 build-ext: web-build-deps
-	cd $(SWEP_SRC) && $(abspath $(WEB_PYTHON)) setup.py build_ext --inplace
-	$(WEB_PYTHON) scripts/build_transit_kernel.py build_ext --inplace
+	$(WEB_PYTHON) -m webapp.daemon.dev_runtime --native
+	@suffix=$$($(WEB_PYTHON) -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))'); \
+		test -f "$(SWEP_SRC)/sweastrology$$suffix" || { echo "Missing $(SWEP_SRC)/sweastrology$$suffix" >&2; exit 1; }; \
+		ln -sf "$(SWEP_SRC)/sweastrology$$suffix" "sweastrology$$suffix"
 
 # Creates the project venv with ARIES_PYTHON. It does not see the interpreter's
 # own site-packages: every package comes from the declared requirements, since
@@ -138,8 +164,12 @@ web-venv-python:
 	echo "Creating $(WEB_VENV) with $(ARIES_PYTHON) (Python $$wanted)"; \
 	$(ARIES_PYTHON) -m venv $(WEB_VENV)
 
+# pip runs only when a requirements file (or an -r/-c file it names) or the
+# interpreter changed since the last install; the receipt lives in the venv.
+PIP_INSTALL = $(WEB_PYTHON) -m webapp.daemon.dev_runtime --requirements
+
 web-venv: web-venv-python
-	$(WEB_PYTHON) -m pip install -r webapp/daemon/requirements.txt
+	$(PIP_INSTALL) -r webapp/daemon/requirements.txt
 
 web-daemon: web-venv
 	$(WEB_PYTHON) -m uvicorn webapp.daemon.server:app --host 127.0.0.1 --port $(WEB_DAEMON_PORT)
@@ -159,14 +189,21 @@ web-tauri-test-frontend:
 	mkdir -p webapp/frontend/src-tauri/target/aries-frontend-embedded \
 		webapp/frontend/src-tauri/target/aries-frontend-media
 
+# The same for the runtime resource tree (170 MB of Res): `cargo test` needs
+# only its bundle paths. Empty placeholders appear only where nothing is
+# staged; web-runtime-resources and the dev and packaging stages replace them.
+web-tauri-test-resources:
+	@root=webapp/frontend/src-tauri/target/aries-runtime-resources; \
+	mkdir -p $$root/Res $$root/data $$root/parsers; \
+	for file in $$root/data/rt_0p5.txt $$root/parsers/query_corpus.py; do \
+		[ -e "$$file" ] || : > "$$file"; \
+	done
+
 web-runtime-resources:
 	$(PYTHON) scripts/stage_tauri_runtime_resources.py
 
 web-legal: web-build-deps
 	$(PYTHON) scripts/stage_tauri_legal_artifacts.py --web-python $(WEB_PYTHON)
-
-web-frontend: web-notes
-	cd webapp/frontend && NEXT_PUBLIC_ARIES_DAEMON_URL=http://127.0.0.1:$(WEB_DAEMON_PORT) npm run dev
 
 web-hosted-build: web-notes
 	cd webapp/frontend && NEXT_PUBLIC_ARIES_DAEMON_URL=same-origin npm run build
@@ -182,7 +219,13 @@ web-frontend-preflight:
 # into the public source export.
 app-preflight: web-frontend-preflight
 
-web-tauri-before-build: web-frontend-preflight
+# `make app` runs app-preflight (this frontend preflight plus the typecheck) and
+# then exports ARIES_APP_PREFLIGHT_PASSED=1 to the packaging build it starts, so
+# Tauri's beforeBuildCommand does not repeat it. Every other build (make
+# package, tester, beta, a direct `tauri build`) runs the preflight here.
+WEB_TAURI_PREFLIGHT := $(if $(filter 1,$(ARIES_APP_PREFLIGHT_PASSED)),,web-frontend-preflight)
+web-tauri-before-build: $(WEB_TAURI_PREFLIGHT)
+	@[ -n "$(WEB_TAURI_PREFLIGHT)" ] || echo "Frontend preflight already passed in this make app run."
 	$(MAKE) --no-print-directory web-corpus web-notes web-daemon-binary web-legal
 	@# Universal builds: fuse the native daemon with the Intel one built beforehand.
 	@if [ -n "$$ARIES_UNIVERSAL_X86_DAEMON" ]; then \
@@ -198,13 +241,6 @@ web-tauri-before-build: web-frontend-preflight
 	cd webapp/frontend && npm run build:next
 	@# Embed a pruned frontend; fonts and plates ship once as bundle resources.
 	$(PYTHON) scripts/stage_tauri_frontend_dist.py
-
-web-dev: web-venv web-notes
-	@set -e; \
-	$(WEB_PYTHON) -m uvicorn webapp.daemon.server:app --host 127.0.0.1 --port $(WEB_DAEMON_PORT) & \
-	DAEMON_PID=$$!; \
-	trap 'kill $$DAEMON_PID 2>/dev/null || true' EXIT INT TERM; \
-	cd webapp/frontend && NEXT_PUBLIC_ARIES_DAEMON_URL=http://127.0.0.1:$(WEB_DAEMON_PORT) npm run dev
 
 # Persistent Aries desktop dev app. Starts `tauri dev` detached and leaves it
 # running across development sessions; rerunning is idempotent.
@@ -237,16 +273,10 @@ web-live-smoke:
 	cd webapp/frontend && bash ./scripts/live-smoke.sh
 
 web-build-deps: web-venv
-	$(WEB_PYTHON) -m pip install -r webapp/daemon/requirements-build.txt
+	$(PIP_INSTALL) -r webapp/daemon/requirements-build.txt
 
 web-check-deps: web-build-deps
-	$(WEB_PYTHON) -m pip install -r requirements-dev.txt
-
-$(DAEMON_BUILD_STAMP): $(DAEMON_BUILD_INPUTS)
-	@echo "Daemon sources changed; rebuilding native sidecar..."
-	@$(MAKE) --no-print-directory web-daemon-binary
-
-web-daemon-current: $(DAEMON_BUILD_STAMP)
+	$(PIP_INSTALL) -r requirements-dev.txt
 
 web-daemon-binary: web-build-deps
 	@ARCH=$$($(WEB_PYTHON) -c 'import platform; print(platform.machine())'); \
@@ -276,8 +306,6 @@ web-daemon-binary: web-build-deps
 	case " $$KERNEL_ARCHS " in *" $$ARCH "*) ;; *) echo "Bundled $$KERNEL_SO has architecture(s) '$$KERNEL_ARCHS', expected $$ARCH" >&2; exit 1 ;; esac; \
 	webapp/frontend/src-tauri/binaries/aries-daemon/aries-daemon --verify-native-transit-kernel; \
 	echo "Daemon bundle at webapp/frontend/src-tauri/binaries/aries-daemon ($$TRIPLE)"
-	@mkdir -p $(dir $(DAEMON_BUILD_STAMP))
-	@touch $(DAEMON_BUILD_STAMP)
 
 web-verify-parity: web-venv
 	@$(WEB_PYTHON) -m uvicorn webapp.daemon.server:app --host 127.0.0.1 --port $(WEB_DAEMON_PORT) & \
@@ -299,7 +327,7 @@ web:
 	bash scripts/wasm/setup_toolchain.sh
 	$(PYTHON) scripts/wasm/stage_engine.py
 	node scripts/wasm/smoke.mjs
-	$(PYTHON) scripts/wasm/build_web.py
+	$(PYTHON) scripts/wasm/build_web.py --staged
 
 # Headless Chromium against build/wasm/site (run `make web` first): the page
 # loads, the engine boots, Here and Now renders, a time step repaints, and no
@@ -307,8 +335,20 @@ web:
 web-browser-smoke:
 	PYTHON=$(PYTHON) node scripts/wasm/browser_smoke.mjs
 
+# Deletes build/ (WASM toolchain, native build temp and receipts), dist/ (built
+# apps, DMGs and release receipts) and the root bytecode; the large regenerable
+# outputs elsewhere are clean-build's.
 clean:
 	rm -rf build dist __pycache__
+
+# Every regenerable build output and cache (several GB): the cargo target dir
+# with its staged bundle resources, Next output, the PyInstaller work trees and
+# build/. dist/ stays. Stop the smoke app first (make web-tauri-stop); the next
+# make run, check or app then rebuilds once.
+clean-build:
+	cd webapp/frontend/src-tauri && cargo clean
+	rm -rf webapp/frontend/.next webapp/frontend/out webapp/frontend/.next-wasm \
+		webapp/.pyinstaller-build webapp/.pyinstaller-dist webapp/.pyinstaller-universal build
 
 # These fragments exist only in the private workspace. The public Makefile is
 # complete without them and never needs release credentials.

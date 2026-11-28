@@ -1,10 +1,34 @@
 // Copyright (C) 2026 Max Lange
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { dashboardShown, dashboardWheelTarget, solveDashboardSurface } from "./dashboard-canvas";
+import { dashboardShown, dashboardWheelTarget, solveDashboardSurface, type DashboardSurfaceInputs } from "./dashboard-canvas";
+import { renderCanvasChartExport, type ChartExportRenderRequest } from "./chart-export-registry";
 import { fitModulesToCornerText, type DashboardCorners, type DashboardLayout, type DashRect } from "./dashboard-layout";
 import type { WheelRenderStyle } from "./wheel-render-style";
 import type { ChartDashboard, ChartDashboardCell, ChartDashboardMoonContact } from "./types";
+
+/** Square dashboards paint all chart content into these two retained layers. */
+export function renderSquareDashboardCopy(
+  figure: HTMLCanvasElement,
+  modules: HTMLCanvasElement,
+  background: string,
+  request: ChartExportRenderRequest,
+) {
+  const source = document.createElement("canvas");
+  source.width = figure.width;
+  source.height = figure.height;
+  const ctx = source.getContext("2d");
+  if (!ctx) throw new Error("visible square dashboard renderer unavailable");
+  ctx.fillStyle = background;
+  ctx.fillRect(0, 0, source.width, source.height);
+  for (const layer of [figure, modules]) {
+    const style = getComputedStyle(layer);
+    ctx.globalAlpha = Number(style.opacity);
+    ctx.filter = style.filter;
+    ctx.drawImage(layer, 0, 0, source.width, source.height);
+  }
+  return renderCanvasChartExport(source, { ...request, colorMode: "screen" }, "source");
+}
 
 /**
  * Chart dashboard in PNG/PDF export (`chart-export-renderer.ts`). The layout
@@ -26,9 +50,14 @@ export function exportDashboardPlacement(
   overlays: WheelRenderStyle["overlays"],
   envelope: { paintRadiusScale: number; targetScale: number },
   painted?: DashboardCorners | null,
+  /** The screen's own inputs (title band, grid side) for a copy at its size. */
+  inputs?: DashboardSurfaceInputs | null,
 ): ExportDashboardPlacement | null {
   if (!dashboardShown(dashboard)) return null;
-  const layout = fitModulesToCornerText(solveDashboardSurface(dashboard, surface, overlays), painted);
+  const layout = fitModulesToCornerText(
+    solveDashboardSurface(dashboard, surface, overlays, inputs?.obstacles ?? [], inputs?.crossOptions, inputs?.otherData),
+    painted,
+  );
   const target = dashboardWheelTarget(layout, envelope);
   return {
     layout,
@@ -55,20 +84,29 @@ export function printDashboard(
   planetColors: ReadonlyMap<number, string>,
   keepAspectColors: boolean,
   black: string,
+  /** The outer ring's printed planet colours (biwheel cross grid columns). */
+  outerColors: ReadonlyMap<number, string> = planetColors,
 ): ChartDashboard {
   const aspect = <T extends ChartDashboardCell | ChartDashboardMoonContact>(entry: T): T =>
     keepAspectColors ? entry : { ...entry, color: black, colorRole: undefined };
   const contact = (entry: ChartDashboardMoonContact | null) => (entry ? aspect(entry) : entry);
+  const cells = (source: Record<string, ChartDashboardCell>) => Object.fromEntries(Object.entries(source).map(([key, cell]) => [key, {
+    ...aspect(cell),
+    // Parallel marks print like aspect glyphs.
+    ...(cell.parallel && !keepAspectColors ? { parallelColor: black } : {}),
+  }]));
   return {
     ...dashboard,
     bodies: dashboard.bodies?.map((body) => ({ ...body, color: planetColors.get(body.planet) ?? black, colorRole: undefined })),
-    grid: dashboard.grid
-      ? { cells: Object.fromEntries(Object.entries(dashboard.grid.cells).map(([key, cell]) => [key, {
-        ...aspect(cell),
-        // Parallel marks print like aspect glyphs.
-        ...(cell.parallel && !keepAspectColors ? { parallelColor: black } : {}),
-      }])) }
-      : dashboard.grid,
+    grid: dashboard.grid ? { cells: cells(dashboard.grid.cells) } : dashboard.grid,
+    // The cross grid's columns print in the outer ring's colours.
+    cross: dashboard.cross
+      ? {
+        ...dashboard.cross,
+        outer: dashboard.cross.outer.map((body) => ({ ...body, color: outerColors.get(body.planet) ?? black, colorRole: undefined })),
+        cells: cells(dashboard.cross.cells),
+      }
+      : dashboard.cross,
     moon: dashboard.moon ? { ...dashboard.moon, last: contact(dashboard.moon.last), next: contact(dashboard.moon.next) } : dashboard.moon,
   };
 }

@@ -112,33 +112,45 @@ export function AboutDialog() {
               </button>
             </div>
 
-            <section className="border-t pt-[var(--aries-dialog-section-padding-y)]">
-              <div className="mb-[var(--aries-form-row-gap)] font-medium">
-                {t(about.creditsHeadingKey)}
-              </div>
-              <div className="mb-[var(--aries-form-row-gap)] text-muted-foreground">
-                {t("about.morinusOrigin")}
-              </div>
-              {about.swissEphemerisVersion ? (
-                <div className="mb-[var(--aries-form-row-gap)] text-muted-foreground">
-                  {t(about.swissEphemerisKey, {
-                    version: about.swissEphemerisVersion,
-                  })}
+            <section className="space-y-[var(--aries-dialog-gap)] border-t pt-[var(--aries-dialog-section-padding-y)]">
+              {about.contributors.length ? (
+                <div>
+                  <div className="mb-[var(--aries-form-row-gap)] font-medium">
+                    {t(about.contributorsHeadingKey)}
+                  </div>
+                  <div className="text-muted-foreground">
+                    {about.contributors.join(", ")}
+                  </div>
                 </div>
               ) : null}
-              <div className="mb-[var(--aries-form-field-gap)] font-medium">
-                {t(about.contributorsHeadingKey)}
+              <div>
+                <div className="mb-[var(--aries-form-row-gap)] font-medium">
+                  {t(about.creditsHeadingKey)}
+                </div>
+                <div className="space-y-[var(--aries-form-row-gap)] leading-snug text-muted-foreground">
+                  <div>
+                    {t(about.morinusCreditsKey, {
+                      credits: about.morinusCredits
+                        .map((credit) =>
+                          t(about.morinusCreditKey, {
+                            names: credit.names.join(", "),
+                            role: credit.roleKey
+                              ? t(credit.roleKey)
+                              : (credit.version ?? ""),
+                          }),
+                        )
+                        .join(" · "),
+                    })}
+                  </div>
+                  {about.swissEphemerisVersion ? (
+                    <div>
+                      {t(about.swissEphemerisKey, {
+                        version: about.swissEphemerisVersion,
+                      })}
+                    </div>
+                  ) : null}
+                </div>
               </div>
-              <ul className="max-h-[var(--aries-dialog-list-max-height)] space-y-[var(--aries-control-gap)] overflow-y-auto pr-[var(--aries-control-gap-compact)] text-muted-foreground">
-                {about.legacyContributors.map((contributor) => (
-                  <li key={contributor.name} className="leading-snug">
-                    <span className="font-medium text-foreground">
-                      {contributor.name}
-                    </span>
-                    <span> · {t(contributor.contributionKey)}</span>
-                  </li>
-                ))}
-              </ul>
             </section>
           </div>
         ) : (

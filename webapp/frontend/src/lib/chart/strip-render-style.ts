@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Max Lange
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { DEFAULT_SYMBOL_FONT } from "./symbol-font";
+
 export const STRIP_RENDER_STYLE_SCHEMA_VERSION = 1 as const;
 
 export type StripStyleRevision = string | number;
@@ -130,7 +132,6 @@ function defaultRenderPalette(): StripRenderPalette {
 export const DEFAULT_STRIP_RENDER_PALETTE = defaultRenderPalette();
 
 const DEFAULT_UI_FONT = "'FreeSans', ui-sans-serif, system-ui, sans-serif";
-const DEFAULT_SYMBOL_FONT = '"AriesMorinus"';
 const DEFAULT_REVISION = "strip-render-style-v1";
 const STRIP_DEGREES = 30;
 

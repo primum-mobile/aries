@@ -44,6 +44,7 @@ import {
   SidebarListRow,
   SidebarListTable,
 } from "./sidebar-list-table";
+import { SYMBOL_FONT_CSS } from "@/lib/chart/symbol-font";
 
 // ---------------------------------------------------------------------------
 // Zodiacal Releasing — the webapp surface for the wx IN-FRAME variant
@@ -367,7 +368,7 @@ export function ZodiacalReleasingView({ documentId, parentDocumentId, sourceName
                   ),
                 }}
               >
-                <span style={{ fontFamily: "'AriesMorinus'" }}>{zr.signGlyph ?? ""}</span> {zr.signName ?? ""}
+                <span style={{ fontFamily: SYMBOL_FONT_CSS }}>{zr.signGlyph ?? ""}</span> {zr.signName ?? ""}
               </span>
             ),
             degree: zr.degreeText ?? "",
@@ -410,7 +411,7 @@ export function ZodiacalReleasingView({ documentId, parentDocumentId, sourceName
             <span className="text-[color:var(--aries-text-muted)]">L2:</span>
             <span
               style={{
-                fontFamily: "'AriesMorinus'",
+                fontFamily: SYMBOL_FONT_CSS,
                 color: semanticChartColor(
                   signColorRoles[asNumber(drilledL2.meta?.sign, 0)],
                   signColors[asNumber(drilledL2.meta?.sign, 0)],
@@ -573,7 +574,7 @@ function ZrRow({
         <SidebarListCell
           className={cn(ZR_CELL_NOWRAP, "text-center")}
           style={{
-            fontFamily: "'AriesMorinus'",
+            fontFamily: SYMBOL_FONT_CSS,
             color: semanticChartColor(signColorRoles[sign], signColors[sign]),
           }}
         >
@@ -591,7 +592,7 @@ function ZrRow({
         <SidebarListCell
           className={cn(ZR_CELL_NOWRAP, "text-center")}
           style={{
-            fontFamily: "'AriesMorinus'",
+            fontFamily: SYMBOL_FONT_CSS,
             color: semanticChartColor(planetColorRoles[ruler], planetColors[ruler]),
           }}
         >

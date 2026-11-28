@@ -27,6 +27,7 @@ import fortune
 import houses
 import planets
 import syzygy
+import untimed_chart
 import util
 from antiscia import Antiscia
 
@@ -160,6 +161,48 @@ VARGA_DRISHTI_POINT_POLICY = {
 	"outer_dodecatemoria": {"cast": POLICY_NO_DRISHTI_AGENCY, "receive": POLICY_RECEIVE_BY_OCCUPIED_VARGA_SIGN},
 	"outer_hybrid_hit": {"cast": POLICY_DELEGATE_TO_CONSTITUENT, "receive": POLICY_DELEGATE_TO_CONSTITUENT},
 }
+
+# Untimed source ("Birth time unknown", untimed_chart.py): a harmonic or Varga
+# of an untimed radix inherits it, so every family derived from the radix
+# angles or Lots is unsupported(birth_time_unknown) on top of the tables above.
+# Keys are astrocart_spec families; values are untimed_chart point families.
+# House cusps (and the Varga Lagna's whole-sign frame) follow
+# untimed_chart.houses_supported.
+UNTIMED_SOURCE_POINT_FAMILIES = {
+	"angle": "asc",
+	"vertex": "vertex",
+	"fortune": "fortune",
+	"configured_lot": "lot",
+}
+
+
+def _untimed_policy(table: dict, family: str, source: Any) -> Any:
+	untimed_family = UNTIMED_SOURCE_POINT_FAMILIES.get(family)
+	if untimed_family is not None:
+		reason = untimed_chart.point_unsupported_reason(source, untimed_family)
+		if reason is not None:
+			return reason
+	return table[family]
+
+
+def harmonic_point_policy(family: str, source: Any = None) -> str:
+	"""HARMONIC_POINT_POLICY for *family*, or the untimed reason for *source*."""
+	return _untimed_policy(HARMONIC_POINT_POLICY, family, source)
+
+
+def varga_point_policy(family: str, source: Any = None) -> str:
+	"""VARGA_POINT_POLICY for *family*, or the untimed reason for *source*."""
+	return _untimed_policy(VARGA_POINT_POLICY, family, source)
+
+
+def varga_drishti_point_policy(family: str, source: Any = None) -> dict:
+	"""VARGA_DRISHTI_POINT_POLICY roles for *family*; both roles carry the
+	untimed reason when *source* is untimed."""
+	policy = _untimed_policy(VARGA_DRISHTI_POINT_POLICY, family, source)
+	if isinstance(policy, dict):
+		return dict(policy)
+	return {"cast": policy, "receive": policy}
+
 
 _PARASHARI_CLASSICAL_ORDINALS = {
 	astrology.SE_SUN: (7,),
@@ -861,7 +904,12 @@ def build_harmonic_chart(radix: Any, harmonic_number: Any = DEFAULT_HARMONIC) ->
 	chart_obj._harmonic_number = number
 	chart_obj._symbolic_longitudes = True
 	chart_obj._suppress_house_positions = True
+	# An untimed radix's harmonic inherits it: None wheel, no angles or cusps.
+	untimed = untimed_chart.is_untimed(radix)
+	untimed_chart.mark_derived(chart_obj, radix)
 	try:
+		if untimed:
+			raise ValueError(untimed_chart.UNSUPPORTED_REASON)
 		asc = float(chart_obj.houses.ascmc[houses.Houses.ASC])
 		mc = float(chart_obj.houses.ascmc[houses.Houses.MC])
 		chart_obj._semantic_angle_longitudes = {
@@ -897,7 +945,11 @@ def build_harmonic_chart(radix: Any, harmonic_number: Any = DEFAULT_HARMONIC) ->
 		if getattr(asteroid, "speed", None) is not None:
 			asteroid.speed = float(asteroid.speed) * number
 
-	_transform_houses(chart_obj, number)
+	if untimed:
+		# Keep the radix's "None" (Z) houses; house positions stay undefined.
+		chart_obj.houses.getHousePos = _house_position_is_undefined
+	else:
+		_transform_houses(chart_obj, number)
 	_transform_resolved_radix_factors(chart_obj, number)
 	_derive_secondary_point_families(chart_obj)
 
@@ -924,7 +976,11 @@ def build_varga_chart(radix: Any, division: Any = DEFAULT_VARGA) -> Any:
 	chart_obj._varga_number = number
 	chart_obj._varga_name_key = varga_name_key(number)
 	chart_obj._symbolic_longitudes = True
-	chart_obj._suppress_house_positions = False
+	# An untimed radix has no Lagna: its Varga keeps the "None" (Z) wheel and
+	# omits house positions instead of a whole-sign frame from a guessed Asc.
+	untimed = untimed_chart.is_untimed(radix)
+	untimed_chart.mark_derived(chart_obj, radix)
+	chart_obj._suppress_house_positions = untimed
 	chart_obj._varga_overlay_longitudes = _capture_varga_overlay_factors(chart_obj, number)
 
 	# Varga houses are whole-sign houses from the projected Lagna.  Western
@@ -953,7 +1009,11 @@ def build_varga_chart(radix: Any, division: Any = DEFAULT_VARGA) -> Any:
 			if getattr(asteroid, "speed", None) is not None:
 				asteroid.speed = float(asteroid.speed) * speed_scale
 
-	_transform_varga_houses(chart_obj, number)
+	if untimed:
+		chart_obj._semantic_angle_longitudes = {}
+		chart_obj.houses.getHousePos = _house_position_is_undefined
+	else:
+		_transform_varga_houses(chart_obj, number)
 	_transform_varga_syzygy(chart_obj, number)
 	_transform_varga_resolved_points(chart_obj, number)
 

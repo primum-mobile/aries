@@ -24,7 +24,6 @@ case "${python_bin}" in
         ;;
 esac
 
-cd "${repo_root}/SWEP/src"
 ext_suffix="$("${python_bin}" - <<'PY'
 import sysconfig
 print(sysconfig.get_config_var("EXT_SUFFIX") or ".so")
@@ -47,16 +46,14 @@ esac
 
 export MACOSX_DEPLOYMENT_TARGET="${deployment_target}"
 
-# Remove the previously-built .so for this interpreter so a different-arch
-# build doesn't leave a stale binary in place (setuptools skips recompile when
-# source mtime is unchanged). Keep other Python ABI suffixes intact.
-rm -f "sweastrology${ext_suffix}"
-
-"${python_bin}" setup.py build_ext --inplace --force
+# Compile sweastrology and the transit kernel only when a source changed or the
+# existing build came from another interpreter, architecture or deployment
+# target (per-output receipts; webapp/daemon/dev_runtime.py ensure_native). The
+# x86_64 and arm64 packaging venvs share one output name per ABI, so switching
+# architecture rebuilds, and every rebuild still passes --force.
+cd "${repo_root}"
+"${python_bin}" -m webapp.daemon.dev_runtime --native
 
 # PyInstaller's daemon spec loads the extension from the repo root so each
 # Python ABI gets a stable import path regardless of where setuptools wrote it.
 ln -sf "SWEP/src/sweastrology${ext_suffix}" "${repo_root}/sweastrology${ext_suffix}"
-
-cd "${repo_root}"
-"${python_bin}" scripts/build_transit_kernel.py build_ext --inplace --force

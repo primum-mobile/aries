@@ -8,18 +8,15 @@
 
 import {
   commitCurrentStyleLabDraft,
-  patchCurrentStyleLabDraft,
-  waitForStyleDraftWrites,
   type StyleLabDraft,
   type StyleLabTokenValue,
 } from "@/lib/style-lab/client";
-import { refreshStyleDraftForSave } from "@/lib/style-lab/prepare-save";
 import { wheelAppearanceOverrides } from "@/lib/chart/wheel-geometry-ownership";
-import { enqueueWheelPresetWrite, flushWheelGeometry } from "@/lib/daemon/wheel-preset-sync";
+import { enqueueWheelPresetWrite } from "@/lib/daemon/wheel-preset-sync";
 import { checkedStyleLabSaveContext } from "@/lib/daemon/wheel-theme-transition";
+import { drainStyleDraftLane } from "@/lib/style-lab/style-draft-lane";
 import {
   cloneChartStyleOverrides,
-  themeWheelModified,
   useChartStyleEditorStore,
   type ChartStyleSemanticOverrides,
 } from "@/stores/chart-style-editor-store";
@@ -65,27 +62,14 @@ export function saveWorkingTheme(conflictMessage: string): Promise<StyleLabDraft
 
 async function save(conflictMessage: string): Promise<StyleLabDraft | null> {
   if (useChartStyleEditorStore.getState().remoteRevision == null) return null;
-  await waitForStyleDraftWrites();
-  await flushWheelGeometry();
+  // Every edit is written first; the commit then saves exactly that revision.
+  await drainStyleDraftLane();
   const draft = await enqueueWheelPresetWrite(async () => {
-    const current = await refreshStyleDraftForSave(conflictMessage);
-    const desired = persistedStyleOverrides(current.semanticOverrides);
-    const delta = syncDelta(current.syncedOverrides, desired);
-    if (!Object.keys(delta).length && !current.remoteModifiedFromBaseline && !themeWheelModified(current)) {
-      return null;
-    }
-    let revision = current.remoteRevision!;
-    if (Object.keys(delta).length) {
-      const patched = await patchCurrentStyleLabDraft(
-        { draftId: current.remoteDraftId ?? undefined, baseRevision: revision, overrides: delta },
-        current.remoteEtag,
-      );
-      useChartStyleEditorStore.getState().markSynced(patched, desired);
-      revision = patched.revision;
-    }
-    return commitCurrentStyleLabDraft({ baseRevision: revision, activate: false,
-      ...await checkedStyleLabSaveContext(conflictMessage) });
+    const current = useChartStyleEditorStore.getState();
+    if (!current.remoteModifiedFromBaseline) return null;
+    return commitCurrentStyleLabDraft({ baseRevision: current.remoteRevision!, activate: false,
+      ...checkedStyleLabSaveContext(conflictMessage) });
   });
-  if (draft) useChartStyleEditorStore.getState().acceptRemoteDraft(draft, { preserveLocalChanges: true });
+  if (draft) useChartStyleEditorStore.getState().adoptDraft(draft, { keepUnsent: true });
   return draft;
 }

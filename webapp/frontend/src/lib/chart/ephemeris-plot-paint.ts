@@ -4,13 +4,17 @@
 // Moving plate layer, repainted every camera frame: the header line, month
 // guides, decimated curves folded into the longitude modulus (split into
 // colour runs at sign ingresses when coloured by dignity), sign-event glyphs,
-// station letters, lunation discs, out-of-bounds markers, the plot rules over
+// station letters and lunation discs (the daemon's rows, or until they land
+// the provisional ones read off the curves: ephemeris-provisional.ts, painted
+// identically but for a disc's eclipse letter), out-of-bounds markers, the plot rules over
 // the curve ends, the time axis, the edge labels where a curve leaves and
 // re-enters the plot, and the start labels at the camera's left edge.
+// With the live GPU curve layer (ephemeris-gl-curves.ts) the curves are
+// skipped and what lies under them paints on its own under-layer surface.
 // Pure: (surface, geometry, camera, resident blocks, scene, style) -> pixels.
 // Missing blocks are simply not drawn.
 
-import type { EphemerisCamera } from "./ephemeris-camera";
+import { ephemerisZoomLevel, type EphemerisCamera } from "./ephemeris-camera";
 import { DecimatedPath, type PathSink } from "./ephemeris-decimate";
 import type { EphemerisFrameData } from "./ephemeris-block-store";
 import {
@@ -21,7 +25,7 @@ import {
   forEachSegmentBreak,
   longitudeDelta,
   lunationDiscRadius,
-  lunationVisibility,
+  lunationPresence,
   mapEphemerisY,
   MOON_ID,
   norm360,
@@ -29,19 +33,41 @@ import {
   PlateText,
   signOf,
   SIGN_NUM,
+  stationTurnAlpha,
+  stationTurnDepthPx,
   tickLength,
+  zoomRampOpacity,
   TickBuckets,
   type EphemerisDisplayMode,
   type EphemerisGeometry,
   type TextMeasure,
 } from "./ephemeris-geometry";
 import { ephemerisInkTable, ephemerisPaintOrder } from "./ephemeris-ink";
+import {
+  eclipseHaloRgb,
+  paintEclipseHalo,
+  paintEclipseHaloRadius,
+  paintLunarEclipseFill,
+  paintSolarEclipseDisc,
+  solarEclipseHaloTune,
+} from "./ephemeris-eclipse-halo";
+import { ephemerisExactMarks, type EphemerisPaintMarks } from "./ephemeris-provisional";
 import type { EphemerisRenderStyle } from "./ephemeris-render-style";
 import type { EphemerisScene, EphemerisScenePlanet, EphemerisSurface } from "./ephemeris-scene";
 import { buildTimeRuler } from "./ephemeris-time-ticks";
 import type { EphemerisBlock } from "./ephemeris-wire";
 
 export type EphemerisPlotStats = { curvePoints: number; samples: number };
+
+/** The live frame's GPU curve layer (ephemeris-gl-curves.ts) is painting the
+ * curves: what lies under them paints on `under` (a 2D canvas below the GPU
+ * canvas), the curves are skipped here, and the edge labels read the wrap
+ * crossings from the layer's geometry. Absent (export, fallback), the curves
+ * paint here in 2D. */
+export type EphemerisPlotGpuCurves = Readonly<{
+  under: EphemerisSurface;
+  wraps: (planetId: number) => readonly { x: number; value: number; direct: boolean }[];
+}>;
 
 /** The modulus the plot folds longitude into (declination ignores it). */
 export function sceneModulus(scene: Pick<EphemerisScene, "mode" | "modulus">): number {
@@ -96,6 +122,8 @@ export type EphemerisStartLabel = {
   /** The curve's own y at the camera's left edge. */
   anchorY: number;
   glyph: string;
+  /** An asteroid's name (text font), in place of a glyph. */
+  text?: string;
   /** Sign index of the planet's longitude there. */
   sign: number;
 };
@@ -127,8 +155,15 @@ function paintNowLine(ctx: CanvasRenderingContext2D, dpr: number, geo: Ephemeris
   ctx.restore();
 }
 
+/** The reading line's date tag's height (px): its text and padding. */
+export function ephemerisNowLineTagHeight(geo: EphemerisGeometry, style: EphemerisRenderStyle): number {
+  return geo.axisFontPx * 1.15 + geo.spaceSize * style.now.nowTagPadScale * 2;
+}
+
 /** The reading line's date on the time axis: a paper tag over the month
- * labels, its text in the signal colour, kept inside the plot's width. */
+ * labels, its text in the signal colour, kept inside the plot's width.
+ * `top` places the same tag elsewhere (timeline only, at the now-line's
+ * foot); absent = on the time axis. */
 function paintNowLineTag(
   ctx: CanvasRenderingContext2D,
   dpr: number,
@@ -136,25 +171,41 @@ function paintNowLineTag(
   style: EphemerisRenderStyle,
   label: string,
   measure: TextMeasure,
+  at?: number,
 ) {
   if (!label) return;
-  const size = geo.txtFontPx;
+  const size = geo.axisFontPx;
   const pad = geo.spaceSize * style.now.nowTagPadScale * 2;
   const width = measure(label, size) + pad * 2;
-  const top = geo.rulerY + geo.tickMajor + style.labels.labelYGapSpaces * geo.spaceSize - pad / 2;
-  const height = size * 1.15 + pad;
+  const top = at ?? geo.rulerY + geo.tickMajor + style.labels.labelYGapSpaces * geo.spaceSize - pad / 2;
+  const height = ephemerisNowLineTagHeight(geo, style);
   const center = clamp(ephemerisNowLineX(geo), geo.xOrig + width / 2, Math.max(geo.xOrig + width / 2, geo.plotRight - width / 2));
   const snap = (value: number) => Math.round(value * dpr) / dpr;
   ctx.save();
   ctx.fillStyle = style.colors.paper;
   ctx.fillRect(snap(center - width / 2), snap(top), snap(width), snap(height));
   ctx.restore();
-  new PlateText(ctx, style.typography.fontUi, 1).draw(center, top + pad / 2, label, {
+  new PlateText(ctx, style.typography.fontUi, 1, style.typography.uiSpacing).draw(center, top + pad / 2, label, {
     size,
     fill: style.colors.accent,
     align: "center",
     baseline: "top",
   });
+}
+
+/** Timeline only: the reading line's date tag repeated at `top` (plate px),
+ * the same tag as on the time axis. */
+export function paintEphemerisNowLineTagAt(
+  surface: EphemerisSurface,
+  geo: EphemerisGeometry,
+  camera: EphemerisCamera,
+  scene: EphemerisScene,
+  style: EphemerisRenderStyle,
+  measure: TextMeasure,
+  top: number,
+): void {
+  if (geo.plotWidth <= 0 || camera.spanDays <= 0) return;
+  paintNowLineTag(surface.ctx, surface.dpr, geo, style, scene.nowLineLabel?.(ephemerisNowLineJd(camera)) ?? "", measure, top);
 }
 
 /** Planet glyph + sign at each curve's y at the labelled edge, in the gutter
@@ -175,7 +226,10 @@ export function ephemerisStartLabels(
     if (value == null) continue;
     const longitude = scene.mode === "longitude" ? value : ephemerisValueAt(data.blocks, planet.id, "longitude", startJd);
     const y = mapEphemerisY(geo, scene.mode, value, modulus);
-    labels.push({ planetId: planet.id, y, anchorY: y, glyph: planet.glyph, sign: signOf(longitude ?? 0) });
+    labels.push({
+      planetId: planet.id, y, anchorY: y, glyph: planet.glyph, sign: signOf(longitude ?? 0),
+      ...(planet.family === "asteroid" ? { text: planet.label ?? "" } : {}),
+    });
   }
   const gap = geo.planetFontPx * style.labels.startLabelGapScale;
   packWithin(labels, geo.yTop + gap / 2, geo.yBottom - gap / 2, gap);
@@ -451,6 +505,7 @@ type DeclinationMarkContext = {
   inView: (jd: number) => boolean;
   isVisible: (id: number) => boolean;
   glyphSize: number;
+  letterOffset: number;
   stationInk: (planet: number, jd: number) => string;
 };
 
@@ -458,8 +513,10 @@ type DeclinationMarkContext = {
  * range band on, the band and its dashed limit already show it, so no text;
  * without it one label at each excursion's furthest point, the deepest
  * first, dropped where it would cover a label already placed. Turns (the
- * curve's northern or southern extremum) carry no letter: with Event glyphs
- * on, a small dot in the curve's ink on the extremum, skipped under a label. */
+ * curve's northern or southern extremum) always carry their letter as a
+ * longitude station does: N above a northern extremum, S below a southern
+ * one, in the station letters' text role and ink, no dot; a letter is
+ * dropped where it would cover a label already placed. */
 function paintDeclinationMarks(
   ctx: CanvasRenderingContext2D,
   text: PlateText,
@@ -498,20 +555,119 @@ function paintDeclinationMarks(
       });
     }
   }
-  if (!scene.showEventGlyphs) return;
-  const radius = Math.max(style.markers.eventCodeOffsetYMin, geo.stationFontPx * style.markers.turnDotScale);
-  ctx.save();
+  const letters = scene.declinationTurnLetters;
+  if (!letters || scene.showStations === false) return;
+  const size = geo.stationFontPx;
+  const half = size * 0.6;
   for (const st of data.blocks.flatMap((block) => block.declinationStations)) {
-    if (st.code === "EQ" || !isVisible(st.planet) || !inView(st.jd)) continue;
+    const north = declinationTurnIsNorth(st.code);
+    if (north === null || !isVisible(st.planet) || !inView(st.jd)) continue;
+    const letter = north ? letters.north : letters.south;
+    if (!letter) continue;
     const x = xOf(st.jd);
-    const y = yOf(st.value);
-    if (hits(x - radius, y - radius, x + radius, y + radius)) continue;
-    ctx.fillStyle = marks.stationInk(st.planet, st.jd);
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, Math.PI * 2);
-    ctx.fill();
+    const y = yOf(st.value) + (north ? -marks.letterOffset : marks.letterOffset);
+    const width = measure(letter, size) / 2;
+    if (hits(x - width, y - half, x + width, y + half)) continue;
+    placed.push([x - width, y - half, x + width, y + half]);
+    text.draw(x, y, letter, {
+      size,
+      weight: 700,
+      fill: scene.highlightPlanetId === st.planet ? marks.stationInk(st.planet, st.jd) : style.colors.muted,
+      align: "center",
+      baseline: "middle",
+    });
+  }
+}
+
+/** A declination turn's side from the daemon's code: DS turns south from
+ * the northern extremum (a maximum), DN turns north from the southern one;
+ * null for an equator crossing (EQ) or anything else. */
+export function declinationTurnIsNorth(code: string): boolean | null {
+  return code === "DS" ? true : code === "DN" ? false : null;
+}
+
+/** The header text within `maxWidth`: whole when it fits, else its longest
+ * prefix that fits with an ellipsis, or nothing when not even that does. */
+export function fitHeaderText(text: string, maxWidth: number, width: (text: string) => number): string {
+  if (!text || width(text) <= maxWidth) return text;
+  const ellipsis = "\u2026";
+  const chars = Array.from(text);
+  let lo = 0;
+  let hi = chars.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (width(`${chars.slice(0, mid).join("").trimEnd()}${ellipsis}`) <= maxWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo > 0 ? `${chars.slice(0, lo).join("").trimEnd()}${ellipsis}` : "";
+}
+
+/** The time axis band under the plot (from `geo.rulerY` to the plate's
+ * foot): ticks, month and year labels. The plate's own axis, and the ruler
+ * the Time Lord band keeps on its own (paintEphemerisTimeRuler). */
+function paintTimeAxis(
+  ctx: CanvasRenderingContext2D,
+  geo: EphemerisGeometry,
+  style: EphemerisRenderStyle,
+  timeRuler: ReturnType<typeof buildTimeRuler>,
+  mutedRules: PlateRules,
+  text: PlateText,
+) {
+  const colors = style.colors;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(geo.xOrig - geo.border, geo.rulerY, geo.plotWidth + geo.border * 2, geo.plateBottom - geo.rulerY);
+  ctx.clip();
+  const ticks = new TickBuckets(style);
+  for (const tick of timeRuler.ticks) {
+    ticks.add(tick.level, [tick.x, geo.rulerY, geo.rulerY + tickLength(geo, tick.level)]);
+  }
+  ticks.stroke(mutedRules, "vertical");
+  const monthLabelY = geo.rulerY + geo.tickMajor + style.labels.labelYGapSpaces * geo.spaceSize;
+  const yearLabelY = monthLabelY + geo.axisFontPx * 1.15;
+  for (const label of timeRuler.labels) {
+    const primary = label.row === "month" && label.font === "text";
+    text.draw(label.x, label.row === "year" ? yearLabelY : monthLabelY, label.text, {
+      size: label.font === "ruler" ? geo.axisRulerFontPx : geo.axisFontPx,
+      fill: primary ? colors.ink : colors.muted,
+      align: "center",
+      baseline: "top",
+    });
   }
   ctx.restore();
+}
+
+function timeRulerFor(geo: EphemerisGeometry, camera: EphemerisCamera, scene: EphemerisScene, style: EphemerisRenderStyle, measure: TextMeasure) {
+  return buildTimeRuler({
+    camera,
+    xOrig: geo.xOrig,
+    plotWidth: geo.plotWidth,
+    monthLabels: scene.monthLabels,
+    measureText: (value) => measure(value, geo.axisFontPx),
+    measureRuler: (value) => measure(value, geo.axisRulerFontPx),
+    minSpacing: style.ruler.tickMinSpacing,
+    labelGap: style.ruler.labelGapSpaces * geo.spaceSize * 2,
+  });
+}
+
+/** The plate's time axis alone (its rule, ticks, labels and the reading
+ * line's date tag), for the Time Lord band's "timeline only" state: the plot
+ * is gone, the caller translates the context so `geo.rulerY` sits where the
+ * ruler is pinned. Nothing else of the plate paints. */
+export function paintEphemerisTimeRuler(
+  surface: EphemerisSurface,
+  geo: EphemerisGeometry,
+  camera: EphemerisCamera,
+  scene: EphemerisScene,
+  style: EphemerisRenderStyle,
+  measure: TextMeasure,
+): void {
+  if (geo.plotWidth <= 0 || camera.spanDays <= 0) return;
+  const { ctx, dpr } = surface;
+  new PlateRules(ctx, style.colors.rule, dpr).horizontal(geo.xOrig, geo.plotRight, geo.rulerY, style.strokes.hairlineWidth);
+  const text = new PlateText(ctx, style.typography.fontUi, dpr, style.typography.uiSpacing);
+  paintTimeAxis(ctx, geo, style, timeRulerFor(geo, camera, scene, style, measure), new PlateRules(ctx, style.colors.muted, dpr), text);
+  if (scene.showNowLine) paintNowLineTag(ctx, dpr, geo, style, scene.nowLineLabel?.(ephemerisNowLineJd(camera)) ?? "", measure);
 }
 
 export function paintEphemerisPlot(
@@ -524,27 +680,34 @@ export function paintEphemerisPlot(
   measure: TextMeasure,
   /** Painted under the curves, inside the plot clip (the radix Orb bands). */
   underCurves?: (ctx: CanvasRenderingContext2D) => void,
+  /** The ingress glyphs, station letters and lunation discs to paint;
+   * absent, the daemon's rows in `data` alone. */
+  marks?: EphemerisPaintMarks,
+  gpuCurves?: EphemerisPlotGpuCurves,
 ): EphemerisPlotStats {
   const { ctx, dpr } = surface;
   const stats: EphemerisPlotStats = { curvePoints: 0, samples: 0 };
-  ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-  ctx.restore();
+  // Under the curves: this context, or the under-layer below the GPU curves.
+  const under = gpuCurves?.under.ctx ?? ctx;
+  for (const c of under === ctx ? [ctx] : [ctx, under]) {
+    c.save();
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, c.canvas.width, c.canvas.height);
+    c.restore();
+  }
   if (geo.w < style.layout.minCanvasWidth || geo.h < style.layout.minCanvasHeight || geo.plotWidth <= 0) return stats;
 
   const colors = style.colors;
   const strokes = style.strokes;
   const markers = style.markers;
   const labels = style.labels;
-  const ruler = style.ruler;
   const mode = scene.mode;
   const modulus = sceneModulus(scene);
   const frameRules = new PlateRules(ctx, colors.frame, dpr);
   const hairRules = new PlateRules(ctx, colors.rule, dpr);
   const mutedRules = new PlateRules(ctx, colors.muted, dpr);
-  const text = new PlateText(ctx, style.typography.fontUi, dpr);
-  const staticText = new PlateText(ctx, style.typography.fontUi, 1);
+  const text = new PlateText(ctx, style.typography.fontUi, dpr, style.typography.uiSpacing);
+  const staticText = new PlateText(ctx, style.typography.fontUi, 1, style.typography.uiSpacing);
   const pxPerDay = geo.plotWidth / camera.spanDays;
   const startJd = camera.startJd;
   const endJd = startJd + camera.spanDays;
@@ -561,9 +724,15 @@ export function paintEphemerisPlot(
 
   // === Header line: the localized technical caption, moving with the camera;
   // with the reading line it names the line's date ===
-  const header = scene.headerText?.(scene.showNowLine ? ephemerisNowLineJd(camera) : startJd);
+  // It ends before the header controls, shortened with an ellipsis.
+  const headerX = geo.outer + geo.spaceSize * 2;
+  const header = fitHeaderText(
+    scene.headerText?.(scene.showNowLine ? ephemerisNowLineJd(camera) : startJd) ?? "",
+    geo.headerTextRight - headerX,
+    (text) => measure(text, geo.headerFontPx),
+  );
   if (header) {
-    staticText.draw(geo.outer + geo.spaceSize * 2, (geo.outer + geo.headerBottom) / 2, header, {
+    staticText.draw(headerX, (geo.outer + geo.headerBottom) / 2, header, {
       size: geo.headerFontPx,
       fill: colors.ink,
       align: "left",
@@ -571,36 +740,62 @@ export function paintEphemerisPlot(
     });
   }
 
-  if (mode === "declination") paintDeclinationRange(ctx, dpr, geo, data, scene, style, startJd + camera.spanDays / 2);
+  if (mode === "declination") paintDeclinationRange(under, dpr, geo, data, scene, style, startJd + camera.spanDays / 2);
 
-  const timeRuler = buildTimeRuler({
-    camera,
-    xOrig: geo.xOrig,
-    plotWidth: geo.plotWidth,
-    monthLabels: scene.monthLabels,
-    measureText: (value) => measure(value, geo.txtFontPx),
-    measureRuler: (value) => measure(value, geo.rulerFontPx),
-    minSpacing: ruler.tickMinSpacing,
-    labelGap: ruler.labelGapSpaces * geo.spaceSize * 2,
-  });
+  const timeRuler = timeRulerFor(geo, camera, scene, style, measure);
 
   // Everything that moves with time inside the plot is clipped to it.
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(geo.xOrig, geo.yTop - 0.5, geo.plotWidth, geo.plotHeight + 1);
-  ctx.clip();
+  const clipPlot = (c: CanvasRenderingContext2D) => {
+    c.save();
+    c.beginPath();
+    c.rect(geo.xOrig, geo.yTop - 0.5, geo.plotWidth, geo.plotHeight + 1);
+    c.clip();
+  };
+  clipPlot(under);
 
   if (scene.showGrid && timeRuler.gridXs.length) {
-    ctx.save();
-    ctx.globalAlpha = strokes.guideOpacity;
-    hairRules.verticals(timeRuler.gridXs, geo.yTop, geo.yBottom, strokes.gridLineWidth, [strokes.gridDashOn, strokes.gridDashOff]);
-    ctx.restore();
+    under.save();
+    under.globalAlpha = strokes.guideOpacity;
+    (under === ctx ? hairRules : new PlateRules(under, colors.rule, dpr)).verticals(timeRuler.gridXs, geo.yTop, geo.yBottom, strokes.gridLineWidth, [strokes.gridDashOn, strokes.gridDashOff]);
+    under.restore();
   }
 
-  underCurves?.(ctx);
+  underCurves?.(under);
+
+  // === Eclipse halos under the curves: a faint dithered field of days'
+  // radius around each solar eclipse, in the out-of-bounds ink (a lunar
+  // eclipse is marked by its filled disc alone) ===
+  const allMarks = marks ?? ephemerisExactMarks(data);
+  const haloTune = scene.eclipseHalo;
+  // The lunations' zoom law: whole, or shrinking and fading as they near;
+  // eclipses stop at the smallest size and never fade.
+  const lunationShow = lunationPresence(geo, style, pxPerDay);
+  // While ordinary discs are gone the composed marks carry no lunations
+  // (none are derived); the eclipses are the daemon's rows: the marks' of
+  // resident months, the eclipse index's of the rest.
+  const lunationRows =
+    lunationShow.alpha > 0 ? [allMarks.lunations] : [...data.blocks.map((block) => block.lunations), data.eclipses ?? []];
+  if (haloTune && scene.showLunations) {
+    // The halo keeps the whole disc's hole (its pictures are cached by it).
+    const discPx = lunationDiscRadius(geo, style) * haloTune.discScale;
+    const rgb = eclipseHaloRgb(under, colors[haloTune.haloInk] ?? colors.outOfBounds);
+    for (const lunation of lunationRows.flat()) {
+      if (lunation.eclipse !== "solar" || lunation.jd < startJd - haloTune.days || lunation.jd > endJd + haloTune.days) continue;
+      // The type decides the halo: corona and rays only when the Sun is wholly covered.
+      const tune = solarEclipseHaloTune(haloTune, lunation);
+      const y = yOf(mode === "declination" ? lunation.declination : lunation.longitude);
+      const at = { x: xOf(lunation.jd), y, jd: lunation.jd, discPx, haloPx: tune.days * pxPerDay, rgb };
+      paintEclipseHaloRadius(under, tune, at, colors[tune.haloInk] ?? colors.outOfBounds, colors[tune.lineInk] ?? colors.outOfBounds);
+      paintEclipseHalo(under, dpr, tune, at, scene.eclipseHaloExact);
+    }
+  }
 
   // === Reading line under the curves: fixed at the plot centre ===
-  if (scene.showNowLine) paintNowLine(ctx, dpr, geo, style);
+  if (scene.showNowLine) paintNowLine(under, dpr, geo, style);
+  if (under !== ctx) {
+    under.restore();
+    clipPlot(ctx);
+  }
 
   // === Curves, decimated to device columns; the highlight paints last ===
   const topMarks: EdgeLabel[] = [];
@@ -619,6 +814,16 @@ export function paintEphemerisPlot(
   for (const planet of order) {
     const ink = inkTable.get(planet.id);
     if (!ink) continue;
+    if (gpuCurves) {
+      // The GPU layer strokes the curve; only its wraps label the edges here.
+      if (mode !== "longitude" || planet.id === MOON_ID) continue;
+      for (const wrap of gpuCurves.wraps(planet.id)) {
+        if (wrap.x < geo.xOrig || wrap.x > geo.plotRight) continue;
+        bottomMarks.push({ x: wrap.x, px: wrap.x, planetId: planet.id, sign: signOf(wrap.value - 1e-6) });
+        topMarks.push({ x: wrap.x, px: wrap.x, planetId: planet.id, sign: signOf(wrap.value + 1e-6) });
+      }
+      continue;
+    }
     const runs = ink.runs.length;
     const split = runs > 1;
     // One run strokes straight into the context; several collect into pooled
@@ -694,19 +899,19 @@ export function paintEphemerisPlot(
     }
   }
 
-  // === Optional event glyphs: ingress/outgress sign glyphs (daemon events) ===
+  // === Optional ingresses: ingress/outgress sign glyphs. A provisional
+  // row paints exactly as the daemon's: glyph, ink and place, nothing else ===
   const glyphSize = eventGlyphSize(geo, style);
-  if (scene.showEventGlyphs && mode === "longitude") {
-    for (const block of data.blocks) {
-      for (const ev of block.signEvents) {
-        if (!isVisible(ev.planet) || !inView(ev.jd)) continue;
-        const sign = ((ev.eventSign % SIGN_NUM) + SIGN_NUM) % SIGN_NUM;
-        text.draw(xOf(ev.jd), yOf(ev.value), scene.signGlyphs[sign] ?? "", {
-          ...symbols(glyphSize, inkOf(ev.planet, sign)),
-          align: "center",
-          baseline: "middle",
-        });
-      }
+  const paintMarks = mode === "longitude" ? allMarks : null;
+  if (scene.showIngresses && paintMarks) {
+    for (const ev of paintMarks.signEvents) {
+      if (!isVisible(ev.planet) || !inView(ev.jd)) continue;
+      const sign = ((ev.eventSign % SIGN_NUM) + SIGN_NUM) % SIGN_NUM;
+      text.draw(xOf(ev.jd), yOf(ev.value), scene.signGlyphs[sign] ?? "", {
+        ...symbols(glyphSize, inkOf(ev.planet, sign)),
+        align: "center",
+        baseline: "middle",
+      });
     }
   }
 
@@ -716,10 +921,20 @@ export function paintEphemerisPlot(
   // The hovered curve's letters take its own ink; the others stay muted.
   const stationInk = (planet: number, jd: number) =>
     inkOf(planet, signOf(ephemerisValueAt(data.blocks, planet, "longitude", jd) ?? 0));
-  if (mode === "longitude") {
-    for (const st of data.stationYears.flatMap((layer) => layer.longitude)) {
+  // The letters' layer shows only in its zoom range (none fully zoomed
+  // out); within it a letter shows only while its turn reads flat on
+  // screen, where the eye cannot tell a high point from a low one.
+  const stationLayer = zoomRampOpacity(ephemerisZoomLevel(camera.spanDays), markers.stationMinZoom, markers.stationFullZoom);
+  if (paintMarks && stationLayer > 0 && scene.showStations !== false) {
+    const turnHalfDays = (geo.stationFontPx * markers.stationTurnWindowScale) / pxPerDay;
+    const pxPerDegree = geo.plotHeight / modulus;
+    for (const st of paintMarks.stations) {
       if (st.code.length < 2 || !isVisible(st.planet) || !inView(st.jd)) continue;
+      const depth = stationTurnDepthPx((jd) => ephemerisValueAt(data.blocks, st.planet, "longitude", jd), st.jd, st.value, turnHalfDays, pxPerDegree);
+      const alpha = stationLayer * (depth === null ? 1 : stationTurnAlpha(geo, style, depth));
+      if (alpha <= 0) continue;
       const below = st.code === "SR";
+      ctx.globalAlpha = alpha;
       text.draw(xOf(st.jd), yOf(st.value) + (below ? letterOffset : -letterOffset), st.code.slice(1), {
         size: geo.stationFontPx,
         weight: 700,
@@ -728,46 +943,61 @@ export function paintEphemerisPlot(
         baseline: "middle",
       });
     }
-  } else {
-    paintDeclinationMarks(ctx, text, geo, data, scene, style, measure, { xOf, yOf, inView, isVisible, glyphSize, stationInk });
+    ctx.globalAlpha = 1;
+  } else if (!paintMarks) {
+    paintDeclinationMarks(ctx, text, geo, data, scene, style, measure, { xOf, yOf, inView, isVisible, glyphSize, letterOffset, stationInk });
   }
 
   // === Lunation discs on the Moon's degree: New Moon filled with ink, Full
-  // Moon paper with an ink ring. An eclipse carries its letter on the disc
-  // (S solar, L lunar in English), in the disc's contrasting colour ===
-  if (scene.showLunations && lunationVisibility(geo, style, pxPerDay)) {
+  // Moon paper with an ink ring. With the eclipse halo, an eclipse disc is
+  // drawn in the halo's ink by its type (lunar: total whole, partial as deep
+  // as the Moon enters the shadow, penumbral a faint tint; solar: total dark,
+  // annular a ring of Sun, partial a crescent of Sun) and needs no letter;
+  // without it an eclipse carries its letter (S solar, L lunar in English).
+  // A provisional disc knows no eclipse, so the daemon's row adds it ===
+  if (scene.showLunations) {
     const snapDevice = (value: number) => Math.round(value * dpr) / dpr;
-    const radius = lunationDiscRadius(geo, style);
-    const letterPx = 2 * radius * markers.eclipseLetterScale;
-    for (const block of data.blocks) {
-      for (const lunation of block.lunations) {
-        if (!inView(lunation.jd)) continue;
-        const x = snapDevice(xOf(lunation.jd));
-        const y = snapDevice(yOf(mode === "declination" ? lunation.declination : lunation.longitude));
-        // A disc is a mark, not plot ink: whole while its centre is on the plot.
-        if (x < geo.xOrig || x > geo.plotRight || y < geo.yTop || y > geo.yBottom) continue;
-        const dark = lunation.kind === "new";
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(x, y, radius, 0, Math.PI * 2);
-        ctx.fillStyle = dark ? colors.ink : colors.paper;
-        ctx.fill();
-        ctx.strokeStyle = colors.ink;
-        ctx.lineWidth = Math.max(0.25, strokes.lunationDiscOutlineWidth);
-        ctx.stroke();
-        ctx.restore();
-        const letter =
-          lunation.eclipse === "solar" ? scene.eclipseLetters?.solar : lunation.eclipse === "lunar" ? scene.eclipseLetters?.lunar : undefined;
-        if (letter) {
-          text.draw(x, y, letter, {
-            font: style.typography.fontUi,
-            size: letterPx,
-            weight: 700,
-            fill: dark ? colors.paper : colors.ink,
-            align: "center",
-            baseline: "middle",
-          });
-        }
+    const ordinaryRadius = lunationDiscRadius(geo, style) * lunationShow.scale;
+    // An eclipse disc is larger by the halo's disc scale when the halo shows.
+    const eclipseRadius = lunationDiscRadius(geo, style) * lunationShow.eclipseScale * (scene.eclipseHalo?.discScale ?? 1);
+    for (const lunation of lunationRows.flat()) {
+      if (!inView(lunation.jd) || (!lunation.eclipse && lunationShow.alpha <= 0)) continue;
+      const alpha = lunation.eclipse ? 1 : lunationShow.alpha;
+      const x = snapDevice(xOf(lunation.jd));
+      const y = snapDevice(yOf(mode === "declination" ? lunation.declination : lunation.longitude));
+      // A disc is a mark, not plot ink: whole while its centre is on the plot.
+      if (x < geo.xOrig || x > geo.plotRight || y < geo.yTop || y > geo.yBottom) continue;
+      const dark = lunation.kind === "new";
+      const radius = lunation.eclipse ? eclipseRadius : ordinaryRadius;
+      const letterPx = 2 * radius * markers.eclipseLetterScale;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.fillStyle = dark ? colors.ink : colors.paper;
+      ctx.fill();
+      if (scene.eclipseHalo && lunation.eclipse === "lunar") paintLunarEclipseFill(ctx, x, y, radius, lunation, scene.eclipseHalo, colors.outOfBounds);
+      if (scene.eclipseHalo && lunation.eclipse === "solar") paintSolarEclipseDisc(ctx, x, y, radius, lunation, colors.outOfBounds, colors.ink);
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = colors.ink;
+      ctx.lineWidth = Math.max(0.25, strokes.lunationDiscOutlineWidth);
+      ctx.stroke();
+      ctx.restore();
+      const letter = scene.eclipseHalo
+        ? undefined
+        : lunation.eclipse === "solar" ? scene.eclipseLetters?.solar : lunation.eclipse === "lunar" ? scene.eclipseLetters?.lunar : undefined;
+      if (letter) {
+        ctx.globalAlpha = alpha;
+        text.draw(x, y, letter, {
+          font: style.typography.fontUi,
+          size: letterPx,
+          weight: 700,
+          fill: dark ? colors.paper : colors.ink,
+          align: "center",
+          baseline: "middle",
+        });
+        ctx.globalAlpha = 1;
       }
     }
   }
@@ -780,27 +1010,7 @@ export function paintEphemerisPlot(
   hairRules.vertical(geo.plotRight, geo.yTop, geo.rulerY, strokes.hairlineWidth);
 
   // === Time axis below the bottom wrap band ===
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(geo.xOrig - geo.border, geo.rulerY, geo.plotWidth + geo.border * 2, geo.plateBottom - geo.rulerY);
-  ctx.clip();
-  const ticks = new TickBuckets(style);
-  for (const tick of timeRuler.ticks) {
-    ticks.add(tick.level, [tick.x, geo.rulerY, geo.rulerY + tickLength(geo, tick.level)]);
-  }
-  ticks.stroke(mutedRules, "vertical");
-  const monthLabelY = geo.rulerY + geo.tickMajor + labels.labelYGapSpaces * geo.spaceSize;
-  const yearLabelY = monthLabelY + geo.txtFontPx * 1.15;
-  for (const label of timeRuler.labels) {
-    const primary = label.row === "month" && label.font === "text";
-    text.draw(label.x, label.row === "year" ? yearLabelY : monthLabelY, label.text, {
-      size: label.font === "ruler" ? geo.rulerFontPx : geo.txtFontPx,
-      fill: primary ? colors.ink : colors.muted,
-      align: "center",
-      baseline: "top",
-    });
-  }
-  ctx.restore();
+  paintTimeAxis(ctx, geo, style, timeRuler, mutedRules, text);
   if (scene.showNowLine) paintNowLineTag(ctx, dpr, geo, style, scene.nowLineLabel?.(ephemerisNowLineJd(camera)) ?? "", measure);
 
   // === Edge labels: planet glyph above the sign on that side of the crossing ===
@@ -819,7 +1029,12 @@ export function paintEphemerisPlot(
   ] as const) {
     for (const mark of placeEdgeLabels(marks, gap, maxShift, geo.xOrig, geo.plotRight)) {
       const fill = inkOf(mark.planetId, mark.sign);
-      text.draw(mark.px, glyphY, planetById.get(mark.planetId)?.glyph ?? "", { ...symbols(geo.planetFontPx, fill), align: "center", baseline: "middle" });
+      const body = planetById.get(mark.planetId);
+      if (body?.family === "asteroid") {
+        text.draw(mark.px, glyphY, body.label ?? "", { size: geo.txtFontPx, fill, align: "center", baseline: "middle" });
+      } else {
+        text.draw(mark.px, glyphY, body?.glyph ?? "", { ...symbols(geo.planetFontPx, fill), align: "center", baseline: "middle" });
+      }
       text.draw(mark.px, signY, scene.signGlyphs[mark.sign] ?? "", { ...symbols(geo.edgeSignFontPx, fill), align: "center", baseline: "middle" });
     }
   }
@@ -828,9 +1043,16 @@ export function paintEphemerisPlot(
   const start = ephemerisStartLabels(geo, style, data, scene, ephemerisLabelJd(geo, camera));
   for (const label of start.labels) {
     const fill = inkOf(label.planetId, label.sign);
-    text.draw(start.x, label.y, label.glyph, { ...symbols(geo.planetFontPx, fill), align: "left", baseline: "middle" });
+    let signX = start.signX;
+    if (label.text != null) {
+      // An asteroid: its name, then a space and the sign glyph.
+      text.draw(start.x, label.y, label.text, { size: geo.txtFontPx, fill, align: "left", baseline: "middle" });
+      signX = start.x + measure(label.text, geo.txtFontPx) + geo.spaceSize;
+    } else {
+      text.draw(start.x, label.y, label.glyph, { ...symbols(geo.planetFontPx, fill), align: "left", baseline: "middle" });
+    }
     if (mode === "longitude") {
-      text.draw(start.signX, label.y, scene.signGlyphs[label.sign] ?? "", {
+      text.draw(signX, label.y, scene.signGlyphs[label.sign] ?? "", {
         ...symbols(geo.startSignFontPx, fill),
         align: "left",
         baseline: "middle",

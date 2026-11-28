@@ -20,8 +20,8 @@ import { useT, type TFunc } from "@/lib/i18n/i18n";
 import { renderTemplate } from "@/lib/i18n/template-nodes";
 import { semanticChartColor } from "@/lib/theme/semantic-color";
 import { cn } from "@/lib/utils";
-import type { VimshottariPreferences } from "@/stores/workspace-store";
 import { DateTransitLink, TimedChartContextMenu } from "./directions-view";
+import { GlyphChoiceDropdown } from "./object-glyph-label";
 import {
   PANE_CONTROL_CLASSES,
   PaneControlBar,
@@ -35,15 +35,13 @@ import {
   useTemporalPinnedRowId,
   useTemporalRowHighlight,
 } from "./temporal-confluence-context";
+import { SYMBOL_FONT_CSS } from "@/lib/chart/symbol-font";
 
 type Props = {
   documentId: string;
   payload: GenericTablePayload;
   onBindingChange: (binding: Record<string, unknown>) => Promise<void>;
   onOptionsChange?: (patch: OptionsPatch) => Promise<void>;
-  onVimshottariPreferencesChange?: (
-    patch: Partial<VimshottariPreferences>,
-  ) => Promise<void>;
 };
 
 type BindingOption = {
@@ -70,7 +68,6 @@ export function TimeLordTableView({
   payload,
   onBindingChange,
   onOptionsChange,
-  onVimshottariPreferencesChange,
 }: Props) {
   const rowHeight = useListRowHeight("symbolic");
   const payloadKey = React.useMemo(() => expansionKey(payload), [payload]);
@@ -307,25 +304,24 @@ export function TimeLordTableView({
       }
       setPending(true);
       try {
-        if (isVimshottari && onVimshottariPreferencesChange) {
-          const preferencePatch = vimshottariPreferenceDelta(payload, next);
-          if (Object.keys(preferencePatch).length > 0) {
-            await onVimshottariPreferencesChange(preferencePatch);
-          }
-        }
-        await onBindingChange(next);
+        // Technique choices every chart shares are Time Lord options (the
+        // same ones Settings > Time Lords and the lane menus write); the
+        // list binding keeps only this chart's own state.
+        const { shared, chartBinding, chartBindingChanged } = splitTimeLordBinding(system, payload, next);
+        if (shared && onOptionsChange) await onOptionsChange({ timeLords: shared });
+        if (!shared || chartBindingChanged) await onBindingChange(chartBinding);
       } finally {
         setPending(false);
       }
     },
     [
       captureViewportAnchor,
-      isVimshottari,
       isZodiacalReleasing,
       onBindingChange,
-      onVimshottariPreferencesChange,
+      onOptionsChange,
       payload,
       payloadKey,
+      system,
     ],
   );
 
@@ -483,7 +479,7 @@ export function TimeLordTableView({
                     alignClass(column.align),
                   )}
                   style={{
-                    fontFamily: column.headerGlyph ? "'AriesMorinus'" : undefined,
+                    fontFamily: column.headerGlyph ? SYMBOL_FONT_CSS : undefined,
                     fontWeight: column.headerGlyph ? 400 : undefined,
                     color: semanticChartColor(column.colorRole, column.colorHex),
                   }}
@@ -577,7 +573,7 @@ function headerTitle(payload: GenericTablePayload, system: string, t: TFunc, pre
         {startIsPlanet ? (
           <span
             style={{
-              fontFamily: "'AriesMorinus'",
+              fontFamily: SYMBOL_FONT_CSS,
               color: semanticChartColor(
                 stringOrUndefined(header.startColorRole),
                 stringOrUndefined(header.startColorHex),
@@ -594,7 +590,7 @@ function headerTitle(payload: GenericTablePayload, system: string, t: TFunc, pre
             <span className="text-[color:var(--aries-text-muted)]">{String(header.firstRulerLabel ?? "")}:</span>
             <span
               style={{
-                fontFamily: "'AriesMorinus'",
+                fontFamily: SYMBOL_FONT_CSS,
                 color: semanticChartColor(
                   stringOrUndefined(header.firstRulerColorRole),
                   stringOrUndefined(header.firstRulerColorHex),
@@ -630,7 +626,7 @@ function headerTitle(payload: GenericTablePayload, system: string, t: TFunc, pre
                   ),
                 }}
               >
-                <span style={{ fontFamily: "'AriesMorinus'" }}>{String(header.signGlyph ?? "")}</span>{" "}
+                <span style={{ fontFamily: SYMBOL_FONT_CSS }}>{String(header.signGlyph ?? "")}</span>{" "}
                 {String(header.signName ?? "")}
               </span>
             ),
@@ -646,7 +642,7 @@ function headerTitle(payload: GenericTablePayload, system: string, t: TFunc, pre
       <>
         <span>{payload.title}</span>
         <span className="text-[color:var(--aries-text-muted)]">{String(header.sectLabel ?? "")}</span>
-        <span style={{ fontFamily: "'AriesMorinus'" }}>{String(header.baseSignGlyph ?? "")}</span>
+        <span style={{ fontFamily: SYMBOL_FONT_CSS }}>{String(header.baseSignGlyph ?? "")}</span>
         <span>{String(header.baseSignName ?? "")}</span>
         <span className="text-[color:var(--aries-text-muted)]">{String(header.baseGroupLabel ?? "")}</span>
         <span className="text-[color:var(--aries-text-muted)]">{String(header.schemeLabel ?? "")}</span>
@@ -678,6 +674,10 @@ function BindingControls({
   if (capabilities.timeLordSystem === "vimshottari") {
     const ayanamshaOptions = asOptions(options.ayanamsha);
     const ayanamshaSelection = vimshottariAyanamshaBinding(bindings.ayanamsha);
+    // The daemon lists the anchors the chart supports (no Ascendant when the
+    // birth time is unknown); an older payload without the list offers both.
+    const anchorValues = asOptions(options.anchor).map((option) => String(option.value));
+    const offersAnchor = (value: string) => anchorValues.length === 0 || anchorValues.includes(value);
     const nextBinding = (patch: Record<string, unknown>) =>
       vimshottariBindingPayload(payload, patch);
     return (
@@ -691,8 +691,8 @@ function BindingControls({
           disabled={pending}
           onChange={(event) => void onBindingChange(nextBinding({ anchor: event.target.value }))}
         >
-          <option value="moon">{t("notes.planetMoon")}</option>
-          <option value="ascendant">{t("notes.ascendant")}</option>
+          {offersAnchor("moon") ? <option value="moon">{t("notes.planetMoon")}</option> : null}
+          {offersAnchor("ascendant") ? <option value="ascendant">{t("notes.ascendant")}</option> : null}
         </PaneSelect>
         <label className="text-[length:var(--aries-font-size-small)] text-[color:var(--aries-text-muted)]" htmlFor="vimshottari-start-star">
           {t("timelord.tara")}
@@ -904,24 +904,19 @@ function BindingControls({
         <label className="text-[length:var(--aries-font-size-small)] text-[color:var(--aries-text-muted)]" htmlFor="zr-releaser">
           {t("timelord.releaser")}
         </label>
-        <PaneSelect
+        <GlyphChoiceDropdown
           id="zr-releaser"
           value={releaser}
+          choices={releasers}
           disabled={pending}
-          onChange={(event) =>
+          onChange={(next) =>
             void onBindingChange({
-              releaser: event.target.value,
+              releaser: next,
               apply_spirit_shift: Boolean(bindings.apply_spirit_shift),
               start_sign: asNumber(bindings.start_sign, 0),
             })
           }
-        >
-          {releasers.map((option) => (
-            <option key={String(option.value)} value={String(option.value)}>
-              {option.label ?? String(option.value)}
-            </option>
-          ))}
-        </PaneSelect>
+        />
         {releaser === "spirit" ? (
           <label
             className={cn(
@@ -974,6 +969,8 @@ function BindingControls({
   }
   if (capabilities.timeLordSystem === "profections_table") {
     const displayOptions = asOptions(options.mainsigs);
+    const profectFromOptions = asOptions(options.profectFrom);
+    const profectFrom = String(bindings.profect_from ?? "asc");
     const monthlyOptions = asOptions(options.monthlySteps);
     const header = asRecord(capabilities.profections);
     const mainsigs = Boolean(bindings.mainsigs ?? true);
@@ -984,13 +981,24 @@ function BindingControls({
     const nextBinding = (patch: Record<string, unknown>) =>
       profectionsBindingPayload(payload, { expanded_row_ids: [], ...patch });
     return (
-      <PaneControlBar surface>
+      <PaneControlBar>
+        {/* The profected point whose sign rules the year, shared with the
+            Graphic Ephemeris Profections lane menu. */}
+        <label className="text-[length:var(--aries-font-size-small)] text-[color:var(--aries-text-muted)]" htmlFor="prof-from">
+          {t("timelord.profectFrom")}
+        </label>
+        <GlyphChoiceDropdown
+          id="prof-from"
+          value={profectFrom}
+          choices={profectFromOptions}
+          disabled={pending}
+          onChange={(next) => void onBindingChange(profectionsBindingPayload(payload, { profect_from: next }))}
+        />
         <label className="text-[length:var(--aries-font-size-small)] text-[color:var(--aries-text-muted)]" htmlFor="prof-mode">
           {t("timelord.mode")}
         </label>
         <PaneSelect
           id="prof-mode"
-          surface
           value={zodprof ? "zodiacal" : "mundane"}
           disabled={pending}
           onChange={(event) =>
@@ -1024,7 +1032,6 @@ function BindingControls({
         </label>
         <PaneSelect
           id="prof-display"
-          surface
           value={String(mainsigs)}
           disabled={pending}
           onChange={(event) => void onBindingChange(nextBinding({ mainsigs: event.target.value === "true" }))}
@@ -1040,7 +1047,6 @@ function BindingControls({
         </label>
         <PaneSelect
           id="prof-monthly"
-          surface
           value={String(monthlySteps12)}
           disabled={pending}
           onChange={(event) => void onBindingChange(nextBinding({ monthly_steps12: event.target.value === "true" }))}
@@ -1199,6 +1205,7 @@ function TimeLordRow({
                 ) : (
                   cellContent
                 )}
+                {system === "zodiacal_releasing" ? <ZrLevelToken level={level} /> : null}
               </div>
             ) : (
               dateLinked ? (
@@ -1229,6 +1236,21 @@ function TimeLordRow({
     >
       {rowElement}
     </TimedChartContextMenu>
+  );
+}
+
+// Quiet level label beside the zodiacal releasing sign glyph, so the
+// L1/L2/L3/L4 hierarchy reads at a glance. Same muted text role as the Age
+// cell; size comes from the row's list profile.
+function ZrLevelToken({ level }: { level: number }) {
+  const t = useT();
+  return (
+    <span
+      title={t("timelord.zrLevelTitle", { level: String(level) })}
+      className="shrink-0 whitespace-nowrap font-normal text-[color:var(--aries-text-muted)]"
+    >
+      {t("timelord.zrLevelToken", { level: String(level) })}
+    </span>
   );
 }
 
@@ -1290,6 +1312,7 @@ function profectionsBindingPayload(
     mainsigs: Boolean(bindings.mainsigs ?? true),
     monthly_steps12: Boolean(bindings.monthly_steps12 ?? true),
     age_offset: asNumber(bindings.age_offset, 0),
+    profect_from: String(bindings.profect_from ?? "asc"),
     expanded_row_ids: expandedBindingRows(payload),
     ...patch,
   };
@@ -1336,28 +1359,63 @@ function vimshottariBindingPayload(
   };
 }
 
-function vimshottariPreferenceDelta(
+type TimeLordSharedPatch = NonNullable<OptionsPatch["timeLords"]>;
+
+/** List binding key -> shared Time Lord option, per system (the daemon's
+ * tables_service.TIME_LORD_SHARED_BINDING_OPTIONS and Vimshottari's saved
+ * list choices). */
+const TIME_LORD_SHARED_FIELDS: Record<string, Readonly<Record<string, keyof TimeLordSharedPatch>>> = {
+  vimshottari: {
+    anchor: "vimshottariAnchor",
+    start_star: "vimshottariStartStar",
+    year_days: "vimshottariYearDays",
+    ayanamsha: "vimshottariAyanamsha",
+  },
+  firdaria: { isfirbonatti: "firdariaBonatti" },
+  decennials: {
+    start_token: "decennialStartToken",
+    apheta_house_system: "decennialAphetaHouseSystem",
+    overlap_resolution: "decennialOverlapResolution",
+    lower_level_method: "decennialLowerLevelMethod",
+  },
+  triplicity_directions: { extended_depth: "triplicityExtendedDepth" },
+  zodiacal_releasing: { releaser: "zrReleaser", apply_spirit_shift: "zrApplySpiritShift" },
+  profections_table: {
+    mainsigs: "profectionsMainsigs",
+    monthly_steps12: "profectionsMonthlySteps12",
+    profect_from: "profectionsProfectFrom",
+  },
+};
+
+function stableJson(value: Record<string, unknown>): string {
+  return JSON.stringify(Object.keys(value).sort().map((key) => [key, value[key]]));
+}
+
+/** Split a list binding write into the shared Time Lord options it changes
+ * and the chart's own binding (without the shared keys). */
+export function splitTimeLordBinding(
+  system: string,
   payload: GenericTablePayload,
   next: Record<string, unknown>,
-): Partial<VimshottariPreferences> {
+): { shared: TimeLordSharedPatch | null; chartBinding: Record<string, unknown>; chartBindingChanged: boolean } {
+  const fields = TIME_LORD_SHARED_FIELDS[system] ?? {};
   const current = asRecord((payload.capabilities ?? {}).bindings);
-  const patch: Partial<VimshottariPreferences> = {};
-  const anchor = String(next.anchor ?? "moon") === "ascendant" ? "ascendant" : "moon";
-  if (anchor !== String(current.anchor ?? "moon")) patch.anchor = anchor;
-  const startStarValue = String(next.start_star ?? "janma");
-  const startStar = (
-    startStarValue === "kshema" ||
-    startStarValue === "utpanna" ||
-    startStarValue === "adhana"
-  ) ? startStarValue : "janma";
-  if (startStar !== String(current.start_star ?? "janma")) patch.startStar = startStar;
-  const yearDays = asNumber(next.year_days, 365.25) === 360 ? 360 : 365.25;
-  if (yearDays !== asNumber(current.year_days, 365.25)) patch.yearDays = yearDays;
-  const ayanamsha = vimshottariAyanamshaBinding(next.ayanamsha);
-  if (ayanamsha !== vimshottariAyanamshaBinding(current.ayanamsha)) {
-    patch.ayanamsha = ayanamsha;
+  const shared: Record<string, unknown> = {};
+  const chartBinding: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(next)) {
+    const field = fields[key];
+    if (!field) {
+      chartBinding[key] = value;
+    } else if (value !== current[key]) {
+      shared[field] = value;
+    }
   }
-  return patch;
+  const currentChart = Object.fromEntries(Object.entries(current).filter(([key]) => !fields[key]));
+  return {
+    shared: Object.keys(shared).length > 0 ? shared as TimeLordSharedPatch : null,
+    chartBinding,
+    chartBindingChanged: stableJson(chartBinding) !== stableJson(currentChart),
+  };
 }
 
 function zrBindingPayload(

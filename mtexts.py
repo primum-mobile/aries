@@ -3677,12 +3677,29 @@ licensetxttur = (
 )
 
 
+licensetxtlat = (
+	u'Aries, programma astrologicum\n'
+	u'Jus auctoris (C) 2026 Max Lange (contact@maxlange.cc)\n'
+	u'Ex parte a Morino derivatum: jus auctoris (C) 2008-2012 Robert Nagy '
+	u'(robert.pluto@gmail.com); additamenta posteriora Roberti Luporini, '
+	u'Eliæ D. Molins, Shin Ji-Hyeon et James Ren.\n\n'
+	u'Codex proprius Ariis sub licentia AGPL-3.0-or-later, partes a Morino derivatæ '
+	u'sub licentia GPL-3.0-or-later dantur. Sectio 13 licentiæ GPLv3 et sectio 13 '
+	u'licentiæ AGPLv3 hanc conjunctionem permittunt: partes GPL condicionibus GPL '
+	u'reguntur; præceptum AGPL de codice fontis per retem præbendo operi conjuncto '
+	u'applicatur.\n\n'
+	u'Programma secundum licentias suas redistribui et mutari potest. Programma '
+	u'SINE ULLA CAUTIONE præbetur. Vide LICENSE, COPYING-GPL-3.0.txt, '
+	u'COPYRIGHT.txt et THIRD_PARTY_NOTICES.txt.'
+)
+
+
 MENU = 0
 TXT = 1
 LICENSE = 2
 
 #langtexts = ('English', 'Hungarian', 'Italian', 'French', 'Russian', 'Spanish')
-langtexts = ('English', 'Magyar (Hungarian)', 'Italiano (Italian)', 'Français (French)', 'Русский (Russian)', 'Español (Spanish)','简体中文 (Simplified Chinese)','繁体中文 (Traditional Chinese)',"한국어 (Korean)","Deutsch (German)","日本語 (Japanese)","Türkçe (Turkish)")
+langtexts = ('English', 'Magyar (Hungarian)', 'Italiano (Italian)', 'Français (French)', 'Русский (Russian)', 'Español (Spanish)','简体中文 (Simplified Chinese)','繁体中文 (Traditional Chinese)',"한국어 (Korean)","Deutsch (German)","日本語 (Japanese)","Türkçe (Turkish)","Latina (Latin)")
 # German (langid 9) is a webapp-era addition, so its embedded dictionaries start
 # empty. The generic external-catalog loader installs the reviewed legacy corpus
 # before authored coverage is captured; the overlay then supplies web-era engine
@@ -3697,7 +3714,11 @@ txtsjpn = {}
 # pipeline (mtexts_tr_legacy.json + the overlay column 'tr').
 menutxtstur = {}
 txtstur = {}
-langs = {0:(menutxtseng, txtseng, licensetxteng), 1:(menutxtshun, txtshun, licensetxthun), 2:(menutxtsita, txtsita, licensetxtita), 3:(menutxtsfre, txtsfre, licensetxtfre), 4:(menutxtsrus, txtsrus, licensetxtrus), 5:(menutxtsesp, txtsesp, licensetxtesp), 6:(menutxtschs, txtschs, licensetxtchs), 7:(menutxtscht, txtscht, licensetxtcht), 8:(menutxtsko, txtsko, licensetxtko), 9:(menutxtsdeu, txtsdeu, licensetxtdeu), 10:(menutxtsjpn, txtsjpn, licensetxtjpn), 11:(menutxtstur, txtstur, licensetxttur)}
+# Latin (langid 12), like Turkish, is filled entirely by the translation
+# pipeline (mtexts_la_legacy.json + the overlay column 'la').
+menutxtslat = {}
+txtslat = {}
+langs = {0:(menutxtseng, txtseng, licensetxteng), 1:(menutxtshun, txtshun, licensetxthun), 2:(menutxtsita, txtsita, licensetxtita), 3:(menutxtsfre, txtsfre, licensetxtfre), 4:(menutxtsrus, txtsrus, licensetxtrus), 5:(menutxtsesp, txtsesp, licensetxtesp), 6:(menutxtschs, txtschs, licensetxtchs), 7:(menutxtscht, txtscht, licensetxtcht), 8:(menutxtsko, txtsko, licensetxtko), 9:(menutxtsdeu, txtsdeu, licensetxtdeu), 10:(menutxtsjpn, txtsjpn, licensetxtjpn), 11:(menutxtstur, txtstur, licensetxttur), 12:(menutxtslat, txtslat, licensetxtlat)}
 
 def _install_export_texts():
 	for menudict, txtdict, _license in langs.values():
@@ -3774,7 +3795,7 @@ def _install_external_legacy_texts():
 		'es': (menutxtsesp, txtsesp), 'zh-Hans': (menutxtschs, txtschs),
 		'zh-Hant': (menutxtscht, txtscht), 'ko': (menutxtsko, txtsko),
 		'de': (menutxtsdeu, txtsdeu), 'ja': (menutxtsjpn, txtsjpn),
-		'tr': (menutxtstur, txtstur),
+		'tr': (menutxtstur, txtstur), 'la': (menutxtslat, txtslat),
 	}
 	for code, (menudict, txtdict) in code_to_dicts.items():
 		data = _load_i18n_resource('mtexts_%s_legacy.json' % code)
@@ -3823,6 +3844,9 @@ def _install_signal_overlay_texts():
 		# return-body labels (revtypeList) so languages can name the chart type.
 		'ChartTypeSolar': u'Solar', 'ChartTypeLunar': u'Lunar',
 		'DodecatemorionRingLabel': u'%s dodec',
+		# PDs-in-Chart zodiacal ghost mark: the letter Z (Latin "zodiacus") in
+		# every language, by the owner's decision.
+		'ZodiacalGhostMark': u'Z',
 	}
 	for key, value in base.items():
 		txtseng.setdefault(key, value)
@@ -3849,7 +3873,7 @@ def _install_signal_overlay_texts():
 	code_to_dict = {
 		'en': txtseng, 'fr': txtsfre, 'it': txtsita, 'es': txtsesp, 'ru': txtsrus,
 		'hu': txtshun, 'zh-Hans': txtschs, 'zh-Hant': txtscht, 'ko': txtsko,
-		'de': txtsdeu, 'ja': txtsjpn, 'tr': txtstur,
+		'de': txtsdeu, 'ja': txtsjpn, 'tr': txtstur, 'la': txtslat,
 	}
 	overlay = _load_i18n_resource('mtexts_overlay.json')
 	for key, langvals in overlay.items():

@@ -212,7 +212,19 @@ FONT_REF_PROPERTIES = frozenset({"fontRef"})
 CHART_CLASSES = frozenset({"canvas.chart"})
 # One class per band span; mirrors WHEEL_BAND_SPANS in the frontend.
 BAND_SPAN_CLASSES = frozenset({"canvas.span.chartRing"})
-BAND_SPAN_PROPERTIES = frozenset({"spanInner"})
+BAND_SPAN_PROPERTIES = frozenset({"spanInner", "spanScale"})
+# Degree rulers (tick bands) as the parent of their ticks; mirrors
+# WHEEL_RULER_CLASS_IDS in the frontend.
+RULER_CLASSES = frozenset({"zodiac.tick.outer", "zodiac.tick.inner"})
+RULER_PROPERTIES = frozenset({"rulerDepth"})
+# Ticks whose length is authored as a share of their ruler band.
+TICK_LENGTH_CLASSES = frozenset({
+    "zodiac.tick.angloCuspRuler.10deg",
+    "zodiac.tick.angloCuspRuler.5deg",
+    "zodiac.tick.angloCuspRuler.1deg",
+})
+# Ratios carried through the flat channel as editor percentages.
+PERCENT_RATIO_PROPERTIES = frozenset({"opacity", "spanScale", "rulerDepth", "tickLength"})
 CHART_PROPERTIES = frozenset({"scale", "radiusPriority", "outerDegreeBinding", "recipeVersion"})
 BOOLEAN_PROPERTIES = frozenset({"radiusAuthored"})
 ALL_PROPERTIES = frozenset((
@@ -224,6 +236,8 @@ ALL_PROPERTIES = frozenset((
     *CHART_PROPERTIES,
     *BOOLEAN_PROPERTIES,
     *BAND_SPAN_PROPERTIES,
+    *RULER_PROPERTIES,
+    "tickLength",
     "fontWeight", "fontStyle",
     "strokeStyle", "fillPattern", "shadowPattern", "gradientType", "gradientDirection",
     "gradientAngle", "opacity", "density", "angle", "seed",
@@ -260,6 +274,11 @@ NUMERIC_BOUNDS = {
     "scale": (0.3, 1.0),
     # A span edge is a reference-space radius, same space as "radius".
     "spanInner": (0.0, 400.0),
+    # Percentages of a factor or share; match WHEEL_BAND_SPAN_SCALE_RANGE,
+    # WHEEL_RULER_DEPTH_RANGE and WHEEL_TICK_LENGTH_RANGE in the frontend.
+    "spanScale": (10.0, 300.0),
+    "rulerDepth": (2.0, 45.0),
+    "tickLength": (2.0, 200.0),
 }
 
 SYMBOL_TYPOGRAPHY_CLASSES = frozenset({
@@ -283,6 +302,27 @@ SYMBOL_TYPOGRAPHY_CLASSES = frozenset({
     "chartOverlay.events.dayHour.glyph",
     "chartOverlay.events.header.glyph",
     "chartOverlay.events.signal.glyph",
+})
+# The symbol font is the app-wide Glyphs option (glyph_set_service), never theme
+# data. These flat tokens once chose it per theme and are retired; a symbol
+# class's fontRef is likewise no longer authored.
+SYMBOL_FONT_TOKEN_IDS = frozenset({
+    "app.type.familySymbols",
+    "renderer.wheel.font.symbols",
+    "renderer.wheel.font.bodySymbols",
+    "renderer.wheel.font.signSymbols",
+    "renderer.wheel.font.termSymbols",
+    "renderer.wheel.font.decanSymbols",
+    "renderer.wheel.font.aspectSymbols",
+})
+SYMBOL_FONT_CSS_VARS = frozenset({
+    "--aries-font-symbols",
+    "--aries-wheel-font-symbols",
+    "--aries-wheel-font-body-symbols",
+    "--aries-wheel-font-sign-symbols",
+    "--aries-wheel-font-term-symbols",
+    "--aries-wheel-font-decan-symbols",
+    "--aries-wheel-font-aspect-symbols",
 })
 ENUM_VALUES = {
     "radiusPriority": RADIUS_PRIORITY_ROLES,
@@ -330,6 +370,10 @@ def class_properties(class_id: str) -> frozenset[str]:
         properties.update(CHART_PROPERTIES)
     if class_id in BAND_SPAN_CLASSES:
         properties.update(BAND_SPAN_PROPERTIES)
+    if class_id in RULER_CLASSES:
+        properties.update(RULER_PROPERTIES)
+    if class_id in TICK_LENGTH_CLASSES:
+        properties.add("tickLength")
     if class_id in ELEMENT_SLICE_FILL_CLASSES:
         # These wedges follow the established four zodiac-element palette
         # roles for their base background. Texture remains an independent
@@ -387,13 +431,12 @@ def _validated_font_ref(
         raise StyleAuthoringError(
             f"{semantic_id} has unknown font field: {sorted(unknown_keys)[0]}"
         )
-    expected_role = (
-        "symbols" if class_id in SYMBOL_TYPOGRAPHY_CLASSES else "text"
-    )
-    if value.get("role") != expected_role:
+    if class_id in SYMBOL_TYPOGRAPHY_CLASSES:
         raise StyleAuthoringError(
-            f"{semantic_id} font role must be {expected_role}"
+            f"{semantic_id}: symbol glyphs use the app-wide Glyphs setting"
         )
+    if value.get("role") != "text":
+        raise StyleAuthoringError(f"{semantic_id} font role must be text")
     source = value.get("source")
     if source not in {"bundled", "local", "asset", "generic"}:
         raise StyleAuthoringError(
@@ -466,7 +509,7 @@ def _validated_font_ref(
                 )
             normalized_axes[axis] = raw_axis_value
     normalized = {
-        "role": expected_role,
+        "role": "text",
         "source": source,
         "family": normalized_family,
         "cssFamily": clean_text("cssFamily"),
@@ -568,6 +611,88 @@ def _validated_value(
     return value
 
 
+def is_symbol_font_ref_override(semantic_id: Any) -> bool:
+    """Whether a flat authoring id is a symbol class's (retired) fontRef."""
+    if not isinstance(semantic_id, str) or not semantic_id.startswith(AUTHORING_OVERRIDE_PREFIX):
+        return False
+    parts = semantic_id[len(AUTHORING_OVERRIDE_PREFIX):].split(".")
+    return (
+        len(parts) >= 3
+        and parts[-1] == "fontRef"
+        and ".".join(parts[1:-1]) in SYMBOL_TYPOGRAPHY_CLASSES
+    )
+
+
+def strip_symbol_font_overrides(payload: Any) -> tuple[Any, list[str]]:
+    """Drop symbol-font choices a stored style carries; text fonts stay.
+
+    Covers a profile's flat ``overrides`` (the retired symbol-font tokens), its
+    ``authoringOverrides`` and ``chartStyleProfileV2`` styles/variants
+    (``fontRef`` on symbol classes), and a wheel preset ``appearance`` map
+    (the same authoring ids, or the retired tokens by CSS variable). Returns
+    the cleaned copy and the stripped ids; a payload with none is returned as
+    is.
+    """
+    if not isinstance(payload, Mapping):
+        return payload, []
+    stripped: list[str] = []
+    result: Optional[dict] = None
+
+    def cleaned_map(key: str, drop) -> None:
+        nonlocal result
+        value = payload.get(key)
+        if not isinstance(value, Mapping):
+            return
+        removed = [str(item) for item in value if drop(item)]
+        if not removed:
+            return
+        if result is None:
+            result = dict(payload)
+        result[key] = {item: entry for item, entry in value.items() if not drop(item)}
+        stripped.extend(f"{key}:{item}" for item in sorted(removed))
+
+    cleaned_map("overrides", lambda item: item in SYMBOL_FONT_TOKEN_IDS)
+    cleaned_map("authoringOverrides", is_symbol_font_ref_override)
+    cleaned_map(
+        "appearance",
+        lambda item: item in SYMBOL_FONT_CSS_VARS or is_symbol_font_ref_override(item),
+    )
+    chart_style = payload.get("chartStyleProfileV2")
+    if isinstance(chart_style, Mapping):
+        containers = [("styles", chart_style.get("styles"))]
+        variants = chart_style.get("variants")
+        if isinstance(variants, Mapping):
+            containers.extend(
+                (f"variants.{name}", class_map) for name, class_map in variants.items()
+            )
+        new_style: Optional[dict] = None
+        for path, class_map in containers:
+            if not isinstance(class_map, Mapping):
+                continue
+            for class_id, properties in class_map.items():
+                if (
+                    class_id not in SYMBOL_TYPOGRAPHY_CLASSES
+                    or not isinstance(properties, Mapping)
+                    or "fontRef" not in properties
+                ):
+                    continue
+                if new_style is None:
+                    new_style = deepcopy(dict(chart_style))
+                target = (
+                    new_style["styles"] if path == "styles"
+                    else new_style["variants"][path.split(".", 1)[1]]
+                )
+                target[class_id] = {
+                    name: value for name, value in properties.items() if name != "fontRef"
+                }
+                stripped.append(f"chartStyleProfileV2.{path}.{class_id}.fontRef")
+        if new_style is not None:
+            if result is None:
+                result = dict(payload)
+            result["chartStyleProfileV2"] = new_style
+    return (result if result is not None else payload), stripped
+
+
 def validate_authoring_override(semantic_id: str, value: Any) -> Any:
     """Validate one flat profile-v2 authoring value."""
     _, class_id, property_name = _split_override_id(semantic_id)
@@ -653,7 +778,7 @@ def build_chart_style_profile_v2(
             properties[property_name] = _color(value)
         elif property_name in FONT_REF_PROPERTIES:
             properties[property_name] = deepcopy(value)
-        elif property_name == "opacity":
+        elif property_name in PERCENT_RATIO_PROPERTIES:
             properties[property_name] = float(value) / 100.0
         else:
             properties[property_name] = value
@@ -761,7 +886,7 @@ def flatten_chart_style_profile_v2(payload: Any) -> dict[str, Any]:
                             f"{semantic_id} must be a font reference object"
                         )
                     value = deepcopy(dict(raw_value))
-                elif property_name == "opacity":
+                elif property_name in PERCENT_RATIO_PROPERTIES:
                     if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
                         raise StyleAuthoringError(f"{semantic_id} must be a number")
                     value = float(raw_value) * 100.0
@@ -804,7 +929,7 @@ def build_chart_style_profile_v2_unchecked(
             properties[property_name] = _color(value)
         elif property_name in FONT_REF_PROPERTIES:
             properties[property_name] = deepcopy(value)
-        elif property_name == "opacity":
+        elif property_name in PERCENT_RATIO_PROPERTIES:
             properties[property_name] = float(value) / 100.0
         else:
             properties[property_name] = value
@@ -841,6 +966,9 @@ def authoring_schema() -> dict[str, Any]:
                     "type": "number",
                     "unit": {
                         "opacity": "%",
+                        "spanScale": "%",
+                        "rulerDepth": "%",
+                        "tickLength": "%",
                         "density": "%",
                         "angle": "deg",
                         "gradientAngle": "deg",

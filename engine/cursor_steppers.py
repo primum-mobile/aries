@@ -240,6 +240,9 @@ class ConverseTransitStepper:
             delta = 1 if keycode == KEY_UP else -1
             if shift and not alt:
                 return StepPlan(kind="converse_phase", delta=delta)
+            if alt:
+                unit = "year" if shift else "month"
+                return StepPlan(kind="source_datetime", unit=unit, delta=delta)
             return StepPlan(kind="source_datetime", unit="week", delta=delta)
         if keycode in (KEY_LEFT, KEY_RIGHT):
             delta = -1 if keycode == KEY_LEFT else 1

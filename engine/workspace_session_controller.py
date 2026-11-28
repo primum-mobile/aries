@@ -43,8 +43,6 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import chart
-import chartfile
-import mtexts
 import chart_session
 import horary_session
 import posfordate
@@ -58,12 +56,6 @@ from engine.supplementary_headless_driver import (
 
 DisplayDateTime = Tuple[int, int, int, int, int, int]
 
-# Canonical enum int -> schema-v1 string (the exact maps chartfile owns,
-# chartfile.py:49-74). Reused so the editor seed labels the type/cal/zone the
-# same way record_to_editor_fields does — never a second table.
-_HTYPE_INDEX_TO_STR = dict(chartfile._HTYPE_TO_STR)
-_CAL_INDEX_TO_STR = dict(chartfile._CAL_TO_STR)
-_ZT_INDEX_TO_STR = dict(chartfile._ZT_TO_STR)
 
 
 # Feature kinds whose child charts re-derive from the parent cursor. Mirrors
@@ -780,6 +772,74 @@ class WorkspaceSessionController:
         self._apply_supplementary_binding(session, result.binding)
         return True
 
+    def _rebase_child_session_for_radix_step(self, session: dict, parent_session: dict) -> bool:
+        """Re-point a fixed-cursor child at a stepped radix without a rebuild.
+
+        Same sequence as ``_rebuild_child_session_for_options`` (radix,
+        comparison chart, ``change_chart`` with alerts and fan-out, parent
+        source datetime, binding), but the adapter's ``reuse_current_chart``
+        hands back the current chart object when it proves ``build`` would
+        construct an identical chart from identical inputs (a transit depends
+        on its own moment and place, not on the radix moment). Returns False
+        when the adapter cannot prove that, so the caller rebuilds as before.
+        """
+        parent_session = self._chart_context_parent(parent_session)
+        if parent_session is None:
+            return False
+        cs = session.get('chart_session')
+        parent_cs = parent_session.get('chart_session')
+        if cs is None or parent_cs is None:
+            return False
+        current_chart = getattr(cs, 'chart', None)
+        if current_chart is None:
+            return False
+        feature_kind = session.get('supplementary_feature_kind')
+        if feature_kind is None:
+            return False
+        adapter = self._registry.adapter_for_feature_kind(feature_kind)
+        reuse = getattr(adapter, 'reuse_current_chart', None)
+        if not callable(reuse):
+            return False
+
+        base_chart = getattr(parent_cs, 'radix', None) or getattr(parent_cs, 'chart', None)
+        source_dt = self._launch_reference_datetime(feature_kind, parent_cs)
+        if base_chart is None or source_dt is None:
+            return False
+
+        driver = self._driver_for_session(session)
+        driver.horoscope = base_chart
+        try:
+            binding = adapter.capture_binding(
+                driver, session=session, current_chart=current_chart,
+                feature_kind=feature_kind,
+            )
+            target_source_dt = adapter.refresh_source_datetime(driver, session, source_dt, binding)
+            driver_state = supplementary_adapter.SupplementaryDriverState(
+                base_chart=base_chart,
+                source_datetime=target_source_dt,
+                chart_session=parent_cs,
+                runtime_radix=base_chart,
+                source_display_datetime=self._datetime_to_display_tuple(source_dt),
+            )
+            result = reuse(
+                driver, driver_state, binding,
+                current_chart=current_chart, session=session,
+            )
+        except Exception:
+            return False
+        if result is None or result.chart is not current_chart or result.display_datetime is None:
+            return False
+
+        persisted_source_dt = adapter.parent_source_datetime_for_options_rebuild(
+            driver, session, source_dt, target_source_dt, binding, result,
+        )
+        self._apply_rebuilt_child(session, cs, base_chart, persisted_source_dt,
+                                  result.chart, result.display_datetime,
+                                  change_reason=getattr(parent_cs, '_last_change_reason', 'normal'))
+        result.binding.parent_source_datetime = session.get('parent_source_datetime')
+        self._apply_supplementary_binding(session, result.binding)
+        return True
+
     # -- OPEN (morin.py:9526) ----------------------------------------------
 
     def open_document(
@@ -1256,6 +1316,9 @@ class WorkspaceSessionController:
             if not adapter.uses_parent_cursor(driver, parent_cs, binding):
                 if getattr(cs, 'radix', None) is base_chart:
                     return False
+                if (getattr(parent_cs, '_last_change_reason', None) == 'step'
+                        and self._rebase_child_session_for_radix_step(session, parent_session)):
+                    return True
                 return self._rebuild_child_session_for_options(
                     session, parent_session,
                     change_reason=getattr(parent_cs, '_last_change_reason', 'normal'),
@@ -1308,81 +1371,11 @@ class WorkspaceSessionController:
                         change_reason=change_reason)
         self._set_parent_source_datetime(session, source_dt)
 
-    # -- CHART EDITOR / SESSION-CURSOR EDIT (morin.py:14821-14872) ----------
-
-    def uses_session_cursor(self, document_id: str) -> bool:
-        """Whether ``onData`` would edit this document's session CURSOR rather
-        than a stored radix. wx-free twin of
-        ``morin._supplementary_uses_session_cursor`` invoked from onData
-        (morin.py:14815-14818). A transit/SR/return/progression child whose
-        cursor carries a live ``display_datetime`` edits the stepping anchor."""
-        session = self._runtime.get(document_id)
-        if session is None:
-            return False
-        cs = session.get('chart_session')
-        feature_kind = session.get('supplementary_feature_kind')
-        driver = self._driver_for_session(session)
-        return bool(driver._supplementary_uses_session_cursor(feature_kind, chart_session=cs))
-
-    def _session_authoritative_display_datetime(self, session):
-        """morin.py:4996 _session_authoritative_display_datetime
-        (fallback_to_chart=False slice used by the editor). The cursor's live
-        ``display_datetime`` is the stepping anchor the dialog seeds from."""
-        if session is None:
-            return None
-        cs = session.get('chart_session')
-        feature_kind = session.get('supplementary_feature_kind')
-        driver = self._driver_for_session(session)
-        if driver._supplementary_uses_session_cursor(feature_kind, chart_session=cs):
-            dt = getattr(cs, 'display_datetime', None) if cs is not None else None
-            if dt is not None:
-                try:
-                    return tuple(int(v) for v in tuple(dt)[:6])
-                except Exception:
-                    return None
-        return None
-
-    def editor_seed(self, document_id: str) -> Optional[dict]:
-        """wx-free twin of the onData session-cursor seed lane
-        (morin.py:14821-14831): ``_build_chart_editor_seed_chart`` +
-        ``set_time_context_hint`` + ``lock_chart_type(True)``.
-
-        Returns the editor form fields (same shape ``record_to_editor_fields``
-        emits) seeded from the cursor's stepping anchor (the live
-        ``display_datetime``, NOT the symbolic chart time), plus the
-        ``lockChartType`` flag and the ``timeContextHint`` string. Returns
-        ``None`` for documents that are NOT session-cursor editors (the skin
-        then takes the stored-radix CREATE/EDIT path). The seed reuses the
-        derived child's own place/tz fields — re-relocating a cursor would be
-        off-topic (morin.py:14833-14836)."""
-        session = self._runtime.get(document_id)
-        if session is None:
-            return None
-        if not self.uses_session_cursor(document_id) and not (
-            session.get('saved_event_id') and session.get('supplementary_feature_kind') == 'transits'
-        ):
-            return None
-        cs = session.get('chart_session')
-        chrt = getattr(cs, 'chart', None) if cs is not None else session.get('chart')
-        if chrt is None or getattr(chrt, 'time', None) is None or getattr(chrt, 'place', None) is None:
-            return None
-        display_dt = self._session_authoritative_display_datetime(session)
-        if display_dt is None:
-            display_dt = self._chart_time_display_tuple(chrt)
-        if display_dt is None or len(display_dt) < 6:
-            return None
-        fields = self._chart_editor_fields(chrt, display_dt)
-        return {
-            'fields': fields,
-            'lockChartType': True,
-            'timeContextHint': self._supplementary_editor_hint(session, display_dt),
-            'usesSessionCursor': True,
-        }
+    # -- chart clock -------------------------------------------------------
 
     @staticmethod
     def _chart_time_display_tuple(chrt):
-        """morin.py:4980 _chart_time_display_tuple — the chart's symbolic
-        (orig*) civil date/time tuple."""
+        """The chart's own (orig*) civil date/time tuple."""
         if chrt is None or getattr(chrt, 'time', None) is None:
             return None
         t = chrt.time
@@ -1397,241 +1390,6 @@ class WorkspaceSessionController:
             )
         except Exception:
             return None
-
-    @staticmethod
-    def _format_editor_datetime(display_dt) -> str:
-        # morin.py:6218 _format_editor_datetime
-        if display_dt is None:
-            return 'n/a'
-        try:
-            y, m, d, h, mi, s = [int(v) for v in tuple(display_dt)[:6]]
-            return '%04d-%02d-%02d %02d:%02d:%02d' % (y, m, d, h, mi, s)
-        except Exception:
-            return 'n/a'
-
-    def _supplementary_editor_hint(self, session: dict, real_dt) -> str:
-        """morin.py:6308 _supplementary_editor_hint. The cursor-anchor editor
-        shows that the time it carries is the live stepping anchor, and (when it
-        diverges) the symbolic chart time alongside."""
-        if real_dt is None:
-            return ''
-        chrt = session.get('chart')
-        if chrt is None:
-            cs = session.get('chart_session')
-            chrt = getattr(cs, 'chart', None) if cs is not None else None
-        symbolic_dt = self._chart_time_display_tuple(chrt)
-        if symbolic_dt is None or tuple(real_dt) == tuple(symbolic_dt):
-            return mtexts.txts.get(
-                'EditingRealCursor', 'Editing real cursor: %s'
-            ) % self._format_editor_datetime(real_dt)
-        return mtexts.txts.get(
-            'EditingRealCursorSymbolic',
-            'Editing real cursor: %s\nSymbolic chart time: %s',
-        ) % (
-            self._format_editor_datetime(real_dt),
-            self._format_editor_datetime(symbolic_dt),
-        )
-
-    @staticmethod
-    def _chart_editor_fields(chrt, display_dt) -> dict:
-        """Build the editor's form-field dict from a chart + the cursor anchor
-        date/time. Mirrors ``_build_chart_editor_seed_chart`` (morin.py:6265):
-        the place/tz come from the derived chart, but the date/time come from
-        the LIVE cursor anchor (``display_dt``), not the symbolic chart time.
-        Field shape matches editor_service.record_to_editor_fields so the same
-        React form renders it."""
-        t = chrt.time
-        p = chrt.place
-        y, m, d, h, mi, s = [int(v) for v in tuple(display_dt)[:6]]
-        return {
-            'id': '',
-            'name': chrt.name or '',
-            'male': chrt.male,
-            'type': _HTYPE_INDEX_TO_STR.get(int(getattr(chrt, 'htype', 0)), 'radix'),
-            'bc': bool(getattr(t, 'bc', False)),
-            'year': y, 'month': m, 'day': d,
-            'hour': h, 'minute': mi, 'second': s,
-            'lonDeg': int(getattr(p, 'deglon', 0)),
-            'lonMin': int(getattr(p, 'minlon', 0)),
-            'lonSec': float(getattr(p, 'seclon', 0)),
-            'lon': float(p.lon),
-            'east': bool(getattr(p, 'east', True)),
-            'latDeg': int(getattr(p, 'deglat', 0)),
-            'latMin': int(getattr(p, 'minlat', 0)),
-            'latSec': float(getattr(p, 'seclat', 0)),
-            'lat': float(p.lat),
-            'north': bool(getattr(p, 'north', True)),
-            'place': getattr(p, 'place', '') or '',
-            'cal': _CAL_INDEX_TO_STR.get(int(getattr(t, 'cal', 0)), 'gregorian'),
-            'zt': _ZT_INDEX_TO_STR.get(int(getattr(t, 'zt', 0)), 'zone'),
-            'plus': bool(getattr(t, 'plus', True)),
-            'zoneHour': int(getattr(t, 'zh', 0) or 0),
-            'zoneMin': int(getattr(t, 'zm', 0) or 0),
-            'daylightSaving': bool(getattr(t, 'daylightsaving', False)),
-            'tzauto': bool(getattr(t, 'tzauto', False)),
-            'tzid': getattr(t, 'tzid', '') or '',
-            'altitude': int(getattr(p, 'altitude', 0) or 0),
-            'notes': getattr(chrt, 'notes', '') or '',
-        }
-
-    def apply_editor_to_cursor(self, document_id: str, fields: dict) -> bool:
-        """wx-free twin of ``_apply_data_dialog_to_session_cursor_chart``
-        (morin.py:5217). Reads the EDITED date/time/place/name/gender/notes from
-        the editor form fields (in place of the wx dlg getters) and re-derives
-        the cursor chart through the SAME Binding -> Deriver -> Chart path the
-        controller already runs for child rebuild — never a second derivation.
-        Returns True if the cursor chart was re-derived + re-applied."""
-        session = self._runtime.get(document_id)
-        if session is None:
-            return False
-        cs = session.get('chart_session')
-        feature_kind = session.get('supplementary_feature_kind')
-        if cs is None:
-            return False
-        driver = self._driver_for_session(session)
-        if not driver._supplementary_uses_session_cursor(feature_kind, chart_session=cs) and not (
-            session.get('saved_event_id') and feature_kind == 'transits'
-        ):
-            return False
-        parent_session = self._chart_context_parent(self._runtime.get(session.get('parent_document_id')))
-        if parent_session is None:
-            return False
-
-        place = chart.Place(
-            fields.get('place', '') or '',
-            int(fields.get('lonDeg', 0) or 0),
-            int(fields.get('lonMin', 0) or 0),
-            float(fields.get('lonSec', 0) or 0),
-            bool(fields.get('east', True)),
-            int(fields.get('latDeg', 0) or 0),
-            int(fields.get('latMin', 0) or 0),
-            float(fields.get('latSec', 0) or 0),
-            bool(fields.get('north', True)),
-            int(fields.get('altitude', 0) or 0),
-        )
-        if fields.get('lon') is not None and fields.get('lat') is not None:
-            place.lon = float(fields['lon'])
-            place.lat = float(fields['lat'])
-        display_dt = (
-            int(fields.get('year', 2000)), int(fields.get('month', 1)),
-            int(fields.get('day', 1)), int(fields.get('hour', 0)),
-            int(fields.get('minute', 0)), int(fields.get('second', 0)),
-        )
-
-        previous_display_dt = self._session_authoritative_display_datetime(session)
-        temporal_changed = True
-        try:
-            temporal_changed = tuple(int(v) for v in tuple(previous_display_dt)[:6]) != tuple(int(v) for v in display_dt)
-        except Exception:
-            pass
-        source_dt = self._display_tuple_to_datetime(display_dt)
-        if feature_kind == 'lunar_return' and not temporal_changed:
-            source_dt = self._retained_raw_return_datetime(session) or source_dt
-        elif feature_kind == 'solar_return' and not temporal_changed:
-            source_dt = self._display_tuple_to_datetime(session.get('parent_source_datetime')) or source_dt
-        if source_dt is None:
-            return False
-
-        adapter = self._registry.adapter_for_feature_kind(feature_kind)
-        if adapter is None:
-            return False
-        base_chart = getattr(cs, 'radix', None) or getattr(cs, 'chart', None)
-        if base_chart is None:
-            return False
-        driver.horoscope = base_chart
-        try:
-            binding = adapter.capture_binding(
-                driver, session=session, current_chart=getattr(cs, 'chart', None),
-                feature_kind=feature_kind,
-            )
-        except Exception:
-            return False
-        binding = self._update_binding_from_editor_fields(binding, feature_kind, fields, place)
-        if binding is None:
-            return False
-
-        parent_cs = parent_session.get('chart_session')
-        driver_state = supplementary_adapter.SupplementaryDriverState(
-            base_chart=base_chart,
-            source_datetime=source_dt,
-            chart_session=parent_cs,
-            runtime_radix=base_chart,
-            source_display_datetime=self._datetime_to_display_tuple(source_dt),
-        )
-        try:
-            result = adapter.build(
-                driver, driver_state, binding,
-                current_chart=None if feature_kind == 'transits' else getattr(cs, 'chart', None), session=session,
-            )
-        except Exception:
-            return False
-        if result is None or result.chart is None or result.display_datetime is None:
-            return False
-
-        result.chart.name = (fields.get('name', '') or '')[:20]
-        result.chart.male = fields.get('male', True)
-        result.chart.notes = fields.get('notes', '') or ''
-        try:
-            result.chart.calcFortune()
-            result.chart.calcAntiscia()
-            result.chart.calcArabicParts()
-            result.chart.recalcAlmutens()
-        except Exception:
-            pass
-
-        self._apply_rebuilt_child(session, cs, base_chart, source_dt,
-                                  result.chart, result.display_datetime)
-        result.binding.parent_source_datetime = self._datetime_to_display_tuple(source_dt)
-        self._apply_supplementary_binding(session, result.binding)
-        session['dirty'] = True
-        self._sync_runtime_title(session)
-        self._refresh_child_sessions(session)
-        self._emit(SessionChangedEvent(
-            document_id=document_id, change_reason='edit',
-            is_active=(self._state.active_document_id() == document_id),
-            rebuilt_child_ids=self._descendant_ids(document_id),
-        ))
-        return True
-
-    def _update_binding_from_editor_fields(self, binding, feature_kind, fields, place):
-        """morin.py:6466 _update_binding_from_personal_data_dialog, fields shape.
-        Folds the editor's edited place + GMT offset back into the retained
-        binding state so the re-derivation honours the new relocation/offset."""
-        if binding is None:
-            return None
-        retained = dict(binding.retained_state or {})
-        if feature_kind in ('transits', 'solar_return', 'lunar_return', 'planetary_return'):
-            retained.update({
-                'place_payload': supplementary_adapter.place_to_payload(place),
-                'plus': bool(fields.get('plus', True)),
-                'zh': int(fields.get('zoneHour', 0) or 0),
-                'zm': int(fields.get('zoneMin', 0) or 0),
-                'daylight': bool(fields.get('daylightSaving', False)),
-                'tzid': str(fields.get('tzid') or ''),
-                'tzauto': bool(fields.get('tzauto', False)),
-                'cal': {'gregorian': chart.Time.GREGORIAN, 'julian': chart.Time.JULIAN}.get(fields.get('cal'), chart.Time.GREGORIAN),
-                'zt': {'zone': chart.Time.ZONE, 'greenwich': chart.Time.GREENWICH,
-                       'lmt': chart.Time.LOCALMEAN, 'lat': chart.Time.LOCALAPPARENT}.get(fields.get('zt'), chart.Time.ZONE),
-            })
-        if feature_kind == 'lunar_return':
-            retained['lunar_cycle_offset'] = 0
-        elif feature_kind == 'solar_return':
-            retained['solar_year_offset'] = 0
-            retained['solar_degree_offset'] = 0
-            retained.pop('base_year', None)
-        elif feature_kind == 'planetary_return':
-            retained['cycle_offset'] = 0
-        binding.retained_state = retained
-        return binding
-
-    def _retained_raw_return_datetime(self, session):
-        # morin.py:6210 _retained_raw_return_datetime
-        if session is None:
-            return None
-        binding_payload = session.get('supplementary_binding')
-        retained = binding_payload.get('retained_state') if isinstance(binding_payload, dict) else None
-        raw_dt = (retained or {}).get('raw_return_datetime') if isinstance(retained, dict) else None
-        return self._display_tuple_to_datetime(raw_dt)
 
     # -- CLOSE CASCADE (morin.py:11486) ------------------------------------
 

@@ -15,6 +15,7 @@ parent ruler and continue in natal zodiacal order.
 """
 import datetime
 import astrology, planets, util, houses, fortune
+import untimed_chart
 
 from engine import solar_proximity
 
@@ -299,6 +300,25 @@ def resolve_valens_apheta(chart, options, house_system='whole_sign', overlap_res
         chart, options, 'midheaven', mc, 'general_cadent_midheaven',
         start_longitude=asc, **{**common, 'ambiguous': True},
     )
+
+
+def start_unsupported_reason(chart, selector):
+    """``untimed_chart.UNSUPPORTED_REASON`` when the start *selector* needs what
+    an untimed chart lacks, else None.
+
+    Valens' apheta reads the lights' houses and the sect; 'sect' is the sect
+    light; 'asc', 'mc' and 'fortune' are angle and Lot points. The planet
+    starts and the prenatal New Moon stay supported.
+    """
+    s = (selector or 'valens_apheta').strip().lower()
+    if s == 'valens_apheta':
+        return (untimed_chart.point_unsupported_reason(chart, 'house')
+                or untimed_chart.technique_unsupported_reason(chart, 'sect'))
+    if s == 'sect':
+        return untimed_chart.technique_unsupported_reason(chart, 'sect')
+    if s in ('asc', 'mc', 'fortune'):
+        return untimed_chart.point_unsupported_reason(chart, s)
+    return None
 
 
 def resolve_start_info(

@@ -1,126 +1,93 @@
 // Copyright (C) 2026 Max Lange
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useChartStyleEditorStore, equalChartStyleOverrides } from '../../stores/chart-style-editor-store';
-import { wheelAppearanceOverrides } from '../chart/wheel-geometry-ownership';
-import type { WheelTypographyProfile } from '../chart/wheel-render-style';
+import { useChartStyleEditorStore } from '../../stores/chart-style-editor-store';
 import { applyThemePreset, type OptionsPayload } from './client';
-import { fetchWheelPresets, WheelPresetApiError, type WheelPresetsState } from './wheel-presets-client';
-import { enqueueWheelPresetWrite, flushWheelGeometry } from './wheel-preset-sync';
-import { createStyleLabDraftFromTheme, fetchStyleLabThemeSources,
-  patchCurrentStyleLabDraft, waitForStyleDraftWrites, type StyleLabTokenValue } from '../style-lab/client';
-import { StyleLabApiError } from '../style-lab/client';
-import { fetchBoundStyleDraft } from '../style-lab/prepare-save';
-import type { StyleLabThemeSource } from '../style-lab/client';
+import { fetchWheelPresets } from './wheel-presets-client';
+import { enqueueWheelPresetWrite } from './wheel-preset-sync';
+import { createStyleLabDraftFromTheme, fetchStyleLabThemeSources, StyleLabApiError } from '../style-lab/client';
+import { drainStyleDraftLane } from '../style-lab/style-draft-lane';
 
-const profiles: WheelTypographyProfile[] = ['classic', 'compact', 'anglo', 'houses', 'cusps'];
 let transitions = 0;
 
-/** A full theme recall authorizes every returned layout, including retained
- * charts outside the editor's current geometry profile. */
-export function acceptWheelThemePresets(presets: WheelPresetsState,
-  profile?: WheelTypographyProfile | null) {
-  const current = useChartStyleEditorStore.getState();
-  const primary = profile ?? profiles[presets.display?.theme ?? 0];
-  current.clearWheelGeometryContext();
-  current.acceptWheelPresets(presets, primary, {clearHistory: true});
-  for (const other of profiles) if (other !== primary && presets.drafts[other]) {
-    useChartStyleEditorStore.getState().acceptWheelPresets(presets, other,
-      {metadataOnly: true, acknowledgeGeometry: true});
-  }
-}
-
-export async function flushStyleLabAppearance() {
-  await waitForStyleDraftWrites();
-  const state = useChartStyleEditorStore.getState();
-  if (!state.remoteDraftId) return;
-  const remote = await fetchBoundStyleDraft(state.remoteDraftId);
-  if (!remote || useChartStyleEditorStore.getState().remoteDraftId !== state.remoteDraftId) throw new WheelPresetApiError(409);
-  state.acceptRemoteDraft(remote, {preserveLocalChanges: true});
-  const current = useChartStyleEditorStore.getState();
-  const desired = wheelAppearanceOverrides(current.semanticOverrides);
-  if (equalChartStyleOverrides(desired, current.syncedOverrides)) return;
-  const overrides: Record<string, StyleLabTokenValue | null> = {};
-  for (const id of new Set([...Object.keys(desired), ...Object.keys(current.syncedOverrides)])) {
-    if (JSON.stringify(desired[id]) !== JSON.stringify(current.syncedOverrides[id])) overrides[id] = desired[id] ?? null;
-  }
-  const patched = await patchCurrentStyleLabDraft({draftId: remote.id,
-    baseRevision: remote.revision, overrides}, remote.etag);
-  const after = useChartStyleEditorStore.getState();
-  if (after.remoteDraftId !== remote.id) throw new WheelPresetApiError(409);
-  after.markSynced(patched, desired);
-}
-
-async function acceptThemeContext(sourceThemeName: string, presets: WheelPresetsState,
-  sources: readonly StyleLabThemeSource[]) {
-  if (presets.context?.sourceThemeName !== sourceThemeName) throw new WheelPresetApiError(409, presets);
-  const current = useChartStyleEditorStore.getState();
-  const draft = current.remoteDraftId || current.active ? await createStyleLabDraftFromTheme(sourceThemeName) : null;
-  // Another native window can select a theme while the source draft is loading.
-  // Re-read before publishing the coherent local context, without replaying a selection.
-  if (draft) {
-    presets = await fetchWheelPresets();
-    if (presets.context?.sourceThemeName !== sourceThemeName) throw new WheelPresetApiError(409, presets);
-  }
-  acceptWheelThemePresets(presets, current.geometryProfile);
-  if (draft) {
-    const source = sources.find(item => item.name === sourceThemeName);
-    useChartStyleEditorStore.getState().acceptRemoteDraft(draft, {clearHistory: true});
-    if (source) useChartStyleEditorStore.getState().setStyleLabBaseTheme({sourceThemeName: source.name,
-      mode: source.mode, appTokens: source.appTokens, chartPalette: source.chartPalette,
-      chartData: source.chartData, appAuthoring: source.appAuthoring});
-  }
+/** Load a theme's document (its parked draft, or the saved theme) as the
+ * editor's working copy, with its base theme and the wheel-style catalog. */
+async function loadThemeDocument(sourceThemeName: string) {
+  const [draft, sources, presets] = await Promise.all([createStyleLabDraftFromTheme(sourceThemeName),
+    fetchStyleLabThemeSources(), fetchWheelPresets()]);
+  const editor = useChartStyleEditorStore.getState();
+  editor.acceptWheelPresets(presets);
+  editor.adoptDraft(draft, {clearHistory: true});
+  const source = sources.find(item => item.name === draft.sourceThemeName);
+  if (source) useChartStyleEditorStore.getState().setStyleLabBaseTheme({sourceThemeName: source.name,
+    mode: source.mode, appTokens: source.appTokens, chartPalette: source.chartPalette,
+    chartData: source.chartData, appAuthoring: source.appAuthoring});
   useChartStyleEditorStore.getState().setLiveAppThemePreview(false);
 }
 
-/** Reconcile a theme chosen by another native window without replaying its
- * selection or publishing the preceding theme's dimensions into the new wheel. */
-export async function synchronizeWheelTheme(sourceThemeName: string) {
+async function inTransition<T>(work: () => Promise<T>): Promise<T> {
   transitions++;
   useChartStyleEditorStore.setState({geometryTransition: true});
   try {
-    await enqueueWheelPresetWrite(async () => {
-      await flushStyleLabAppearance();
-      const [presets, sources] = await Promise.all([fetchWheelPresets(), fetchStyleLabThemeSources()]);
-      await acceptThemeContext(presets.context?.sourceThemeName ?? sourceThemeName, presets, sources);
-    });
+    return await work();
   } finally {
     transitions--;
     useChartStyleEditorStore.setState({geometryTransition: transitions > 0});
   }
 }
 
-export async function checkedStyleLabSaveContext(conflictMessage: string) {
+/** Another native window chose a theme: write this window's unsent edits to
+ * the theme they belong to, then load the chosen theme's document. */
+export async function synchronizeWheelTheme(sourceThemeName: string) {
+  await drainStyleDraftLane();
+  await inTransition(() => enqueueWheelPresetWrite(() => loadThemeDocument(sourceThemeName)));
+}
+
+/** A window that writes the theme without the Style Lab open (the Options
+ * menu) holds the active theme's document: loaded once when it holds
+ * none or another theme's, then kept by the push and the lane's replies. */
+export async function holdThemeDocument(sourceThemeName?: string | null, {refresh = false} = {}) {
+  const holds = (name?: string | null) => {
+    const state = useChartStyleEditorStore.getState();
+    return state.remoteDraftId != null && (!name || state.remoteSourceThemeName === name);
+  };
+  if (!refresh && holds(sourceThemeName)) return;
+  // `refresh`: the daemon said the held document is not the active theme's.
+  const name = (refresh ? null : sourceThemeName)
+    ?? (await fetchStyleLabThemeSources()).find(item => item.selected)?.name;
+  if (!name) throw new StyleLabApiError('no active theme', 409);
+  if (holds(name)) return;
+  // Unsent edits belong to the theme they were made in.
+  await drainStyleDraftLane();
+  await inTransition(() => enqueueWheelPresetWrite(async () => {
+    const state = useChartStyleEditorStore.getState();
+    if (state.remoteDraftId != null && state.remoteSourceThemeName === name) return;
+    await loadThemeDocument(name);
+  }));
+}
+
+/** What a sourced theme save names: its draft and source. The wheel is part
+ * of the draft's revision; the daemon checks only the source identity, so the
+ * catalog revision is the one already held (never read before the write). */
+export function checkedStyleLabSaveContext(conflictMessage: string) {
   const state = useChartStyleEditorStore.getState();
-  const presets = await fetchWheelPresets();
-  if (!state.remoteDraftId || !state.remoteSourceThemeName
-    || presets.context?.sourceThemeName !== state.remoteSourceThemeName
-    || useChartStyleEditorStore.getState().remoteDraftId !== state.remoteDraftId) {
+  if (!state.remoteDraftId || !state.remoteSourceThemeName) {
     throw new StyleLabApiError(conflictMessage, 409);
   }
   return {draftId: state.remoteDraftId, sourceThemeName: state.remoteSourceThemeName,
-    expectedWheelRevision: presets.context.revision};
+    expectedWheelRevision: state.wheelPresetState?.revision ?? 0};
 }
 
-/** Every theme selector parks appearance by source and replaces the whole wheel
- * context through the existing write lane. It never leaves A's draft over B's wheel. */
+/** Every theme selector writes the current theme's unsent edits (parked with
+ * it), activates the chosen theme and loads its document. */
 export async function applyWheelTheme(sourceThemeName: string,
   beforeTransition?: () => Promise<void>): Promise<OptionsPayload> {
   await beforeTransition?.();
   const editor = useChartStyleEditorStore.getState();
   if (editor.gestureOwner) editor.cancelGesture(editor.gestureOwner);
-  transitions++;
-  useChartStyleEditorStore.setState({geometryTransition: true});
-  try {
-    await flushWheelGeometry();
-    return await enqueueWheelPresetWrite(async () => {
-      await flushStyleLabAppearance();
-      const options = await applyThemePreset(sourceThemeName);
-      const [presets, sources] = await Promise.all([fetchWheelPresets(), fetchStyleLabThemeSources()]);
-      await acceptThemeContext(sourceThemeName, presets, sources);
-      return options;
-    });
-  } finally {
-    transitions--;
-    useChartStyleEditorStore.setState({geometryTransition: transitions > 0});
-  }
+  await drainStyleDraftLane();
+  return inTransition(() => enqueueWheelPresetWrite(async () => {
+    const options = await applyThemePreset(sourceThemeName);
+    await loadThemeDocument(sourceThemeName);
+    return options;
+  }));
 }

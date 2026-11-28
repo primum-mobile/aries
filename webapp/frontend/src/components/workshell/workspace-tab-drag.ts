@@ -10,6 +10,14 @@ function isChartDocument(document: WorkspaceDocument): boolean {
     document.kind === "supplementary";
 }
 
+/** A chart tab dropped on the chart pane opens at its time as a transit of the chart shown there. */
+export function chartTabDropsAsTransit(
+  source: WorkspaceDocument | null | undefined,
+  target: WorkspaceDocument | null | undefined,
+): boolean {
+  return Boolean(source && target && source.id !== target.id && isChartDocument(source) && isChartDocument(target));
+}
+
 export function documentPairSupportsDirectAttach(
   source: WorkspaceDocument | null | undefined,
   target: WorkspaceDocument | null | undefined,
@@ -64,4 +72,12 @@ export function dragPointInside(
   const x = origin.x + delta.x;
   const y = origin.y + delta.y;
   return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+}
+
+/** The radix a sidebar row drops events on, or null for the events' own chart or a non-chart. */
+export function eventDropOwner(documents: readonly WorkspaceDocument[], rowId: string, sourceOwnerId: string): string | null {
+  const owner = radixPaneOwner(documents.map((doc) => ({ documentId: doc.id, parentDocumentId: doc.parentDocumentId })), rowId);
+  const doc = owner ? documents.find((item) => item.id === owner) : undefined;
+  if (!doc || owner === sourceOwnerId || !["radix", "here-now"].includes(doc.kind)) return null;
+  return owner;
 }

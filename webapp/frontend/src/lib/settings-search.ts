@@ -7,7 +7,7 @@ import { COLOR_GROUP_TITLE_KEYS, PD_SYSTEM_LABEL_KEYS, SETTINGS_SEARCH_FIELDS } 
 
 export type PrimaryDirectionsSettingsTab = "calculation" | "chart" | "list";
 
-type SearchOptions = Pick<OptionsPayload, "settingsRegistry" | "houseSystem" | "ayanamsha" | "catalog" | "languages">;
+type SearchOptions = Pick<OptionsPayload, "settingsRegistry" | "houseSystem" | "ayanamsha" | "catalog" | "languages" | "planetsPoints">;
 
 export type SettingsSearchTarget = {
   tab: SettingsTabId;
@@ -45,6 +45,10 @@ const DIRECTIONS_FIELDS = {
   chart: ["primdir.terrestrialChartProjection", "primdir.planetarySecondaryMotion"],
   list: ["primdir.listView", "primdir.coloredGlyphRows"],
 } satisfies Record<PrimaryDirectionsSettingsTab, string[]>;
+
+export function arabicPartSearchAnchor(index: number): string {
+  return `lot:${index}`;
+}
 
 function normalize(text: string): string {
   return text.normalize("NFKD").toLowerCase().replace(/\p{M}/gu, "")
@@ -98,8 +102,9 @@ export function buildSettingsSearchIndex(opts: SearchOptions, t: (key: string) =
     supplementary: {
       "settings.progressedAngles": choiceLabels(cat.progressionAngleMethods),
       "settings.dayType": choiceLabels(cat.progressionDayTypes),
-      "settings.progressionsTransits": choiceLabels(cat.secondaryLaunchModes),
-      "settings.tableTimes": choiceLabels(cat.eventTableTimeModes),
+      "settings.progressionsTransitsOpen": choiceLabels(cat.secondaryLaunchModes),
+      "settings.primaryDirectionsOpen": choiceLabels(cat.secondaryLaunchModes),
+      "settings.showTimesIn": choiceLabels(cat.eventTableTimeModes),
     },
     timelords: { "settings.nocturnalOrder": choiceLabels(cat.firdariaModes) },
   };
@@ -146,6 +151,15 @@ export function buildSettingsSearchIndex(opts: SearchOptions, t: (key: string) =
       }
       for (const field of cat.sliders) {
         add({ tab, anchor: `slider:${field.attr}` }, field.label, [categoryLabel, t("settings.sizes")]);
+      }
+    }
+    if (tab === "planets") {
+      // Each configured lot is findable by name and lands on its own row.
+      const lotsSection = "section:settings.arabicParts";
+      const lotsPath = [categoryLabel, t("settings.arabicParts")];
+      for (const part of opts.planetsPoints.parts) {
+        if (!part.name) continue;
+        add({ tab, anchor: arabicPartSearchAnchor(part.index), sectionAnchor: lotsSection }, part.name, lotsPath);
       }
     }
     if (tab === "colors") {

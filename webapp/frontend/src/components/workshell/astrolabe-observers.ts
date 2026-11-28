@@ -1,18 +1,25 @@
 // Copyright (C) 2026 Max Lange
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import type { Layout } from './astrolabe-canvas';
-import type { AstrolabeProjection } from '@/lib/daemon/client';
+import type { AstrolabeViewProjection } from '@/lib/daemon/client';
 
 /** Metres east/north on a level ground plane, eye 1.6 m above it. */
 export const OBSERVER_HEIGHTS = [2.7, 2.7, 1] as const;
 export const OBSERVER_ANCHORS = [0.505, 0.665, 0.36] as const;
 export const OBSERVER_FOOT = 0.988;
+import { MILLER_ASPECT, millerRay, millerVertical } from "./astrolabe-miller-projection";
+
 export type ObserverPosition = readonly [number, number];
 export const OBSERVER_DEFAULTS: ObserverPosition[] = [[-2, 7], [1, 9], [2, 4]];
-export type ObserverFrame = { layout: Layout; projection: AstrolabeProjection; lat: number; edge: number };
+export type ObserverFrame = { layout: Layout; projection: AstrolabeViewProjection; lat: number; edge: number };
 export function observerRay(x: number, y: number, frame: ObserverFrame): [number, number, number] | null {
   const px = (x - frame.layout.cx) / frame.layout.scale;
   const py = (y - frame.layout.cy) / frame.layout.scale;
+  if (frame.projection === "miller") {
+    const u = 0.5 + px / (2 * frame.edge);
+    const v = 0.5 + (y - frame.layout.cy) / (2 * frame.edge * (frame.layout.scaleY ?? frame.layout.scale / MILLER_ASPECT));
+    return u >= 0 && u <= 1 && v >= 0 && v <= 1 ? millerRay(u, v) : null;
+  }
   const r = Math.hypot(px, py);
   if (r > frame.edge) return null;
   const z = frame.projection === 'polarEquidistant' ? r * Math.PI / 2 : 2 * Math.atan(r);
@@ -46,6 +53,12 @@ export function observerHit(ray: readonly number[], position: ObserverPosition, 
 export function observerFootScreen(position: ObserverPosition, frame: ObserverFrame): ObserverPosition {
   const length = Math.hypot(...position, 1.6);
   const east = position[0] / length, north = position[1] / length, up = -1.6 / length;
+  if (frame.projection === "miller") {
+    const span = frame.edge * frame.layout.scale;
+    const az = (Math.atan2(east, north) / (2 * Math.PI) + 1) % 1;
+    return [frame.layout.cx + (2 * az - 1) * span,
+      frame.layout.cy - millerVertical(Math.asin(up)) * frame.edge * (frame.layout.scaleY ?? frame.layout.scale / MILLER_ASPECT)];
+  }
   const a = frame.lat * Math.PI / 180;
   const ex = -east, ey = up * Math.cos(a) - north * Math.sin(a), ez = up * Math.sin(a) + north * Math.cos(a);
   const k = frame.projection === 'polarEquidistant'

@@ -34,7 +34,7 @@ import { beginWorkspaceSnapshotCommand } from "@/stores/workspace-command-snapsh
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { CellView, VoidOfCourseSuffix } from "./generic-table-view";
 import { isSpeculumBodyRowVisible, useSpeculumVisibility } from "./inspector-panel";
-import { InspectorSpeculumAngle, InspectorSpeculumSpeed } from "./speculum-table-cells";
+import { InspectorSpeculumAngle, InspectorSpeculumSpeed, SpeculumSpeedWords } from "./speculum-table-cells";
 import { ListMomentStepper, type ListMomentUnit } from "./list-controls";
 import { RetainedPaneShell } from "./retained-pane-shell";
 import { SidebarListTable, SidebarListHeader, SidebarListBody, SidebarListRow, SidebarListHead, SidebarListCell } from "./sidebar-list-table";
@@ -45,6 +45,13 @@ import { TextExportActions } from "./text-export-actions";
 
 const TABLE_ID = "pd_positions";
 const refreshSeqByDocument = new Map<string, string>();
+/** The daemon's reason token when primary directions are off for the radix
+ * (birth time unknown: tables_service `_untimed_unavailable`). */
+const BIRTH_TIME_UNKNOWN = "birth_time_unknown";
+
+function untimedUnavailable(payload: GenericTablePayload | null): boolean {
+  return Boolean(payload?.unavailable && payload.capabilities?.unavailableReason === BIRTH_TIME_UNKNOWN);
+}
 
 type Props = {
   documentId: string;
@@ -58,13 +65,16 @@ type Props = {
 export function PdPositionsView({ documentId, sourceName, chart, onClose }: Props) {
   const t = useT();
   const { payload, error } = useDirectedSignificatorsPayload(documentId, chart);
+  const unavailable = untimedUnavailable(payload);
   return (
     <RetainedPaneShell title={t("table.pd_positions")} sourceName={payload?.sourceName ?? sourceName}
       closeLabel={t("pdPositions.close")} onClose={onClose} closePosition="leading" closeAppearance="list"
-      toolbar={payload ? <DirectedSignificatorsExport payload={payload} /> : null}>
-      <div className={`${LIST_PANE_CLASSES.controlRow} border-b border-border px-[var(--aries-pane-header-padding-x)] py-[var(--aries-pane-header-padding-y)]`}>
-        <DirectedSpeculumMoment documentId={documentId} payload={payload} />
-      </div>
+      toolbar={payload && !unavailable ? <DirectedSignificatorsExport payload={payload} /> : null}>
+      {unavailable ? null : (
+        <div className={`${LIST_PANE_CLASSES.controlRow} border-b border-border px-[var(--aries-pane-header-padding-x)] py-[var(--aries-pane-header-padding-y)]`}>
+          <DirectedSpeculumMoment documentId={documentId} payload={payload} />
+        </div>
+      )}
       <DirectedSignificatorsTable payload={payload} chart={chart} error={error} />
     </RetainedPaneShell>
   );
@@ -79,6 +89,7 @@ export function DirectedSignificatorsPanel({ documentId, chart, settingsControl 
 }) {
   const t = useT();
   const { payload, error } = useDirectedSignificatorsPayload(documentId, chart);
+  const unavailable = untimedUnavailable(payload);
   // A PDs-in-Chart chart already is the directed chart; offer it otherwise.
   const readsPdChart = useDaemonWorkspaceStore((state) => state.documents.some(
     (doc) => doc.documentId === documentId && doc.launcherKind === "pd_in_chart",
@@ -116,7 +127,7 @@ export function DirectedSignificatorsPanel({ documentId, chart, settingsControl 
             ) : null}
           </div>
           <div className="flex min-w-0 items-center gap-2">
-            {!readsPdChart ? (
+            {!readsPdChart && !unavailable ? (
               <Button type="button" size="xs" variant="outline" disabled={signedArc == null} onClick={openPdChart}>
                 {t("primdir.pdsInChart")}
               </Button>
@@ -125,12 +136,14 @@ export function DirectedSignificatorsPanel({ documentId, chart, settingsControl 
               {t("dirview.fullTable")}
             </Button>
             {settingsControl}
-            {payload ? <DirectedSignificatorsExport payload={payload} /> : null}
+            {payload && !unavailable ? <DirectedSignificatorsExport payload={payload} /> : null}
           </div>
         </div>
-        <div className={LIST_PANE_CLASSES.controlRow}>
-          <DirectedSpeculumMoment documentId={documentId} payload={payload} />
-        </div>
+        {unavailable ? null : (
+          <div className={LIST_PANE_CLASSES.controlRow}>
+            <DirectedSpeculumMoment documentId={documentId} payload={payload} />
+          </div>
+        )}
       </div>
       <DirectedSignificatorsTable payload={payload} chart={chart} error={error} />
     </div>
@@ -316,9 +329,14 @@ export function DirectedSignificatorsTable({ payload, chart, error }: {
   return (
     <>
       {error ? <div className={LIST_PANE_CLASSES.error}>{t("table.refreshFailed")}</div> : null}
-      {!payload ? <div className={LIST_PANE_CLASSES.loading}>{t("table.loadingTable")}</div> : (
+      {!payload ? <div className={LIST_PANE_CLASSES.loading}>{t("table.loadingTable")}</div> : untimedUnavailable(payload) ? (
+        // Off with primary directions for this radix: the reason, never an empty table.
+        <div role="status" className="flex flex-1 items-center justify-center p-6 text-center text-[length:var(--aries-font-size-base)] text-[color:var(--aries-text-muted)]">
+          {t("untimed.unavailable")}
+        </div>
+      ) : (
         <TablePrecisionMenu><div ref={containerRef} className="aries-inspector-speculum flex min-h-0 min-w-0 max-w-full flex-1 flex-col">
-          <div className={LIST_PANE_CLASSES.scroller}>
+          <div className={LIST_PANE_CLASSES.scroller}><SpeculumSpeedWords words={payload.speculum?.speedWords}>
             <SidebarListTable profile="directions-titled" ref={tableRef} className="max-w-full" aria-label={t("table.pd_positions")}>
               <SidebarListHeader className={LIST_PANE_CLASSES.stickyHeader}>
                 <SidebarListRow>{columns.map((column) => <SidebarListHead key={column.id}
@@ -336,7 +354,7 @@ export function DirectedSignificatorsTable({ payload, chart, error }: {
                 {extraRows.map((row) => <PdPositionRow key={row.id} row={row} columns={columns} precision={precision} />)}
               </SidebarListBody>
             </SidebarListTable>
-          </div>
+          </SpeculumSpeedWords></div>
         </div></TablePrecisionMenu>
       )}
     </>

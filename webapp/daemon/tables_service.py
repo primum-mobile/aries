@@ -16,6 +16,7 @@ import copy
 import datetime
 import math
 import re
+import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -46,6 +47,7 @@ import primdirs
 import radixsignals
 import triplicitydirections
 import transits
+import untimed_chart
 import util
 import vimshottari
 import zodiacalreleasing
@@ -66,17 +68,22 @@ from webapp.daemon.display_palette import (
 from webapp.daemon.event_time import DefaultLocationClock, table_event_clock
 from webapp.daemon.primdir_points import semantic_planet_point
 from webapp.daemon.speculum_speed import (
+    SPEED_DISPLAY_CATALOG,
     SPEED_DISPLAY_DAILY,
     SPEED_DISPLAY_PERCENT,
     SPEED_DISPLAY_WORDS,
     STATIONARY_MAX_PERCENT,
     motion_word,
+    motion_word_text,
+    motion_word_texts,
     normalize_speed_display_mode,
     relative_speed_percent,
 )
 from webapp.daemon.speculum_schema import (
+    HOUSE_POSITION_FIELD_IDS as SPECULUM_HOUSE_POSITION_FIELD_IDS,
     PLACIDIAN as SPECULUM_PLACIDIAN,
     REGIOMONTAN as SPECULUM_REGIOMONTAN,
+    column_group as speculum_column_group,
     columns_for_index,
     index_for_house_system,
 )
@@ -108,10 +115,10 @@ def _object_house_cell(chrt, lon: float) -> Cell:
     try:
         house = int(chrt.houses.getHousePos(util.normalize(float(lon)), None)) + 1
         if 1 <= house <= 12:
-            return _text(house, align="center", sort_value=house)
+            return _text(house, sort_value=house)
     except (AttributeError, TypeError, ValueError):
         pass
-    return _text("—", align="center")
+    return _text("")
 
 
 def _text(
@@ -238,6 +245,24 @@ def _fortune_color_role(chrt, options, color: str | None) -> str | None:
         is_fortune=True,
         resolved_color=color,
     )
+
+
+def _paint_fortune(target: dict[str, Any], chrt, options) -> dict[str, Any]:
+    """The Lot of Fortune glyph's colour and live role, as on the wheel:
+    useplanetcolors -> clrindividual[11], else peregrine."""
+    color = (_rgb_hex((list(getattr(options, "clrindividual", None) or []) + [None] * 12)[11])
+             if getattr(options, "useplanetcolors", False)
+             else _rgb_hex(getattr(options, "clrperegrin", None)))
+    _set_semantic_color(target, color, _fortune_color_role(chrt, options, color))
+    return target
+
+
+def _paint_fortune_run(cell: Cell, chrt, options) -> Cell:
+    """`_paint_fortune` on a runs cell's glyph run."""
+    for run in cell.get("runs") or []:
+        if run.get("glyph"):
+            _paint_fortune(run, chrt, options)
+    return cell
 
 
 def _planet_color(planet_id: int, chrt, options) -> str | None:
@@ -565,7 +590,7 @@ def _dms(value: float, *, signed: bool = False, sec: bool = True) -> str:
     try:
         val = float(value)
     except Exception:
-        return "-"
+        return ""
     sign = ""
     if signed and val < 0.0:
         sign = "-"
@@ -599,7 +624,7 @@ def _longitude_speed_cell(value: float) -> Cell:
     except (TypeError, ValueError):
         return _text("", align="right")
     d, m, s = _rounded_sexagesimal_parts(speed)
-    sign = "-" if speed < 0.0 else ""
+    sign = "-" if speed < 0.0 and (d or m or s) else ""
     return _text(
         f"{sign}{d:02d}°{m:02d}'{s:02d}\"/d",
         align="right",
@@ -641,10 +666,7 @@ def _position_speed_cell(body_id: int, value: float, options, chrt=None) -> Cell
         word = motion_word(body_id, speed, station_marker)
         if word is not None:
             label_key, suffix_key = word
-            text = _txt(label_key, label_key)
-            if suffix_key:
-                text += f" {_txt(suffix_key, suffix_key)}"
-            return _text(text, align="right", sort_value=speed)
+            return _text(motion_word_text(label_key, suffix_key, _txt), align="right", sort_value=speed)
     return _longitude_speed_cell(speed)
 
 
@@ -652,7 +674,7 @@ def _ra(value: float, options, *, seconds: bool = True) -> str:
     try:
         val = float(value)
     except Exception:
-        return "-"
+        return ""
     if getattr(options, "intime", False):
         d, m, s = _rounded_sexagesimal_parts(val / 15.0, cycle=24)
         return "%s:%02d:%02d" % (str(d).rjust(2), m, s)
@@ -689,7 +711,7 @@ def _lon_cell(value: float, chrt, options, *, seconds: bool = True) -> Cell:
         sign = signs[sign_idx] if 0 <= sign_idx < len(signs) else ""
         return {"runs": [{"text": text, "glyph": False}, _sign_run(options, sign_idx, sign)], "sortValue": lon}
     except Exception:
-        return _text("-")
+        return _text("")
 
 
 def _profection_lon_cell(value: float | None, reference_chart, options, sign_runs: dict[int, dict[str, Any]] | None = None) -> Cell:
@@ -723,7 +745,7 @@ def _time_from_day_fraction(value: float) -> str:
     try:
         hours = float(value) * 24.0
     except Exception:
-        return "-"
+        return ""
     hours %= 24.0
     h = int(hours)
     minutes = (hours - h) * 60.0
@@ -745,7 +767,7 @@ def _time_from_local_julian_day(value: float) -> str:
             astrology.SE_GREG_CAL,
         )
     except Exception:
-        return "-"
+        return ""
     return _time_from_day_fraction(float(local_hour) / 24.0)
 
 
@@ -1073,6 +1095,24 @@ def _cached_eclipse_saros_first_jd(event) -> float | None:
     if len(_ECLIPSE_SAROS_FIRST_CACHE) > _ECLIPSE_SAROS_FIRST_CACHE_MAX:
         _ECLIPSE_SAROS_FIRST_CACHE.popitem(last=False)
     return first_jd
+
+
+def eclipse_saros_first(options, *, is_solar: bool, series: int, member: int, event_jd: float) -> dict:
+    """The first eclipse of a Saros series, as the Eclipse list row's "Go to
+    first Saros eclipse" item names it: its JD and date label (the row's
+    sarosFirstLabel). Read on demand by the Graphic Ephemeris disc menu, so the
+    plate's eclipse index never pays for the series search."""
+    seed = eclipses.EclipseEvent()
+    seed.jdut = float(event_jd)
+    seed.is_solar = bool(is_solar)
+    seed.saros = "%d/%d" % (int(series), int(member))
+    first_jd = _cached_eclipse_saros_first_jd(seed)
+    if first_jd is None:
+        return {}
+    display = table_event_clock(options).display(
+        eclipses._utc_tuple_from_jdut(first_jd), calendar="mixed_1582",
+    )
+    return {"firstJd": first_jd, "label": _eclipse_date_label(display.values, display.calendar, options)}
 
 
 def _cached_eclipse_saros_series_events(
@@ -1709,6 +1749,59 @@ def _decennial_expanded_row_ids(binding: dict[str, Any]) -> list[str]:
     ))[:_DECENNIAL_MAX_EXPANDED_ROWS]
 
 
+def decennial_binding(chrt, binding: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The Decennials list's resolved choices for a stored binding (None when
+    the chart supports no start): the one reading the list and the Graphic
+    Ephemeris lane share."""
+    binding = dict(binding or {})
+    # An untimed chart offers only the starts it supports (no apheta, sect
+    # light, angle or Lot start); an unsupported stored start reads as the
+    # first supported one, and the stored binding is left as it is.
+    start_options = [
+        (token, label) for token, label in _DECENNIAL_START_OPTIONS
+        if decennials.start_unsupported_reason(chrt, token) is None
+    ]
+    if not start_options:
+        return None
+    allowed = {token for token, _label in start_options}
+    start_token = str(binding.get("start_token") or "valens_apheta").strip().lower()
+    if start_token not in allowed:
+        start_token = "valens_apheta" if "valens_apheta" in allowed else start_options[0][0]
+    apheta_house_system = str(binding.get("apheta_house_system") or "whole_sign").strip().lower()
+    if apheta_house_system not in {token for token, _label in _DECENNIAL_HOUSE_SYSTEM_OPTIONS}:
+        apheta_house_system = "whole_sign"
+    overlap_resolution = str(binding.get("overlap_resolution") or "table").strip().lower()
+    if overlap_resolution not in {token for token, _label in _DECENNIAL_OVERLAP_OPTIONS}:
+        overlap_resolution = "table"
+    lower_level_method = str(binding.get("lower_level_method") or "proportional").strip().lower()
+    if lower_level_method not in {token for token, _label in _DECENNIAL_LOWER_LEVEL_METHOD_OPTIONS}:
+        lower_level_method = "proportional"
+    return {
+        "start_options": start_options,
+        "start_token": start_token,
+        "apheta_house_system": apheta_house_system,
+        "overlap_resolution": overlap_resolution,
+        "lower_level_method": lower_level_method,
+        "lower_level_builder": (
+            decennials.build_children_repeating_cycles
+            if lower_level_method == "repeating_cycles"
+            else decennials.build_children_valens
+        ),
+    }
+
+
+def decennial_main_rows(chrt, options, resolved: dict[str, Any]) -> list[dict[str, Any]]:
+    """The Decennials list's level 1 and 2 rows (two full cycles)."""
+    return decennials.build_main(
+        chrt,
+        options,
+        cycles=2,
+        start_selector=resolved["start_token"],
+        apheta_house_system=resolved["apheta_house_system"],
+        overlap_resolution=resolved["overlap_resolution"],
+    )
+
+
 def _decennials(chrt, options, binding: dict[str, Any] | None = None, *, current_datetime: Any = None) -> dict[str, Any]:
     source = "Vettius Valens, Anthology III.1 and VI.6-VI.8; Fifth-Century Addition II.10.3; Demetra George, Ancient Astrology in Theory and Practice II, chapter 92, table 85, pp. 1052-1055; decennials.py"
     if getattr(getattr(chrt, "time", None), "bc", False):
@@ -1720,24 +1813,18 @@ def _decennials(chrt, options, binding: dict[str, Any] | None = None, *, current
             reason=_txt("NotAvailable", "Not available for BC charts."),
         )
     binding = dict(binding or {})
-    allowed = {token for token, _label in _DECENNIAL_START_OPTIONS}
-    start_token = str(binding.get("start_token") or "valens_apheta").strip().lower()
-    if start_token not in allowed:
-        start_token = "valens_apheta"
-    apheta_house_system = str(binding.get("apheta_house_system") or "whole_sign").strip().lower()
-    if apheta_house_system not in {token for token, _label in _DECENNIAL_HOUSE_SYSTEM_OPTIONS}:
-        apheta_house_system = "whole_sign"
-    overlap_resolution = str(binding.get("overlap_resolution") or "table").strip().lower()
-    if overlap_resolution not in {token for token, _label in _DECENNIAL_OVERLAP_OPTIONS}:
-        overlap_resolution = "table"
-    lower_level_method = str(binding.get("lower_level_method") or "proportional").strip().lower()
-    if lower_level_method not in {token for token, _label in _DECENNIAL_LOWER_LEVEL_METHOD_OPTIONS}:
-        lower_level_method = "proportional"
-    lower_level_builder = (
-        decennials.build_children_repeating_cycles
-        if lower_level_method == "repeating_cycles"
-        else decennials.build_children_valens
-    )
+    resolved = decennial_binding(chrt, binding)
+    if resolved is None:
+        return _untimed_unavailable(
+            "decennials", chrt, title=_txt("Decennials", "Decennials"), source=source,
+            reason=untimed_chart.UNSUPPORTED_REASON,
+        )
+    start_options = resolved["start_options"]
+    start_token = resolved["start_token"]
+    apheta_house_system = resolved["apheta_house_system"]
+    overlap_resolution = resolved["overlap_resolution"]
+    lower_level_method = resolved["lower_level_method"]
+    lower_level_builder = resolved["lower_level_builder"]
     materialize_all = bool(binding.get(MATERIALIZE_ALL_LEVELS))
     requested_expanded = set(_decennial_expanded_row_ids(binding))
     explicit_expanded: set[str] = set()
@@ -1749,14 +1836,7 @@ def _decennials(chrt, options, binding: dict[str, Any] | None = None, *, current
         apheta_house_system,
         overlap_resolution,
     )
-    main_rows = decennials.build_main(
-        chrt,
-        options,
-        cycles=2,
-        start_selector=start_token,
-        apheta_house_system=apheta_house_system,
-        overlap_resolution=overlap_resolution,
-    )
+    main_rows = decennial_main_rows(chrt, options, resolved)
     # Visible list columns. The level remains row structure/indent metadata in
     # the webapp, not a boxed data column.
     columns = [
@@ -1925,7 +2005,7 @@ def _decennials(chrt, options, binding: dict[str, Any] | None = None, *, current
             "expanded_row_ids": sorted(explicit_expanded),
         },
         "bindingOptions": {
-            "startToken": [{"value": token, "label": label} for token, label in _DECENNIAL_START_OPTIONS],
+            "startToken": [{"value": token, "label": label} for token, label in start_options],
             "aphetaHouseSystem": [
                 {"value": token, "label": label}
                 for token, label in _DECENNIAL_HOUSE_SYSTEM_OPTIONS
@@ -2206,16 +2286,9 @@ def _zr_is_eros_releaser(releaser: str) -> bool:
     return normalized == "eros"
 
 
-def _zodiacal_releasing(chrt, options, binding: dict[str, Any] | None = None, *, current_datetime: Any = None) -> dict[str, Any]:
-    source = "morin.py:16033-16072,17129-17162,17682-17698,4119-4147; zodiacalreleasing.py:1-305; zodiacalreleasingframe.py:12-53; zodiacalreleasingwnd.py:55-75,80-967; commonwnd.py:63-85"
-    if getattr(getattr(chrt, "time", None), "bc", False):
-        return _unavailable(
-            "zodiacal_releasing",
-            chrt,
-            title=_txt("ZodiacalReleasing", "Zodiacal Releasing"),
-            source=source,
-            reason=_txt("NotAvailable", "Not available for BC charts."),
-        )
+def _zr_resolution(chrt, options, binding: dict[str, Any] | None) -> dict[str, Any]:
+    """The releaser, its resolved start sign and the peak reference for a ZR
+    binding: the one resolution the table and the ephemeris lane share."""
     binding = dict(binding or {})
     releaser = str(binding.get("releaser") or getattr(options, "zr_releaser", zodiacalreleasing.RELEASER_SPIRIT))
     arabic_part_releaser_options = _zr_arabic_part_releaser_options(chrt)
@@ -2237,6 +2310,95 @@ def _zodiacal_releasing(chrt, options, binding: dict[str, Any] | None = None, *,
     peak_sign = zodiacalreleasing.resolve_peak_sign(chrt)
     if peak_sign is None:
         peak_sign = resolved_sign
+    return {
+        "binding": binding,
+        "releaser": releaser,
+        "arabic_part_releaser_options": arabic_part_releaser_options,
+        "apply_spirit_shift": apply_spirit_shift,
+        "start_sign": start_sign,
+        "resolved_sign": resolved_sign,
+        "label_token": label_token,
+        "peak_sign": peak_sign,
+    }
+
+
+def zr_binding_options(arabic_part_releaser_options, options) -> dict[str, list[dict[str, Any]]]:
+    """The releaser and manual-sign choices the ZR table and the ephemeris
+    lane menu offer, from one list (labels resolved at serve time)."""
+    signs = _signs(options)
+    sign_names = zodiacalreleasing.sign_names()
+    return {
+        "releaser": [
+            {"value": zodiacalreleasing.RELEASER_SPIRIT, "label": _txt("ZRReleaserSpirit", "Spirit (Daimon)")},
+            {"value": zodiacalreleasing.RELEASER_FORTUNE, "label": _txt("ZRReleaserFortune", "Fortune"),
+             "glyph": common.common.fortune},
+            *arabic_part_releaser_options,
+            {"value": zodiacalreleasing.RELEASER_SIGN, "label": _txt("ZRReleaserManual", "Manual sign")},
+        ],
+        "sign": [
+            {"value": index, "label": sign_names[index], "glyph": signs[index] if index < len(signs) else ""}
+            for index in range(12)
+        ],
+    }
+
+
+def _zr_start_dt(chrt) -> datetime.datetime:
+    # Anchor at MIDNIGHT of the birth date — ZRWnd._chart_dt
+    # (zodiacalreleasingwnd.py:373-376) drops the time-of-day.
+    t = chrt.time
+    return datetime.datetime(int(t.origyear), int(t.origmonth), int(t.origday), 0, 0, 0)
+
+
+ZR_MAX_LEVEL = 4
+
+
+def zodiacal_releasing_levels(chrt, options, binding: dict[str, Any] | None = None, *, depth: int = ZR_MAX_LEVEL) -> list[list[dict[str, Any]]]:
+    """Every ZR period of levels 1..depth over the table's 150-year horizon,
+    one start-ordered list per level, from the engine the table drills with
+    (`build_main` for L1/L2, `build_drill` for L3/L4 inside each L2), under
+    the same releaser resolution as the table. Empty for BC charts."""
+    if getattr(getattr(chrt, "time", None), "bc", False):
+        return []
+    resolution = _zr_resolution(chrt, options, binding)
+    resolved_sign = resolution["resolved_sign"]
+    peak_sign = resolution["peak_sign"]
+    main_rows = zodiacalreleasing.build_main(
+        _zr_start_dt(chrt), resolved_sign, releaser_sign=resolved_sign, years_horizon=150, peak_sign=peak_sign,
+    )
+    depth = max(1, min(ZR_MAX_LEVEL, int(depth)))
+    levels: list[list[dict[str, Any]]] = [[] for _ in range(depth)]
+    for row in main_rows:
+        level = int(row.get("level", 0))
+        if level > depth:
+            continue
+        levels[level - 1].append(row)
+        if level == 2 and depth >= 3:
+            l3_rows, l4_rows = zodiacalreleasing.build_drill(row, releaser_sign=resolved_sign, peak_sign=peak_sign)
+            levels[2].extend(l3_rows)
+            if depth >= 4:
+                levels[3].extend(l4_rows)
+    return levels
+
+
+def _zodiacal_releasing(chrt, options, binding: dict[str, Any] | None = None, *, current_datetime: Any = None) -> dict[str, Any]:
+    source = "morin.py:16033-16072,17129-17162,17682-17698,4119-4147; zodiacalreleasing.py:1-305; zodiacalreleasingframe.py:12-53; zodiacalreleasingwnd.py:55-75,80-967; commonwnd.py:63-85"
+    if getattr(getattr(chrt, "time", None), "bc", False):
+        return _unavailable(
+            "zodiacal_releasing",
+            chrt,
+            title=_txt("ZodiacalReleasing", "Zodiacal Releasing"),
+            source=source,
+            reason=_txt("NotAvailable", "Not available for BC charts."),
+        )
+    resolution = _zr_resolution(chrt, options, binding)
+    binding = resolution["binding"]
+    releaser = resolution["releaser"]
+    arabic_part_releaser_options = resolution["arabic_part_releaser_options"]
+    apply_spirit_shift = resolution["apply_spirit_shift"]
+    start_sign = resolution["start_sign"]
+    resolved_sign = resolution["resolved_sign"]
+    label_token = resolution["label_token"]
+    peak_sign = resolution["peak_sign"]
     # Drill selection: the in-frame ZRWnd identifies the open drill panel by
     # its L2 row's start datetime (get_state/apply_state,
     # zodiacalreleasingwnd.py:249-292). The web side keeps the same on-demand
@@ -2257,10 +2419,7 @@ def _zodiacal_releasing(chrt, options, binding: dict[str, Any] | None = None, *,
         if dt is not None
     }
     now = _parse_datetime(current_datetime)
-    # Anchor at MIDNIGHT of the birth date — ZRWnd._chart_dt
-    # (zodiacalreleasingwnd.py:373-376) drops the time-of-day.
-    t = chrt.time
-    start_dt = datetime.datetime(int(t.origyear), int(t.origmonth), int(t.origday), 0, 0, 0)
+    start_dt = _zr_start_dt(chrt)
     main_rows = zodiacalreleasing.build_main(
         start_dt,
         resolved_sign,
@@ -2270,10 +2429,6 @@ def _zodiacal_releasing(chrt, options, binding: dict[str, Any] | None = None, *,
     )
     signs = _signs(options)
     zr_sign_names = zodiacalreleasing.sign_names()  # localized, resolved at serve time
-    sign_options = [
-        {"value": index, "label": zr_sign_names[index], "glyph": signs[index] if index < len(signs) else ""}
-        for index in range(12)
-    ]
     columns = [
         {**_column("sign", _txt("Signs", "Sign"), align="center", kind="glyph"), "widthFactor": 2},
         {**_column("start", _txt("Start", "Start"), align="center"), "widthFactor": 5},
@@ -2442,15 +2597,7 @@ def _zodiacal_releasing(chrt, options, binding: dict[str, Any] | None = None, *,
             "expanded_l2_starts": requested_l2_start_labels,
             "drilled_row_id": drilled_l2_id,
         },
-        "bindingOptions": {
-            "releaser": [
-                {"value": zodiacalreleasing.RELEASER_SPIRIT, "label": _txt("ZRReleaserSpirit", "Spirit (Daimon)")},
-                {"value": zodiacalreleasing.RELEASER_FORTUNE, "label": _txt("ZRReleaserFortune", "Fortune")},
-                *arabic_part_releaser_options,
-                {"value": zodiacalreleasing.RELEASER_SIGN, "label": _txt("ZRReleaserManual", "Manual sign")},
-            ],
-            "sign": sign_options,
-        },
+        "bindingOptions": zr_binding_options(arabic_part_releaser_options, options),
         # Releaser header model — the in-frame ZRWnd header line
         # "Releaser: <label> | in: <glyph> <sign name> <deg>" (the frontend
         # renders it from one localized template, zrview.releaserLine) plus the
@@ -2559,7 +2706,7 @@ def _profection_chart_copy(base):
     return clone
 
 
-def _build_profection_charts(radix, options, *, age_offset: int = 0, proftype: int = chart.Chart.YEAR) -> list[tuple[Any, int, int, int, float]]:
+def _build_profection_charts(radix, options, *, age_offset: int = 0, proftype: int = chart.Chart.YEAR, count: int = 12) -> list[tuple[Any, int, int, int, float]]:
     source = "morin.py:17012-17033; profectiontablestepperdlg.py:80-125"
     base_year = int(getattr(radix.time, "year", getattr(radix.time, "origyear", 0)))
     base_month = int(getattr(radix.time, "month", getattr(radix.time, "origmonth", 1)))
@@ -2570,7 +2717,7 @@ def _build_profection_charts(radix, options, *, age_offset: int = 0, proftype: i
     pcharts = []
     base_chart = None
     mundane_source_chart = None
-    for cyc in range(12):
+    for cyc in range(count):
         row_age = int(age_offset) + cyc
         row_year = base_year + row_age
         if getattr(options, "zodprof", True):
@@ -2770,6 +2917,105 @@ def _date_tuple_to_datetime(value: tuple[int, int, int], time_value: float = 0.0
     return datetime.datetime(int(value[0]), int(value[1]), int(value[2]), int(h), int(mi), int(s))
 
 
+def _annual_profection_boundaries(pcharts):
+    dates = [_profection_event_datetime(y, m, d, t) for _p, y, m, d, t in pcharts]
+    _p, year, month, day, time = pcharts[-1]
+    dates.append(_profection_event_datetime(year + 1, month, day, time))
+    return dates
+
+
+def _monthly_profection_rows(pcharts, annual_index, monthly_steps12, period_end):
+    monthly = profectionsmonthly.ProfectionsMonthly(pcharts, monthly_steps12, annual_index)
+    dates = [tuple(int(v) for v in date[:3]) for date in monthly.dates]
+    time_value = pcharts[annual_index][4]
+    starts = [_date_tuple_to_datetime(date, time_value) for date in dates]
+    ends = starts[1:] + [period_end]
+    for month_index, (date, start, end) in enumerate(zip(dates, starts, ends)):
+        yield pcharts[(annual_index + month_index) % 12], date, start, end
+
+
+PROFECT_FROM_DEFAULT = "asc"
+# Point families the profected chart cannot carry (calcProfPos moves the
+# angles, the bodies and Fortune only): declared, never silently dropped.
+PROFECT_FROM_UNSUPPORTED = (
+    {"family": "house_cusps", "reason": "profected-chart-moves-asc-mc-only"},
+    {"family": "lots", "reason": "profected-chart-carries-fortune-only"},
+    {"family": "fixed_stars", "reason": "profected-chart-carries-no-fixed-stars"},
+    {"family": "midpoints", "reason": "profected-chart-carries-no-midpoints"},
+)
+
+
+def _profect_from_columns(chrt, options) -> dict[str, dict[str, Any]]:
+    """Every point the profected chart carries, by binding token: the full
+    table's own point columns (angles, every enabled body, Fortune)."""
+    columns: dict[str, dict[str, Any]] = {}
+    for column in profectiontable.build_columns(chrt, options, False):
+        kind = column.get("kind")
+        if kind == profectiontable.KIND_ASC:
+            columns["asc"] = column
+        elif kind == profectiontable.KIND_MC:
+            columns["mc"] = column
+        elif kind == profectiontable.KIND_FORTUNE:
+            columns["fortune"] = column
+        elif kind == profectiontable.KIND_BODY:
+            columns[f"body:{int(column['body_id'])}"] = column
+    return columns
+
+
+def profect_from_options(chrt, options) -> list[dict[str, Any]]:
+    """The Profect from choices the table and the ephemeris lane offer."""
+    labels = {"asc": mtexts.txts.get("Asc", "Asc"), "mc": mtexts.txts.get("MC", "MC"),
+              "fortune": mtexts.txts.get("LotOfFortune", "Fortuna")}
+    choices = []
+    for token, column in _profect_from_columns(chrt, options).items():
+        if token.startswith("body:"):
+            body_id = int(column["body_id"])
+            choices.append({"value": token, "label": common.common.get_planet_name(body_id),
+                            "glyph": common.common.get_planet_glyph(body_id)})
+        else:
+            choices.append({"value": token, "label": labels[token],
+                            **({"glyph": common.common.fortune} if token == "fortune" else {})})
+    return choices
+
+
+def normalize_profect_from(chrt, options, token: Any) -> str:
+    token = str(token or PROFECT_FROM_DEFAULT)
+    return token if token in _profect_from_columns(chrt, options) else PROFECT_FROM_DEFAULT
+
+
+def profection_periods(chrt, options, *, count: int, profect_from: Any = None):
+    """Project the table's bounds and the profected point (the Ascendant by
+    default) as the periods of its sign's domicile ruler."""
+    annual_periods = []
+    monthly_periods = []
+    if count <= 0 or getattr(chrt.time, "bc", False) or _untimed_table_reason("profections_table", chrt):
+        return annual_periods, monthly_periods
+    # The monthly columns read the twelve charts of the corresponding list
+    # page, including the final page when the requested horizon cuts it short.
+    pcharts = _build_profection_charts(chrt, options, count=((count + 11) // 12) * 12)
+    dates = _annual_profection_boundaries(pcharts)
+    rulers = [
+        next((pid for pid, dignity in enumerate(options.dignities[:7]) if dignity[0][sign]), None)
+        for sign in range(12)
+    ]
+
+    column = _profect_from_columns(chrt, options)[normalize_profect_from(chrt, options, profect_from)]
+
+    def ruler_for(profected):
+        lon = profectiontable.get_column_lon(profected, column)
+        return None if lon is None else rulers[int(util.normalize(lon) / chart.Chart.SIGN_DEG)]
+
+    for page_start in range(0, count, 12):
+        page = pcharts[page_start:page_start + 12]
+        for index in range(page_start, min(page_start + 12, count)):
+            annual_periods.append((dates[index], dates[index + 1], ruler_for(pcharts[index][0])))
+            monthly_periods.extend(
+                (start, end, ruler_for(profected[0]))
+                for profected, _date, start, end in _monthly_profection_rows(page, index - page_start, True, dates[index + 1])
+            )
+    return annual_periods, monthly_periods
+
+
 def _profections_table(chrt, options, binding: dict[str, Any] | None = None, *, current_datetime: Any = None) -> dict[str, Any]:
     source = "morin.py:16991-17033,17501-17530,4151-4178; profectionswnd.py:28-345,559-681; profectionsmonwnd.py:1-341; profectionsmonthly.py:1-49; profectiontable.py:1-108; profectiontablestepperdlg.py:1-125"
     if getattr(getattr(chrt, "time", None), "bc", False):
@@ -2784,6 +3030,7 @@ def _profections_table(chrt, options, binding: dict[str, Any] | None = None, *, 
     binding = dict(binding or {})
     mainsigs = bool(binding.get("mainsigs", True))
     monthly_steps12 = bool(binding.get("monthly_steps12", True))
+    profect_from = normalize_profect_from(chrt, options, binding.get("profect_from"))
     now = _parse_datetime(current_datetime)
     if "age_offset" in binding:
         try:
@@ -2825,16 +3072,12 @@ def _profections_table(chrt, options, binding: dict[str, Any] | None = None, *, 
             rows[-1]["current"] = True
             current_ids.append(str(row["id"]))
 
-    annual_dates = [_profection_event_datetime(y, m, d, t) for _p, y, m, d, t in pcharts]
+    annual_dates = _annual_profection_boundaries(pcharts)
     for annual_index, pchart_tuple in enumerate(pcharts):
-        _pchart, year, month, day, time_value = pchart_tuple
         row_age = age_offset + annual_index
         row_id = f"annual:{annual_index}"
         period_start = annual_dates[annual_index]
-        if annual_index + 1 < len(annual_dates):
-            period_end = annual_dates[annual_index + 1]
-        else:
-            period_end = _profection_event_datetime(year + 1, month, day, time_value)
+        period_end = annual_dates[annual_index + 1]
         annual_current = bool(now and period_start <= now < period_end)
         append_row(
             _row(
@@ -2866,28 +3109,16 @@ def _profections_table(chrt, options, binding: dict[str, Any] | None = None, *, 
             ),
             current=annual_current,
         )
-        monthly = profectionsmonthly.ProfectionsMonthly(pcharts, monthly_steps12, annual_index)
-        monthly_dates = [tuple(int(v) for v in date_tuple[:3]) for date_tuple in monthly.dates]
-        month_bounds = []
-        for month_index, date_tuple in enumerate(monthly_dates):
-            month_start = _date_tuple_to_datetime(date_tuple, time_value)
-            if month_index + 1 < len(monthly_dates):
-                month_end = _date_tuple_to_datetime(monthly_dates[month_index + 1], time_value)
-            else:
-                month_end = period_end
-            month_bounds.append((month_start, month_end, bool(now and month_start <= now < month_end)))
+        month_rows = [
+            (month_chart, date, start, end, bool(now and start <= now < end))
+            for month_chart, date, start, end in _monthly_profection_rows(pcharts, annual_index, monthly_steps12, period_end)
+        ]
         if row_id in requested_expanded:
             explicit_expanded.add(row_id)
             expanded_ids.add(row_id)
-        elif not (materialize_all or annual_current or any(bound[2] for bound in month_bounds)):
+        elif not (materialize_all or annual_current or any(row[4] for row in month_rows)):
             continue
-        agestart = agecont = row_age % 12
-        for month_index, date_tuple in enumerate(monthly_dates):
-            if month_index < len(pcharts):
-                monthly_pchart = pcharts[int(agecont)]
-            else:
-                monthly_pchart = pcharts[int(agestart)]
-            month_start, month_end, month_current = month_bounds[month_index]
+        for month_index, (monthly_pchart, date_tuple, month_start, month_end, month_current) in enumerate(month_rows):
             if month_current:
                 expanded_ids.add(row_id)
             month_id = f"{row_id}:month:{month_index}"
@@ -2924,9 +3155,6 @@ def _profections_table(chrt, options, binding: dict[str, Any] | None = None, *, 
                 ),
                 current=month_current,
             )
-            agecont += 1
-            if agecont > 11:
-                agecont = 0
 
     mode_label = _txt("ZodiacalAnnualProfection", "Zodiacal annual profection") if getattr(options, "zodprof", True) else _txt("PlacidianAnnualProfection", "Placidian annual profection")
     payload = _base_payload(
@@ -2959,9 +3187,14 @@ def _profections_table(chrt, options, binding: dict[str, Any] | None = None, *, 
             "mainsigs": mainsigs,
             "monthly_steps12": monthly_steps12,
             "age_offset": age_offset,
+            "profect_from": profect_from,
             "expanded_row_ids": sorted(explicit_expanded),
         },
         "bindingOptions": {
+            # The profected point whose sign gives the lord of the year
+            # (shared with the Graphic Ephemeris Profections lane).
+            "profectFrom": profect_from_options(chrt, options),
+            "profectFromUnsupported": list(PROFECT_FROM_UNSUPPORTED),
             "mainsigs": [
                 {"value": True, "label": _txt("ProfsMainSignificatorsOnly", "Main significators only")},
                 {"value": False, "label": _txt("ProfsAll", "All")},
@@ -3017,6 +3250,183 @@ def _unavailable(table_id: str, chrt, *, title: str, source: str, reason: str) -
     }
 
 
+# ---------------------------------------------------------------------------
+# Untimed charts ("Birth time unknown"): untimed_chart is the one rule. A point
+# family it declares unsupported is omitted (row, axis entry or column), a
+# technique it declares unsupported shows the table's unavailable state.
+# ---------------------------------------------------------------------------
+
+def _houses_shown(options) -> bool:
+    """Whether the chart shows houses (the "in tables" filter follows it):
+    the user's choice for the wheel type on screen, else the theme's."""
+    from webapp.daemon.wheel_composition import resolve_display_rings
+    return resolve_display_rings(options)["houses"]
+
+
+def _point_supported(chrt, family: str) -> bool:
+    return untimed_chart.point_unsupported_reason(chrt, family) is None
+
+
+# Whole tables an untimed chart cannot compute: (rule kind, rule key).
+_UNTIMED_TABLE_RULES: dict[str, tuple[str, str]] = {
+    "profections_table": ("technique", "profections"),       # annual, monthly, mundane
+    "firdaria": ("technique", "firdaria"),
+    "zodiacal_releasing": ("technique", "zodiacal_releasing"),
+    "triplicity_directions": ("technique", "sect"),           # lord order follows sect
+    "mundane_positions": ("technique", "mundane_view"),       # house percentages
+    "user_speculum": ("technique", "primary_directions"),     # the user PD point
+    "pd_positions": ("technique", "primary_directions"),      # directed speculum
+    "pd_speculum": ("technique", "primary_directions"),
+    "arabic_parts": ("point", "lot"),
+    "angle_at_birth": ("point", "asc"),
+    "fixedstar_angle_directions": ("point", "asc"),
+}
+
+
+def _untimed_table_reason(table_id: str, chrt) -> str | None:
+    rule = _UNTIMED_TABLE_RULES.get(table_id)
+    if rule is None:
+        return None
+    kind, key = rule
+    if kind == "technique":
+        return untimed_chart.technique_unsupported_reason(chrt, key)
+    return untimed_chart.point_unsupported_reason(chrt, key)
+
+
+# Option-level gates: the tables whose unavailable state follows from the
+# options alone (no chart feature, no rows built). Each builder opens with the
+# same gate, and the document summary publishes them per chart as
+# ``bottomPaneUnavailable`` (with the untimed rule above), so a table the
+# summary leaves out is one its builder would show unavailable.
+_FIXED_STAR_TABLES = frozenset({"fixed_stars", "fixed_stars_aspects", "fixed_stars_parallels", "paranatellonta"})
+
+
+def _user_speculum_index(options) -> int:
+    """The User Speculum's speculum: 0 Placidian, 1 Regiomontanian/Campanian
+    (customerwnd.py:28-30)."""
+    regio = getattr(options, "primarydir", None) in (primdirs.PrimDirs.REGIOMONTAN, primdirs.PrimDirs.CAMPANIAN)
+    return 1 if regio else 0
+
+
+def _user_speculum_selection(options) -> list:
+    return list(getattr(options, "speculums", [[True] * 14, [True] * 14])[_user_speculum_index(options)])
+
+
+def _table_gate_reason(table_id: str, options, chrt=None) -> str | None:
+    """The mtexts key of an option-level reason ``table_id`` is unavailable.
+
+    The topicals and the user PD point are built from the chart's own options
+    (``chrt.options``), so those two inputs are read there, as the builders'
+    chart data is."""
+    chart_options = getattr(chrt, "options", None) or options
+    if table_id in _FIXED_STAR_TABLES:
+        return "NoSelFixStars" if len(getattr(options, "fixstars", []) or []) == 0 else None
+    if table_id == "almuten_topical":
+        # Topicals.names lists only topics with a longitude (almutens.py:386-398).
+        return None if getattr(chart_options, "topicals", None) else "NoTopicalsCreated"
+    if table_id == "user_speculum":
+        if True not in _user_speculum_selection(options):
+            return "SelectColumn"
+        # The user PD point exists only while it is defined (chart.py:745-748);
+        # a full chart holds it already, a lean one builds it on demand.
+        if not (getattr(chart_options, "pdcustomer", False) or getattr(chart_options, "pdcustomer2", False)):
+            return "CheckUser"
+        if getattr(chrt, "full", False) and getattr(chrt, "cpd", None) is None and getattr(chrt, "cpd2", None) is None:
+            return "CheckUser"
+    return None
+
+
+def bottom_pane_unavailable(chrt, options) -> list[str]:
+    """The bottom-pane tables ``chrt`` shows unavailable, from the cheap gates
+    only (untimed rule, option gates): the per-document filter of the pane's
+    document and the greyed Tables menu rows."""
+    from webapp.daemon.table_catalog import BOTTOM_PANE_DOCUMENT_HEAD, bottom_pane_table_ids
+
+    return [
+        table_id for table_id in bottom_pane_table_ids()
+        if table_id != BOTTOM_PANE_DOCUMENT_HEAD
+        and (_untimed_table_reason(table_id, chrt) is not None or _table_gate_reason(table_id, options, chrt) is not None)
+    ]
+
+
+def bottom_pane_gate_key(options) -> tuple:
+    """The option-level gate inputs, as one comparable value: a change means
+    the documents' ``bottomPaneUnavailable`` must be republished."""
+    from webapp.daemon.table_catalog import bottom_pane_table_ids
+
+    return tuple(_table_gate_reason(table_id, options) for table_id in bottom_pane_table_ids())
+
+
+def _untimed_unavailable(table_id: str, chrt, *, title: str, source: str, reason: str) -> dict[str, Any]:
+    """The table's unavailable state for an untimed chart.
+
+    The reason travels as the machine token ``capabilities.unavailableReason``;
+    the frontend renders it from its shared catalog (``untimed.unavailable``),
+    and the time-lord panes fall back to their own unavailable text (no
+    notes). The row's temporal entry gives the Temporal Confluence lane the
+    same reason.
+    """
+    payload = _unavailable(table_id, chrt, title=title, source=source, reason="")
+    payload["notes"] = []
+    payload["rows"] = [_row("empty", [_text("")], temporal={
+        "rowId": "empty",
+        "activations": [],
+        "unsupportedReason": reason,
+    })]
+    payload["capabilities"]["unavailableReason"] = reason
+    return payload
+
+
+# Column ids that hold a point's house position (every table builder below).
+_HOUSE_COLUMN_IDS = frozenset({"house", "ant_house", "contra_house", "parallel_house"})
+
+
+def _is_house_column(column: Any) -> bool:
+    return isinstance(column, dict) and column.get("id") in _HOUSE_COLUMN_IDS
+
+
+def _without_house_cells(columns: list[dict], rows: list[Row]) -> tuple[list[dict], list[Row]]:
+    drop = {index for index, column in enumerate(columns) if _is_house_column(column)}
+    if not drop:
+        return columns, rows
+    kept_rows: list[Row] = []
+    for row in rows:
+        cells = row.get("cells") if isinstance(row, dict) else None
+        if isinstance(cells, list) and len(cells) == len(columns):
+            row = {**row, "cells": [cell for index, cell in enumerate(cells) if index not in drop]}
+        kept_rows.append(row)
+    return [column for index, column in enumerate(columns) if index not in drop], kept_rows
+
+
+def _omit_house_columns(payload: dict[str, Any]) -> dict[str, Any]:
+    """Drop every House column (``_HOUSE_COLUMN_IDS``) with its cells.
+
+    An untimed chart has no house position of any point (untimed_chart family
+    ``house``). Removing the column keeps the table fit policy; nothing shows an
+    absent value.
+    """
+    columns, rows = _without_house_cells(list(payload.get("columns") or []), list(payload.get("rows") or []))
+    payload["columns"], payload["rows"] = columns, rows
+    for owner in (payload, payload.get("speculumInspector")):
+        if not isinstance(owner, dict):
+            continue
+        if isinstance(owner.get("columns"), list) and owner is not payload:
+            owner["columns"] = [column for column in owner["columns"] if not _is_house_column(column)]
+        sections = owner.get("sections")
+        if not isinstance(sections, list):
+            continue
+        rebuilt = []
+        for section in sections:
+            if isinstance(section, dict) and isinstance(section.get("columns"), list):
+                section_columns, section_rows = _without_house_cells(
+                    section["columns"], list(section.get("rows") or []),
+                )
+                section = {**section, "columns": section_columns, "rows": section_rows}
+            rebuilt.append(section)
+        owner["sections"] = rebuilt
+    return payload
+
+
 def _dodecatemorion_lon_cell(
     value: float,
     chrt,
@@ -3039,7 +3449,7 @@ def _dodecatemorion_lon_cell(
             seconds=seconds,
         )
     except Exception:
-        return _text("-")
+        return _text("")
 
 
 def _speculum_moon_void(chrt, options) -> bool:
@@ -3070,9 +3480,153 @@ def _prenatal_point_rows(chrt, options) -> list[tuple[str, str, float]]:
     ]
 
 
+def _outer_ring_points(chrt, options) -> tuple[str, list[tuple[str, Cell, float, float, Cell | None]]]:
+    """The chart's active outer-ring points as Speculum rows: (title, rows of
+    (row id, identity, longitude, latitude, speed)). The same items the wheel
+    draws (aspect_list_service._active_outer_ring_items). Fixed stars stay
+    out: they do not move with the chart's time."""
+    from webapp.daemon import aspect_list_service as point_registry
+    from webapp.frontend.scripts import export_chart_json
+
+    mode, items = point_registry._active_outer_ring_items(chrt, "primary", options)
+    if mode in ("none", "fixstars") or not items:
+        return "", []
+    rows: list[tuple[str, Cell, float, float, Cell | None]] = []
+    for item in items:
+        if str(item.get("family") or "") == "fixstar":
+            continue  # A hybrid ring's star hits.
+        try:
+            lon = float(item["longitude"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        ref = item.get("motionRef") or {}
+        lat = 0.0
+        speed: Cell | None = None
+        if ref.get("kind") == "ephemerisBody":
+            body = asteroids.chart_asteroid(chrt, int(ref["bodyId"]))
+            if body is None or not body.available:
+                continue
+            lat = float(body.data[1])
+            # Percent and words compare with a mean speed; a body without one
+            # stays blank there rather than falling back to a wider daily form.
+            relative = normalize_speed_display_mode(
+                getattr(options, "speculum_speed_mode", SPEED_DISPLAY_DAILY)) != SPEED_DISPLAY_DAILY
+            if item.get("speed") is not None and not (
+                relative and relative_speed_percent(int(ref["bodyId"]), float(item["speed"])) is None
+            ):
+                speed = _position_speed_cell(int(ref["bodyId"]), float(item["speed"]), options, chrt)
+        label = str(item.get("listLabel") or item.get("label") or "")
+        segments = export_chart_json.ring_item_display_segments(item)
+        source = ref.get("source") or {}
+        marker = export_chart_json.ring_item_display_marker(item)
+        body_glyph = ""
+        if ref.get("kind") == "ephemerisBody":
+            body_glyph = common.common.get_ephemeris_body_glyph(int(ref["bodyId"]))
+        if segments:
+            identity = _runs(*((seg["text"], seg["kind"] != "text") for seg in segments))
+        elif body_glyph:
+            # An asteroid AriesMorinus draws (Chiron): its glyph, as in the bodies above.
+            identity = _planet_cell(int(ref["bodyId"]), chrt, options)
+        elif ref.get("kind") == "projection" and source.get("kind") == "planet":
+            identity = _runs((_planet_glyph(int(source["bodyId"])), True), (f" {marker}" if marker else "", False))
+        elif ref.get("kind") == "projection" and source.get("kind") == "fortune":
+            identity = _runs((str(common.common.fortune), True), (f" {marker}" if marker else "", False))
+        elif ref.get("kind") == "projection" and source.get("angle") in point_registry._ANGLE_LABEL_KEY_BY_ID:
+            # An angle's projection: the angle written as text and its mark
+            # ("Asc (A)"), never the bare angle name of the angle's own row.
+            angle_key = point_registry._ANGLE_LABEL_KEY_BY_ID[source["angle"]]
+            identity = _runs((_txt(angle_key, angle_key), False), (f" {marker}" if marker else "", False))
+        else:
+            identity = _text(label)
+        identity.setdefault("exportText", label)
+        semantic = str(item.get("semanticId") or item.get("id") or label)
+        rows.append((f"ring:{semantic}", identity, lon, lat, speed))
+    return point_registry._outer_ring_label(mode, mode), rows
+
+
+# The Speculum's body column holds glyphs and names and reserves room for
+# SPECULUM_NAME_CAP character
+# widths (the pane's CSS reserve, in `ch`): Lots up to "Astrology", stars
+# such as "Fomalhaut". A wide (CJK) character counts two. A longer name
+# shows what fits of it and "…"; the full name stays the cell's hover,
+# accessible label and export text. Glyph cells and glyph or mark runs keep
+# their form.
+SPECULUM_NAME_CAP = 9
+
+
+def _speculum_cursor_text(chrt, options) -> tuple[str, list[str]]:
+    """The moment the Speculum's positions belong to, as the title bar writes
+    a date ("Wed 2015-04-29 20:00"), from the table's own chart: the radix's
+    birth time for a radix, the transit moment for transits.
+    The title bar's runtime date is "now" and is not the table's cursor.
+
+    Also its reserve: the same text with every weekday and every figure as
+    "0", so the bottom pane's rail keeps one width for the date whatever a
+    step brings. An untimed chart has no moment to show (both empty)."""
+    try:
+        import chart_context_view
+        import common
+        import dateformat
+        import symbolic_time
+        import untimed_chart
+        from webapp.frontend.scripts import export_chart_json
+
+        if untimed_chart.is_untimed(chrt):
+            return "", []
+        moment = export_chart_json.chart_datetime_tuple(chrt)
+        text = chart_context_view._compact_context_datetime_text(
+            moment,
+            symbolic_time._calflag_from_chart(chrt),
+            show_seconds=False,
+            options=options,
+        )
+        days = [str(day).strip()[:3] for day in getattr(common.common, "days", ()) if str(day).strip()]
+        forms = [dateformat.date_time_text(moment, options, show_seconds=False, weekday=day) for day in days] or [text]
+        return text, list(dict.fromkeys(re.sub(r"\d", "0", form) for form in forms if form))
+    except Exception:
+        return "", []
+
+
+def _speculum_name_units(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(char) in ("W", "F") else 1 for char in text)
+
+
+def _speculum_short_identity(cell: Cell) -> Cell:
+    text = cell.get("text")
+    if cell.get("glyph") or cell.get("runs") or not isinstance(text, str) or _speculum_name_units(text) <= SPECULUM_NAME_CAP:
+        return cell
+    cut, units = "", 0
+    for char in text:
+        units += _speculum_name_units(char)
+        if units > SPECULUM_NAME_CAP - 1:
+            break
+        cut += char
+    return {
+        **cell,
+        "text": cut.rstrip() + "\u2026",
+        "fullText": text,
+        "exportText": cell.get("exportText") or text,
+    }
+
+
+def _speculum_body_reserve() -> list[str]:
+    """The widest forms the body column can show, so it keeps one width
+    whatever rows a ring mode or a step brings: the angles' projections with
+    each mark ("Asc (12th)"). Every glyph, midpoint pair, glyph projection and
+    short name is narrower."""
+    from webapp.daemon import aspect_list_service as point_registry
+    from webapp.frontend.scripts import export_chart_json
+
+    marks = [export_chart_json.ring_item_display_marker({"family": family})
+             for family in ("antiscia", "contra_antiscia", "dodecatemoria")]
+    angles = [_txt(key, key) for key in (point_registry._ANGLE_LABEL_KEY_BY_ID[a] for a in ("asc", "mc"))]
+    return list(dict.fromkeys(f"{angle} {mark}" for angle in angles for mark in marks if mark))
+
+
 def _positions(chrt, options, *, directed: Callable[[tuple[Any, ...]], tuple[Any, ...]] | None = None,
                speculum_index: int | None = None,
-               extra_points: list[tuple[str, Cell, Any]] | None = None) -> dict[str, Any]:
+               extra_points: list[tuple[str, Cell, Any]] | None = None,
+               rule_chart: Any = None) -> dict[str, Any]:
     # The ordinary Speculum is a chart surface. Its coordinate family follows
     # the chart's current house system and is deliberately independent from the
     # Primary Directions method. Regiomontanus/Campanus use the Regio/Camp
@@ -3085,6 +3639,9 @@ def _positions(chrt, options, *, directed: Callable[[tuple[Any, ...]], tuple[Any
     # ``extra_points`` are (row id, identity, CustomerPD) significators beyond
     # the chart's own points; they form their own section.
     canonical = directed is not None
+    # ``rule_chart`` answers the untimed rule (the radix of a directed table).
+    rule_chart = chrt if rule_chart is None else rule_chart
+    house_positions = _point_supported(rule_chart, "house")
     house_system = str(
         getattr(getattr(chrt, "houses", None), "ui_hsys", None)
         or getattr(getattr(chrt, "houses", None), "hsys", None)
@@ -3098,6 +3655,7 @@ def _positions(chrt, options, *, directed: Callable[[tuple[Any, ...]], tuple[Any
     visible_fields = [
         field for field in field_defs
         if field["idx"] < len(selected) and bool(selected[field["idx"]])
+        and (house_positions or field["id"] not in SPECULUM_HOUSE_POSITION_FIELD_IDS)
     ]
     dodecat = list(getattr(options, "speculumdodecat", None) or [])
     show_dodec = bool(dodecat[speculum]) if speculum < len(dodecat) else False
@@ -3105,23 +3663,37 @@ def _positions(chrt, options, *, directed: Callable[[tuple[Any, ...]], tuple[Any
 
     body_label = _txt("DirectedSpeculumSignificator", "Significator") if canonical else _txt("Bodies", "Body")
     body_column = _column("body", body_label, align="center", kind="glyph")
-    cols = [body_column]
+
+    def _value_column(column_id: str, label: str, *, kind: str = "text") -> dict:
+        # Values right-align so degrees, minutes and seconds line up down a
+        # column (with _figure_align_speculum's padding); ``group`` is the
+        # column's coordinate frame, where the table draws its group line.
+        return {**_column(column_id, label, align="right", kind=kind), "group": speculum_column_group(column_id)}
+
+    # The radix speculum's point column carries no heading, as in the printed
+    # speculum tables (Millard, Leo); the directed table names its significator.
+    cols = [body_column if canonical else _column("body", "", align="center", kind="glyph")]
     if show_dodec and not has_longitude:
-        cols.append(_column("dodec", _txt("Dodecatemorion", "Dodecatemorion"), align="center", kind="glyph"))
+        cols.append(_value_column("dodec", _txt("Dodecatemorion", "Dodecatemorion"), kind="glyph"))
     for field in visible_fields:
-        cols.append(_column(
+        full_label = _txt(str(field["labelKey"]), str(field["label"]))
+        column = _value_column(
             str(field["id"]),
-            _txt(str(field["labelKey"]), str(field["label"])),
-            align="center",
+            _txt(str(field["shortKey"]), str(field["short"])) if field.get("shortKey") else full_label,
             kind="glyph" if field["id"] == "lon" else "text",
-        ))
+        )
+        if field.get("shortKey"):
+            # The header shows the attested abbreviation; the full name stays
+            # the tooltip and the text-export header.
+            column["exportLabel"] = full_label
+        cols.append(column)
         if show_dodec and field["id"] == "lon":
-            cols.append(_column("dodec", _txt("Dodecatemorion", "Dodecatemorion"), align="center", kind="glyph"))
+            cols.append(_value_column("dodec", _txt("Dodecatemorion", "Dodecatemorion"), kind="glyph"))
     # Speed and exact active-house membership are useful chart-level values and
     # remain available independently of the classical coordinate switches.
     cols.extend([
-        _column("speed", _txt("Speed", "Speed"), align="right"),
-        _column("house", _txt("House", "House"), align="right"),
+        _value_column("speed", _txt("Speed", "Speed")),
+        _value_column("house", _txt("House", "House")),
     ])
     inspector_cols = [
         body_column,
@@ -3203,7 +3775,7 @@ def _positions(chrt, options, *, directed: Callable[[tuple[Any, ...]], tuple[Any
         speed_cell = speed or _text("", align="right")
         row = _row(
             row_id,
-            [identity, *_field_cells(values, lon), speed_cell, _text(house, align="right")],
+            [_speculum_short_identity(identity), *_field_cells(values, lon), speed_cell, _text(house, align="right")],
             meta=meta,
         )
         if inspector_target is not None:
@@ -3229,16 +3801,18 @@ def _positions(chrt, options, *, directed: Callable[[tuple[Any, ...]], tuple[Any
     try:
         asc = chrt.houses.ascmc2[houses.Houses.ASC]
         mc = chrt.houses.ascmc2[houses.Houses.MC]
-        ascmc_rows.append(_point_row(
-            "asc", _text(_txt("Asc", "Asc")),
-            _calculated_point_values(*asc[:4]), float(asc[houses.Houses.LON]), house="1",
-            inspector_target=inspector_ascmc_rows,
-        ))
-        ascmc_rows.append(_point_row(
-            "mc", _text(_txt("MC", "MC")),
-            _calculated_point_values(*mc[:4]), float(mc[houses.Houses.LON]), house="10",
-            inspector_target=inspector_ascmc_rows,
-        ))
+        if _point_supported(rule_chart, "asc"):
+            ascmc_rows.append(_point_row(
+                "asc", _text(_txt("Asc", "Asc")),
+                _calculated_point_values(*asc[:4]), float(asc[houses.Houses.LON]), house="1",
+                inspector_target=inspector_ascmc_rows,
+            ))
+        if _point_supported(rule_chart, "mc"):
+            ascmc_rows.append(_point_row(
+                "mc", _text(_txt("MC", "MC")),
+                _calculated_point_values(*mc[:4]), float(mc[houses.Houses.LON]), house="10",
+                inspector_target=inspector_ascmc_rows,
+            ))
     except Exception:
         pass
 
@@ -3283,23 +3857,26 @@ def _positions(chrt, options, *, directed: Callable[[tuple[Any, ...]], tuple[Any
     # Vertex, prenatal Syzygy and the prenatal eclipse are always sent; their
     # chart layers hide them client-side (``meta.layerId``), so a layer
     # toggle never needs this table again.
-    try:
-        vertex_lon = float(chrt.houses.ascmc[houses.Houses.VERTEX])
-        vertex_values = _calculated_point_values(vertex_lon, 0.0, 0.0, 0.0)
-        vertex_house = str(chrt.houses.getHousePos(vertex_lon, 0.0) + 1)
-        planet_rows.append(_point_row(
-            "vertex",
-            _planet_cell(common.CHART_OBJECT_VERTEX, chrt, options),
-            vertex_values,
-            vertex_lon,
-            house=vertex_house,
-            meta={"layerId": "point:vertex"},
-            inspector_target=inspector_planet_rows,
-        ))
-    except Exception:
-        pass
+    if _point_supported(rule_chart, "vertex"):
+        try:
+            vertex_lon = float(chrt.houses.ascmc[houses.Houses.VERTEX])
+            vertex_values = _calculated_point_values(vertex_lon, 0.0, 0.0, 0.0)
+            vertex_house = str(chrt.houses.getHousePos(vertex_lon, 0.0) + 1)
+            planet_rows.append(_point_row(
+                "vertex",
+                _planet_cell(common.CHART_OBJECT_VERTEX, chrt, options),
+                vertex_values,
+                vertex_lon,
+                house=vertex_house,
+                meta={"layerId": "point:vertex"},
+                inspector_target=inspector_planet_rows,
+            ))
+        except Exception:
+            pass
 
-    if canonical or not getattr(options, "intables", False) or getattr(options, "showlof", True):
+    if _point_supported(rule_chart, "fortune") and (
+        canonical or not getattr(options, "intables", False) or getattr(options, "showlof", True)
+    ):
         try:
             fortune_obj = chrt.fortune
             fort = fortune_obj.fortune
@@ -3333,7 +3910,9 @@ def _positions(chrt, options, *, directed: Callable[[tuple[Any, ...]], tuple[Any
 
     # Section 3: quadrant cusps, with the same complete selected field set.
     house_rows: list[Row] = []
-    if not getattr(options, "intables", False) or getattr(options, "houses", True):
+    if _point_supported(rule_chart, "cusp") and (
+        not getattr(options, "intables", False) or _houses_shown(options)
+    ):
         hidx = (1, 2, 3, 10, 11, 12)
         for h in hidx:
             try:
@@ -3362,33 +3941,89 @@ def _positions(chrt, options, *, directed: Callable[[tuple[Any, ...]], tuple[Any
             row_id, identity, values, lon, house=house, inspector_target=inspector_extra_rows,
         ))
 
-    sections = [{"id": "ascmc", "columns": cols, "rows": ascmc_rows},
-                {"id": "planets", "columns": cols, "rows": planet_rows}]
+    # An untimed chart has no angle section at all (never an empty box).
+    angles_section = _point_supported(rule_chart, "asc") or _point_supported(rule_chart, "mc")
+    sections = [{"id": "ascmc", "columns": cols, "rows": ascmc_rows}] if angles_section else []
+    sections.append({"id": "planets", "columns": cols, "rows": planet_rows})
     if house_rows:
         sections.append({"id": "houses", "columns": cols, "rows": house_rows})
     if extra_rows:
         sections.append({"id": "extra", "columns": cols, "rows": extra_rows})
-    flat_rows = ascmc_rows + planet_rows + house_rows + extra_rows
+    # Section 5: the chart's outer-ring points (asteroids, Lots, midpoints,
+    # antiscia ...), the ones the wheel shows, so every moving point on
+    # screen has its row. Not in a directed table, whose
+    # significators are its own universe.
+    ring_rows: list[Row] = []
+    ring_title = ""
+    if directed is None:
+        try:
+            ring_title, ring_points = _outer_ring_points(chrt, options)
+        except Exception:
+            ring_points = []
+        for row_id, identity, lon, lat, speed in ring_points:
+            try:
+                house = str(chrt.houses.getHousePos(lon, 0.0) + 1) if house_positions else ""
+            except Exception:
+                house = ""
+            ring_rows.append(_point_row(
+                row_id, identity, _calculated_point_values(lon, lat, 0.0, 0.0), lon,
+                speed=speed, house=house,
+            ))
+    if ring_rows:
+        sections.append({"id": "ring", "title": ring_title, "columns": cols, "rows": ring_rows})
+    flat_rows = ascmc_rows + planet_rows + house_rows + extra_rows + ring_rows
     title = _txt("Positions", "Speculum").split("\t", 1)[0].replace("&", "")
     payload = _base_payload(
         "positions", chrt, options, cols, flat_rows or _empty(),
         title=title,
         source="webapp/daemon/speculum_schema.py; planets.py; houses.py; customerpd.py",
     )
+    # After the export contract: copy, TXT and PDF keep the ASCII text.
+    _figure_align_speculum(cols, flat_rows)
     payload["sections"] = sections
     payload["speculumInspector"] = {
         "columns": inspector_cols,
         "sections": [
-            {"id": "ascmc", "columns": inspector_cols, "rows": inspector_ascmc_rows},
+            *([{"id": "ascmc", "columns": inspector_cols, "rows": inspector_ascmc_rows}]
+              if angles_section else []),
             {"id": "planets", "columns": inspector_cols, "rows": inspector_planet_rows},
             *([{"id": "extra", "columns": inspector_cols, "rows": inspector_extra_rows}]
               if inspector_extra_rows else []),
         ],
     }
+    speed_mode = normalize_speed_display_mode(getattr(options, "speculum_speed_mode", SPEED_DISPLAY_DAILY))
     payload["speculum"] = {
         "houseSystem": house_system,
         "family": "regiomontan" if regio else "placidian",
+        # Every choice of this family, for the table's right-click menu, so a
+        # value can be shown or hidden without opening Settings.
+        "choices": {
+            "columns": [
+                {
+                    "idx": int(field["idx"]),
+                    "label": _txt(str(field["labelKey"]), str(field["label"])),
+                    "on": field["idx"] < len(selected) and bool(selected[field["idx"]]),
+                }
+                for field in field_defs
+            ],
+            "dodecatemorion": show_dodec,
+            "inTime": bool(getattr(options, "intime", False)),
+            "speedMode": speed_mode,
+            "speedModes": [
+                {"value": mode["value"], "label": _txt(mode["labelKey"], mode["label"])}
+                for mode in SPEED_DISPLAY_CATALOG
+            ],
+        },
     }
+    payload["speculum"]["bodyReserve"] = _speculum_body_reserve()
+    cursor_text, cursor_reserve = _speculum_cursor_text(chrt, options)
+    if cursor_text:
+        payload["speculum"]["cursorText"] = cursor_text
+        payload["speculum"]["cursorReserve"] = cursor_reserve
+    if speed_mode == SPEED_DISPLAY_WORDS:
+        # The speed column holds the width of its widest word, so a body
+        # moving from one word to another never moves the other columns.
+        payload["speculum"]["speedWords"] = motion_word_texts(_txt)
     payload["capabilities"] = {
         **payload.get("capabilities", {}),
         "sections": True,
@@ -3421,6 +4056,8 @@ def _pd_extra_significators(chrt, options) -> list[tuple[str, Cell, Any]]:
             except ValueError:
                 continue
         elif not (key.startswith("part:") or key in ("arabic_part_sig", "user_sig")):
+            continue
+        elif key != "user_sig" and not _point_supported(chrt, "lot"):
             continue
         try:
             label = str(chrt.get_pd_dynamic_point_label(key, False) or "")
@@ -3463,6 +4100,7 @@ def _pd_positions(chrt, options, *, binding: dict[str, Any] | None = None,
         pd_in_chart.pd_radix(chrt, options), options, directed=directed,
         speculum_index=SPECULUM_REGIOMONTAN if regio else SPECULUM_PLACIDIAN,
         extra_points=_pd_extra_significators(chrt, options),
+        rule_chart=chrt,
     )
     payload.update(
         tableId=table_id,
@@ -3482,7 +4120,8 @@ def _pd_positions(chrt, options, *, binding: dict[str, Any] | None = None,
     return payload
 
 
-def _aspects(chrt, options, *, planet_matrix_only: bool = False, aspect_filter=None) -> dict[str, Any]:
+def _aspects(chrt, options, *, planet_matrix_only: bool = False, aspect_filter=None,
+             planet_body_ids: list[int] | None = None) -> dict[str, Any]:
     # Structured port of the wx AspectsWnd matrix (aspectswnd.py:194-469):
     # the payload carries the layout semantics — Asc/MC × planets section,
     # planet × planet upper triangle with diagonal glyph headers, and the
@@ -3493,8 +4132,12 @@ def _aspects(chrt, options, *, planet_matrix_only: bool = False, aspect_filter=N
 
     # AspectsWnd._get_table_body_ids (aspectswnd.py:111-119): visible aspect
     # bodies incl. Chiron, plus the Vertex pseudo-body behind its option pair.
-    body_ids = _body_ids(chrt, options, aspects=True)
-    if getattr(options, "showvertex", False) and getattr(options, "showaspectstovertex", False):
+    body_ids = _body_ids(chrt, options, aspects=True) if planet_body_ids is None else planet_body_ids
+    if (
+        getattr(options, "showvertex", False)
+        and getattr(options, "showaspectstovertex", False)
+        and _point_supported(chrt, "vertex")
+    ):
         body_ids = [*body_ids, common.CHART_OBJECT_VERTEX]
 
     def planet_lon(pid: int) -> float | None:
@@ -3688,18 +4331,24 @@ def _aspects(chrt, options, *, planet_matrix_only: bool = False, aspect_filter=N
     # Asc/MC × planets section, one column per angle (aspectswnd.py:265-320).
     # Angles are written (Asc, MC), as in lists, never the Morinus angle
     # glyph slots wx used (aspectswnd.py:256-263).
+    # An untimed chart omits each unsupported angle from the axis.
     ascmc_axis = [
-        {"id": "ascmc:0", "glyph": _txt("Asc", "Asc"), "glyphFont": "text", "label": _txt("Asc", "Asc")},
-        {"id": "ascmc:1", "glyph": _txt("MC", "MC"), "glyphFont": "text", "label": _txt("MC", "MC")},
+        entry for entry, family in (
+            ({"id": "ascmc:0", "glyph": _txt("Asc", "Asc"), "glyphFont": "text", "label": _txt("Asc", "Asc")}, "asc"),
+            ({"id": "ascmc:1", "glyph": _txt("MC", "MC"), "glyphFont": "text", "label": _txt("MC", "MC")}, "mc"),
+        )
+        if _point_supported(chrt, family)
     ]
     ar_ascmc = (chrt.houses.ascmc[houses.Houses.ASC], chrt.houses.ascmc[houses.Houses.MC])
-    for angle_idx in range(len(ascmc_axis)):
+    for position, entry in enumerate(ascmc_axis):
+        # Cells are keyed by axis position (aspect-matrix-view.tsx).
+        angle_idx = int(entry["id"].split(":", 1)[1])
         for pid in body_ids:
             try:
                 asp = ascmc_aspect(angle_idx, pid)
             except Exception:
                 continue
-            cells[f"ascmc:{angle_idx}:planet:{pid}"] = matrix_cell(asp, ar_ascmc[angle_idx], planet_lon(pid), pid)
+            cells[f"ascmc:{position}:planet:{pid}"] = matrix_cell(asp, ar_ascmc[angle_idx], planet_lon(pid), pid)
 
     # Planets × planets upper triangle, jj > ii (aspectswnd.py:333-391), with
     # the diagonal planet glyphs as column headers (aspectswnd.py:322-331).
@@ -3735,7 +4384,9 @@ def _aspects(chrt, options, *, planet_matrix_only: bool = False, aspect_filter=N
     # Optional houses × planets section: gated exactly like wx
     # (aspectswnd.py:394) and labeled from Housenames2 (aspectswnd.py:398-399).
     house_axis: list[dict[str, Any]] = []
-    if not getattr(options, "intables", False) or getattr(options, "houses", True):
+    if _point_supported(chrt, "cusp") and (
+        not getattr(options, "intables", False) or _houses_shown(options)
+    ):
         for col, cusp_idx in enumerate(hidx):
             house_axis.append({"id": f"house:{col}", "label": str(common.common.Housenames2[cusp_idx - 1])})
         house_count = len(getattr(chrt, "aspmatrixH", []) or hidx)
@@ -3761,16 +4412,16 @@ def _aspects(chrt, options, *, planet_matrix_only: bool = False, aspect_filter=N
 
 
 def _rise_set(chrt, options) -> dict[str, Any]:
-    cols = [_column("body", _txt("Bodies", "Body"), align="center", kind="glyph"), _column("rise", _txt("Rise", "Rise"), align="center"), _column("mc", _txt("MC", "MC"), align="center"), _column("set", _txt("Set", "Set"), align="center"), _column("ic", _txt("IC", "IC"), align="center")]
+    cols = [_column("body", _txt("Bodies", "Body"), align="center", kind="glyph"), _column("rise", _txt("Rise", "Rise"), align="right"), _column("mc", _txt("MC", "MC"), align="right"), _column("set", _txt("Set", "Set"), align="right"), _column("ic", _txt("IC", "IC"), align="right")]
     rows = []
     for idx, times in enumerate(getattr(getattr(chrt, "riseset", None), "times", []) or []):
         glyph = _planet_glyph(idx) if idx < astrology.SE_MEAN_NODE + 1 else str(idx + 1)
-        rows.append(_row(f"body:{idx}", [_glyph(glyph), *[_text(_time_from_day_fraction(v), align="center") for v in list(times)[:4]]]))
+        rows.append(_row(f"body:{idx}", [_planet_cell(idx, chrt, options) if idx < astrology.SE_MEAN_NODE + 1 else _glyph(glyph), *[_text(_time_from_day_fraction(v)) for v in list(times)[:4]]]))
     return _base_payload("rise_set", chrt, options, cols, rows or _empty(), title="Rise/Set", source="morin.py:16768-16769; risesetwnd.py:15-255")
 
 
 def _planetary_hours(chrt, options) -> dict[str, Any]:
-    cols = [_column("idx", "#", align="right"), _column("ruler", _txt("Planet", "Planet"), align="center", kind="glyph"), _column("start", _txt("Start", "Start"), align="center"), _column("end", _txt("End", "End"), align="center")]
+    cols = [_column("idx", "#", align="right"), _column("ruler", _txt("Planet", "Planet"), align="center", kind="glyph"), _column("start", _txt("Start", "Start"), align="right"), _column("end", _txt("End", "End"), align="right")]
     ph = getattr(getattr(chrt, "time", None), "ph", None)
     rows = []
     if ph is not None:
@@ -3785,10 +4436,10 @@ def _planetary_hours(chrt, options) -> dict[str, Any]:
             rows.append(_row(
                 f"hour:{idx+1}",
                 [
-                    _text(idx + 1, align="right"),
-                    _glyph(_planet_glyph(int(ruler))),
-                    _text(_time_from_local_julian_day(s), align="center"),
-                    _text(_time_from_local_julian_day(e), align="center"),
+                    _text(idx + 1),
+                    _planet_cell(int(ruler), chrt, options),
+                    _text(_time_from_local_julian_day(s)),
+                    _text(_time_from_local_julian_day(e)),
                 ],
             ))
     notes = []
@@ -3912,10 +4563,19 @@ def _arabic_token_runs(
     return runs
 
 
-def _arabic_formula_cell(src, chrt, options) -> Cell:
+def _arabic_ref_names(options):
+    import arabicparts
+    return arabicparts.make_ref_name_resolver(
+        getattr(options, "arabicparts", None) or [],
+        lof_name=_txt("LotOfFortune", "Fortuna"),
+    )
+
+
+def _arabic_formula_cell(src, chrt, options, ref_names=None) -> Cell:
     # Formula column: A + B - C with the active (diurnal/gendered-swapped)
     # triplet (arabicpartswnd.py:311-320 via
-    # arabicparts.ArabicParts.get_active_formula_triplet).
+    # arabicparts.ArabicParts.get_active_formula_triplet). ``ref_names`` is
+    # the options' resolver, built once per table (_arabic_ref_names).
     import arabicparts
     try:
         above = chrt.planets.planets[astrology.SE_SUN].abovehorizon
@@ -3929,16 +4589,14 @@ def _arabic_formula_cell(src, chrt, options) -> Cell:
         (f1, f2, f3), refs = arabicparts.ArabicParts.get_active_formula_triplet(src, above, male)
     except Exception:
         return _text("")
-    ref_names = arabicparts.make_ref_name_resolver(
-        getattr(options, "arabicparts", None) or [],
-        lof_name=_txt("LotOfFortune", "Fortuna"),
-    )
+    if ref_names is None:
+        ref_names = _arabic_ref_names(options)
     runs = (_arabic_token_runs(f1, 0, refs, chrt, options, ref_names=ref_names)
             + [{"text": " + ", "glyph": False}]
             + _arabic_token_runs(f2, 1, refs, chrt, options, ref_names=ref_names)
             + [{"text": " - ", "glyph": False}]
             + _arabic_token_runs(f3, 2, refs, chrt, options, ref_names=ref_names))
-    return {"runs": runs, "align": "center"}
+    return {"runs": runs}
 
 
 def _arabic_lof_formula_cell(chrt, options) -> Cell:
@@ -3966,7 +4624,7 @@ def _arabic_lof_formula_cell(chrt, options) -> Cell:
         {"text": " - ", "glyph": False},
         _planet_run(c_pid, chrt, options),
     ]
-    return {"runs": runs, "align": "center"}
+    return {"runs": runs}
 
 
 def _arabic_decl_cell(lon: float, chrt) -> Cell:
@@ -3981,9 +4639,9 @@ def _arabic_decl_cell(lon: float, chrt) -> Cell:
         lam = math.radians(util.normalize(tropical_lon))
         eps = math.radians(float(obl))
         dec = math.degrees(math.asin(math.sin(eps) * math.sin(lam)))
-        return _text(_dms(dec, signed=True), align="center")
+        return _text(_dms(dec, signed=True))
     except Exception:
-        return _text("-", align="center")
+        return _text("")
 
 
 def _arabic_almuten_cell(degwinner, chrt, options) -> Cell:
@@ -4000,16 +4658,17 @@ def _arabic_parts(chrt, options) -> dict[str, Any]:
     cols = [
         _column("idx", "#", align="right"),
         _column("name", _txt("Name", "Name")),
-        _column("formula", _txt("Formula", "Formula"), align="center", kind="glyph"),
-        _column("lon", _txt("Longitude", "Longitude"), align="center", kind="glyph"),
-        _column("house", _txt("House", "House"), align="center"),
-        _column("dodec", _txt("Dodecatemorion", "Dodecatemorion"), align="center", kind="glyph"),
-        _column("decl", _txt("Declination", "Declination"), align="center"),
-        _column("almuten", _txt("Almuten", "Almuten"), align="center", kind="glyph"),
+        _column("formula", _txt("Formula", "Formula"), kind="glyph"),
+        _column("lon", _txt("Longitude", "Longitude"), align="right", kind="glyph"),
+        _column("house", _txt("House", "House"), align="right"),
+        _column("dodec", _txt("Dodecatemorion", "Dodecatemorion"), align="right", kind="glyph"),
+        _column("decl", _txt("Declination", "Declination"), align="right"),
+        _column("almuten", _txt("Almuten", "Almuten"), kind="glyph"),
         _column("diurnal", _txt("Diurnal", "Diurnal"), align="center"),
         _column("mf", _txt("MF", "M/F"), align="center"),
     ]
     rows: list[Row] = []
+    ref_names = _arabic_ref_names(options)
     # Lot of Fortune row (#1): almuten = essentials.degwinner[3] (the LoF
     # significator line, arabicpartswnd.py:836-843).
     try:
@@ -4018,8 +4677,8 @@ def _arabic_parts(chrt, options) -> dict[str, Any]:
         lof_degwinner = getattr(ess, "degwinner", None)
         lof_alm = lof_degwinner[3] if lof_degwinner else None
         rows.append(_row("fortune", [
-            _text("1", align="right"),
-            _runs((common.common.fortune, True), (" " + _txt("LotOfFortune", "Lot of Fortune"), False)),
+            _text("1"),
+            _paint_fortune_run(_runs((common.common.fortune, True), (" " + _txt("LotOfFortune", "Lot of Fortune"), False)), chrt, options),
             _arabic_lof_formula_cell(chrt, options),
             _lon_cell(lof_lon, chrt, options),
             _object_house_cell(chrt, lof_lon),
@@ -4072,20 +4731,20 @@ def _arabic_parts(chrt, options) -> dict[str, Any]:
                 except Exception:
                     pass
             rows.append(_row(f"part:{idx}", [
-                _text(ref_num + 2, align="right"),
+                _text(ref_num + 2),
                 _text(name),
-                _arabic_formula_cell(src, chrt, options) if src is not None else _text(""),
+                _arabic_formula_cell(src, chrt, options, ref_names) if src is not None else _text(""),
                 _lon_cell(lon, chrt, options),
                 _object_house_cell(chrt, lon),
                 _dodecatemorion_lon_cell(lon, chrt, options),
                 _arabic_decl_cell(lon, chrt),
                 _arabic_almuten_cell(degw, chrt, options),
-                _text(diurnal_txt, align="center"),
-                _text(mf_txt, align="center"),
+                _text(diurnal_txt),
+                _text(mf_txt),
             ]))
         except Exception:
             continue
-    return _base_payload("arabic_parts", chrt, options, cols, rows or _empty(_txt("NoPartsConfigured", "No parts configured")), title="Arabic Parts", source="morin.py:16776-16777; arabicpartswnd.py:682-684,716-761,1035-1145")
+    return _base_payload("arabic_parts", chrt, options, cols, rows or _empty(_txt("NoPartsConfigured", "No parts configured")), title=_txt("ArabicParts", "Arabic Parts"), source="morin.py:16776-16777; arabicpartswnd.py:682-684,716-761,1035-1145")
 
 
 def _misc(chrt, options) -> dict[str, Any]:
@@ -4094,41 +4753,46 @@ def _misc(chrt, options) -> dict[str, Any]:
     #      EquAsc(lon+sign).
     #   2) Syzygy 3-col block: header (Syzygy/Date/Longitude) + one data row
     #      (New/Full Moon, datetime, lon+sign).
-    pair_cols = [_column("field", _txt("Field", "Field")), _column("value", _txt("Value", "Value"), align="center", kind="glyph")]
+    pair_cols = [_column("field", _txt("Field", "Field")), _column("value", _txt("Value", "Value"), align="right", kind="glyph")]
     pair_rows: list[Row] = []
-    try:
-        armc = chrt.houses.ascmc[houses.Houses.ARMC]
-        d, m, s = util.decToDeg(armc / 15.0)
-        pair_rows.append(_row("sidtime", [_text(_txt("SidTime", "Sidereal time")),
-                                          _text("%d:%02d:%02d" % (d, m, s), align="center")]))
-    except Exception:
-        pass
+    # An untimed chart omits the rows its cast moment would invent: sidereal
+    # time (the RAMC), Vertex and the East Point (Equatorial Ascendant).
+    if _point_supported(chrt, "mc"):
+        try:
+            armc = chrt.houses.ascmc[houses.Houses.ARMC]
+            d, m, s = util.decToDeg(armc / 15.0)
+            pair_rows.append(_row("sidtime", [_text(_txt("SidTime", "Sidereal time")),
+                                              _text("%d:%02d:%02d" % (d, m, s))]))
+        except Exception:
+            pass
     try:
         obl = chrt.obl[0] if isinstance(chrt.obl, (list, tuple)) else chrt.obl
         pair_rows.append(_row("obl", [_text(_txt("OblEcl", "Obliquity")),
-                                      _text(_dms(obl), align="center")]))
+                                      _text(_dms(obl))]))
     except Exception:
         pass
     try:
         pair_rows.append(_row("jd", [_text(_txt("JulianDay", "Julian day")),
-                                     _text(str(chrt.time.jd), align="center")]))
+                                     _text(str(chrt.time.jd))]))
     except Exception:
         pass
-    try:
-        pair_rows.append(_row("vertex", [_text(_txt("Vertex", "Vertex")),
-                                         _lon_cell(chrt.houses.ascmc[houses.Houses.VERTEX], chrt, options)]))
-    except Exception:
-        pass
-    try:
-        pair_rows.append(_row("equasc", [_text(_txt("EquAsc", "Equatorial Asc")),
-                                         _lon_cell(chrt.houses.ascmc[houses.Houses.EQUASC], chrt, options)]))
-    except Exception:
-        pass
+    if _point_supported(chrt, "vertex"):
+        try:
+            pair_rows.append(_row("vertex", [_text(_txt("Vertex", "Vertex")),
+                                             _lon_cell(chrt.houses.ascmc[houses.Houses.VERTEX], chrt, options)]))
+        except Exception:
+            pass
+    if _point_supported(chrt, "eastpoint"):
+        try:
+            pair_rows.append(_row("equasc", [_text(_txt("EquAsc", "Equatorial Asc")),
+                                             _lon_cell(chrt.houses.ascmc[houses.Houses.EQUASC], chrt, options)]))
+        except Exception:
+            pass
 
     syz_cols = [
         _column("syzygy", _txt("Syzygy", "Syzygy")),
         _column("date", _txt("Date2", "Date")),
-        _column("lon", _txt("Longitude", "Longitude"), align="center", kind="glyph"),
+        _column("lon", _txt("Longitude", "Longitude"), align="right", kind="glyph"),
     ]
     syz_rows: list[Row] = []
     syzygy = getattr(chrt, "syzygy", None)
@@ -4165,21 +4829,25 @@ def _midpoints(chrt, options) -> dict[str, Any]:
     # shorter (artmp/arln partition, midpointswnd.py:188-195). The partition
     # equals grouping mids by p1 in order — midpoints.py:30-74 appends each
     # i-block contiguously with Chiron last — so group rather than re-derive
-    # the prefix sums; this also stays aligned when Chiron is absent.
+    # the prefix sums; this also stays aligned when Chiron is absent. An extra
+    # point that joins the list after Chiron (Apogee) appends its pairs at
+    # the end: each joins its first body's panel, one panel per first body.
     mids = list(getattr(getattr(chrt, "midpoints", None), "mids", []) or [])
     # Panel header: only the wide longitude cell is labeled; the narrow
     # planet-pair cell has no header text (midpointswnd.py:167-186).
     cols = [
         _column("pair", "", align="center", kind="glyph"),
-        _column("lon", _txt("Longitude", "Longitude"), align="center", kind="glyph"),
-        _column("house", _txt("House", "House"), align="center"),
+        _column("lon", _txt("Longitude", "Longitude"), align="right", kind="glyph"),
+        _column("house", _txt("House", "House"), align="right"),
     ]
 
     panels: list[tuple[int, list[tuple[int, Any]]]] = []
+    panel_of: dict[int, list[tuple[int, Any]]] = {}
     for idx, mid in enumerate(mids):
-        if not panels or panels[-1][0] != mid.p1:
-            panels.append((mid.p1, []))
-        panels[-1][1].append((idx, mid))
+        if mid.p1 not in panel_of:
+            panel_of[mid.p1] = []
+            panels.append((mid.p1, panel_of[mid.p1]))
+        panel_of[mid.p1].append((idx, mid))
 
     intables = getattr(options, "intables", False)
     transcendental = list(getattr(options, "transcendental", []) or [])
@@ -4231,17 +4899,22 @@ def _midpoints(chrt, options) -> dict[str, Any]:
                     {"text": " - ", "glyph": False},
                     _planet_run(mid.p2, chrt, options),
                 ],
-                "align": "center",
             }
             row = _row(f"mid:{idx}", [pair_cell, _lon_cell(mid.m, chrt, options), _object_house_cell(chrt, mid.m)])
             section_rows.append(row)
             flat_rows.append(row)
         # wx draws the panel header box even when every row is filtered.
-        sections.append({"id": f"panel:{p1}", "columns": cols, "rows": section_rows})
+        # A body can head two panels (its pairs are not contiguous when an
+        # extra point joins the list): each section id stays unique.
+        section_id = f"panel:{p1}"
+        taken = {section["id"] for section in sections}
+        if section_id in taken:
+            section_id = next(f"panel:{p1}:{n}" for n in range(2, len(sections) + 2) if f"panel:{p1}:{n}" not in taken)
+        sections.append({"id": section_id, "columns": cols, "rows": section_rows})
 
     payload = _base_payload(
         "midpoints", chrt, options, cols, flat_rows or _empty(),
-        title="Midpoints",
+        title=_txt("Midpoints", "Midpoints"),
         source="morin.py:16864-16865; midpointswnd.py:44-87,156-257",
     )
     # Channel 4 (sections): flat columns/rows stay populated as the
@@ -4258,8 +4931,17 @@ def _speeds(chrt, options) -> dict[str, Any]:
         body = chrt.get_planet_body(pid) if hasattr(chrt, "get_planet_body") else None
         if body is None:
             continue
-        rows.append(_row(f"speed:{pid}", [_glyph(_planet_glyph(pid)), _text("%.8f" % body.data[planets.Planet.SPLON], align="right"), _text("%.8f" % body.data[planets.Planet.SPLAT], align="right"), _text("%.8f" % body.data[planets.Planet.SPDIST], align="right")]))
-    return _base_payload("speeds", chrt, options, cols, rows or _empty(), title="Speeds", source="morin.py:16866-16867; speedswnd.py:15-180")
+        # A speeds table shows the motion itself: longitude and latitude in
+        # degrees per day (retrograde negative), never the Speculum's word or
+        # percent speed mode; distance speed is AU per day at six decimals.
+        dist_speed = float(body.data[planets.Planet.SPDIST])
+        rows.append(_row(f"speed:{pid}", [
+            _planet_cell(pid, chrt, options),
+            _longitude_speed_cell(body.data[planets.Planet.SPLON]),
+            _longitude_speed_cell(body.data[planets.Planet.SPLAT]),
+            _text(f"{dist_speed:.6f}/d", align="right", sort_value=dist_speed),
+        ]))
+    return _base_payload("speeds", chrt, options, cols, rows or _empty(), title=_txt("Speeds", "Speeds"), source="morin.py:16866-16867; speedswnd.py:15-180")
 
 
 def _mundane_positions(chrt, options) -> dict[str, Any]:
@@ -4295,15 +4977,15 @@ def _mundane_positions(chrt, options) -> dict[str, Any]:
             pct = "{:.10f}".format(ret)
         except Exception:
             pct = ""
-        grid_rows.append(_row(f"mun:{i}", [_planet_cell(i, chrt, options), _text(pct, align="right")]))
+        grid_rows.append(_row(f"mun:{i}", [_planet_cell(i, chrt, options), _text(pct)]))
 
     munf_cols = [
         _column("name", "", align="left"),
-        _column("lon", _txt("Longitude", "Longitude"), align="center", kind="glyph"),
-        _column("house", _txt("House", "House"), align="center"),
-        _column("lat", _txt("Latitude", "Latitude"), align="center"),
-        _column("ra", _txt("Rectascension", "RA"), align="center"),
-        _column("decl", _txt("Declination", "Declination"), align="center"),
+        _column("lon", _txt("Longitude", "Longitude"), align="right", kind="glyph"),
+        _column("house", _txt("House", "House"), align="right"),
+        _column("lat", _txt("Latitude", "Latitude"), align="right"),
+        _column("ra", _txt("Rectascension", "RA"), align="right"),
+        _column("decl", _txt("Declination", "Declination"), align="right"),
     ]
     munf_rows: list[Row] = []
     if not intables or getattr(options, "showlof", True):
@@ -4325,9 +5007,9 @@ def _mundane_positions(chrt, options) -> dict[str, Any]:
                 _text(_txt("MLoF", "Mundane Fortuna")),
                 _lon_cell(mf[0], chrt, options),
                 _object_house_cell(chrt, mf[0]),
-                _text(_dms(mf[1], signed=True), align="center"),
-                _ra_cell(mf[2], options, align="center"),
-                _text(_dms(mf[3], signed=True), align="center"),
+                _text(_dms(mf[1], signed=True)),
+                _ra_cell(mf[2], options),
+                _text(_dms(mf[3], signed=True)),
             ]))
         except Exception:
             pass
@@ -4345,23 +5027,23 @@ def _mundane_positions(chrt, options) -> dict[str, Any]:
 
 
 def _antiscia(chrt, options) -> dict[str, Any]:
-    cols = [_column("body", _txt("Bodies", "Body"), align="center", kind="glyph"), _column("ant_lon", _txt("Antiscion", "Antiscion"), align="center", kind="glyph"), _column("ant_house", _txt("House", "House"), align="center"), _column("contra_lon", _txt("Contraantiscion", "Contraantiscion"), align="center", kind="glyph"), _column("contra_house", _txt("House", "House"), align="center")]
+    cols = [_column("body", _txt("Bodies", "Body"), align="center", kind="glyph"), _column("ant_lon", _txt("Antiscion", "Antiscion"), align="right", kind="glyph"), _column("ant_house", _txt("House", "House"), align="right"), _column("contra_lon", _txt("Contraantiscion", "Contraantiscion"), align="right", kind="glyph"), _column("contra_house", _txt("House", "House"), align="right")]
     rows = []
     ant = getattr(getattr(chrt, "antiscia", None), "plantiscia", []) or []
     contra = getattr(getattr(chrt, "antiscia", None), "plcontraant", []) or []
     for idx, item in enumerate(ant):
         pid = idx if idx <= astrology.SE_MEAN_NODE else idx
         contra_item = contra[idx] if idx < len(contra) else None
-        rows.append(_row(f"ant:{idx}", [_glyph(_planet_glyph(pid)), _lon_cell(item.lon, chrt, options), _object_house_cell(chrt, item.lon), _lon_cell(contra_item.lon, chrt, options) if contra_item else _text("-"), _object_house_cell(chrt, contra_item.lon) if contra_item else _text("—")]))
-    return _base_payload("antiscia", chrt, options, cols, rows or _empty(), title="Antiscia", source="morin.py:16870-16871; antisciawnd.py:16-206")
+        rows.append(_row(f"ant:{idx}", [_planet_cell(pid, chrt, options), _lon_cell(item.lon, chrt, options), _object_house_cell(chrt, item.lon), _lon_cell(contra_item.lon, chrt, options) if contra_item else _text(""), _object_house_cell(chrt, contra_item.lon) if contra_item else _text("")]))
+    return _base_payload("antiscia", chrt, options, cols, rows or _empty(), title=_txt("Antiscia", "Antiscia"), source="morin.py:16870-16871; antisciawnd.py:16-206")
 
 
 def _zodpars(chrt, options) -> dict[str, Any]:
-    cols = [_column("body", _txt("Bodies", "Body"), align="center", kind="glyph"), _column("parallel", _txt("Parallel", "Parallel"), align="center", kind="glyph"), _column("parallel_house", _txt("House", "House"), align="center"), _column("contra", _txt("ContraParallel", "ContraParallel"), align="center", kind="glyph"), _column("contra_house", _txt("House", "House"), align="center")]
+    cols = [_column("body", _txt("Bodies", "Body"), align="center", kind="glyph"), _column("parallel", _txt("Parallel", "Parallel"), align="right", kind="glyph"), _column("parallel_house", _txt("House", "House"), align="right"), _column("contra", _txt("ContraParallel", "ContraParallel"), align="right", kind="glyph"), _column("contra_house", _txt("House", "House"), align="right")]
     rows = []
     for idx, pts in enumerate(getattr(getattr(chrt, "zodpars", None), "pars", []) or []):
         p = getattr(pts, "pts", ())
-        rows.append(_row(f"zod:{idx}", [_glyph(_planet_glyph(idx)), _lon_cell(p[0][0], chrt, options) if len(p) > 0 else _text("-"), _object_house_cell(chrt, p[0][0]) if len(p) > 0 else _text("—"), _lon_cell(p[1][0], chrt, options) if len(p) > 1 else _text("-"), _object_house_cell(chrt, p[1][0]) if len(p) > 1 else _text("—")]))
+        rows.append(_row(f"zod:{idx}", [_planet_cell(idx, chrt, options), _lon_cell(p[0][0], chrt, options) if len(p) > 0 else _text(""), _object_house_cell(chrt, p[0][0]) if len(p) > 0 else _text(""), _lon_cell(p[1][0], chrt, options) if len(p) > 1 else _text(""), _object_house_cell(chrt, p[1][0]) if len(p) > 1 else _text("")]))
     return _base_payload("zodpars", chrt, options, cols, rows or _empty(), title=_txt("ZodPars", "Zodiacal Parallels"), source="morin.py:16872-16873; zodparswnd.py:17-214")
 
 
@@ -4369,6 +5051,20 @@ def _zodpars(chrt, options) -> dict[str, Any]:
 # (range(astrology.SE_SATURN+1)); the dignity-letter matrices and totals never
 # include the outer planets or nodes (almutens.py:43,85,262 etc.).
 _ALMUTEN_PLANETS = tuple(range(astrology.SE_SUN, astrology.SE_SATURN + 1))
+
+
+def _almuten_label_column(column_id: str, label: str, **kwargs: Any) -> dict:
+    # The section title already names this column: the header cell stays blank
+    # (one label, not two); export keeps the name via exportLabel.
+    col = _column(column_id, "", **kwargs)
+    col["exportLabel"] = label
+    return col
+
+
+def _almuten_group(row: Row, group: int) -> Row:
+    # Row `meta.group`: the pane sets its group gap between groups.
+    row.setdefault("meta", {})["group"] = group
+    return row
 
 
 def _almuten_planet_header_column(column_id: str, planet_id: int, chrt, options) -> dict:
@@ -4390,17 +5086,17 @@ def _almuten_planet_header_column(column_id: str, planet_id: int, chrt, options)
 
 
 def _almuten_dignity_cell(value: Any) -> Cell:
-    # Dignity-letter scoretext cell; wx renders an em-dash when empty
-    # (almutenchartwnd.py:443, almutenzodswnd.py:408, almutentopicalswnd.py:171).
-    text = str(value) if value not in (None, "") else "—"
-    return _text(text, align="center")
+    # Dignity-letter scoretext cell; blank when there is no dignity (wx drew an
+    # em-dash there, almutenchartwnd.py:443, almutenzodswnd.py:408,
+    # almutentopicalswnd.py:171).
+    return _text(str(value) if value not in (None, "") else "")
 
 
 def _almuten_total_cell(value: Any, *, winner: bool) -> Cell:
     # Shares/Scores totals; the dead-heat-free max winner is drawn in the big
     # bold font (almutenchartwnd.py:449-463,749-754;
     # almutentopicalswnd.py:204-219). emphasis="strong" carries the bold.
-    return _text("" if value is None else str(value), align="center",
+    return _text("" if value is None else str(value),
                  emphasis="strong" if winner else None)
 
 
@@ -4422,7 +5118,7 @@ def _almuten_degwinner_cell(winners: Any, chrt, options) -> Cell:
     except Exception:
         entries = []
     if not entries:
-        return _text("—", align="center")
+        return _text("")
     score = None
     try:
         score = entries[0][1]
@@ -4441,8 +5137,8 @@ def _almuten_degwinner_cell(winners: Any, chrt, options) -> Cell:
         runs.append(_planet_run(pid, chrt, options))
         runs.append({"text": "(%s)" % ("" if score is None else score), "glyph": False})
     if not runs:
-        return _text("—", align="center")
-    return {"runs": runs, "align": "center"}
+        return _text("")
+    return {"runs": runs}
 
 
 def _almuten_essentials_section(chrt, options) -> dict[str, Any]:
@@ -4454,12 +5150,12 @@ def _almuten_essentials_section(chrt, options) -> dict[str, Any]:
     # Asc/LoF/Syzygy as labels (almutenchartwnd.py:362-407).
     ess = getattr(getattr(chrt, "almutens", None), "essentials", None)
     cols = [
-        _column("sig", _txt("Essential", "Essential"), align="left", kind="glyph"),
-        _column("lon", _txt("Longitude", "Longitude"), align="center", kind="glyph"),
+        _almuten_label_column("sig", _txt("Essential", "Essential"), align="left", kind="glyph"),
+        _column("lon", _txt("Longitude", "Longitude"), align="right", kind="glyph"),
     ]
     for pid in _ALMUTEN_PLANETS:
         cols.append(_almuten_planet_header_column(f"p{pid}", pid, chrt, options))
-    cols.append(_column("degwins", _txt("DegreeWins", "Degree Wins"), align="center", kind="glyph"))
+    cols.append(_column("degwins", _txt("DegreeWins", "Degree Wins"), kind="glyph"))
 
     # (collection index in essentials tuple, significator descriptor, longitude)
     fortune_glyph = getattr(common.common, "fortune", "4")
@@ -4487,8 +5183,15 @@ def _almuten_essentials_section(chrt, options) -> dict[str, Any]:
         _fortune_color_role(chrt, options, fortune_color),
     )
     degwinners = list(getattr(ess, "degwinner", []) or [])
+    # An untimed chart has no Ascendant or Lot of Fortune significator row
+    # (almutens.Essentials leaves both out of the scores).
+    unsupported_sigs = {
+        idx for idx, family in ((2, "asc"), (3, "fortune")) if not _point_supported(chrt, family)
+    }
     rows: list[Row] = []
     for coll_idx, sig_cell, lon in sig_specs:
+        if coll_idx in unsupported_sigs:
+            continue
         cells = [sig_cell, _almuten_lon_cell(lon, chrt, options)]
         for pid in _ALMUTEN_PLANETS:
             try:
@@ -4498,7 +5201,7 @@ def _almuten_essentials_section(chrt, options) -> dict[str, Any]:
             cells.append(_almuten_dignity_cell(value))
         dw = degwinners[coll_idx] if coll_idx < len(degwinners) else None
         cells.append(_almuten_degwinner_cell(dw, chrt, options))
-        rows.append(_row(f"alm-ess:{coll_idx}", cells))
+        rows.append(_almuten_group(_row(f"alm-ess:{coll_idx}", cells), 1))
 
     shares = list(getattr(ess, "shares", []) or [])
     scores = list(getattr(ess, "scores", []) or [])
@@ -4506,14 +5209,16 @@ def _almuten_essentials_section(chrt, options) -> dict[str, Any]:
     maxscore = list(getattr(ess, "maxscore", [-1, -1, False]) or [-1, -1, False])
 
     def _totals_row(row_id: str, label: str, values: list, maxinfo: list) -> Row:
-        cells = [_text(label, align="left"), _text("—", align="center")]
+        # Summary row: its label and the winning total read strong; the totals
+        # block sits after a group gap.
+        cells = [_text(label, emphasis="strong"), _text("")]
         win_id = maxinfo[0] if len(maxinfo) > 0 else -1
         dead_heat = bool(maxinfo[2]) if len(maxinfo) > 2 else False
         for pid in _ALMUTEN_PLANETS:
             value = values[pid] if pid < len(values) else None
             cells.append(_almuten_total_cell(value, winner=(win_id != -1 and win_id == pid and not dead_heat)))
-        cells.append(_text("—", align="center"))
-        return _row(row_id, cells)
+        cells.append(_text(""))
+        return _almuten_group(_row(row_id, cells), 2)
 
     rows.append(_totals_row("alm-ess:shares", _txt("TotalShares", "Total Shares"), shares, maxshare))
     rows.append(_totals_row("alm-ess:scores", _txt("TotalScores", "Total Scores"), scores, maxscore))
@@ -4534,7 +5239,7 @@ def _almuten_accidentals_sections(chrt, options) -> list[dict[str, Any]]:
         cells = []
         for offset, pid in enumerate(planet_ids):
             value = values[offset] if offset < len(values) else None
-            cells.append(_text("" if value is None else str(value), align="center"))
+            cells.append(_text("" if value is None else str(value)))
         return {"id": section_id, "title": title, "columns": cols, "rows": [_row(f"{section_id}:v", cells)]}
 
     inhouses = list(getattr(acc, "inhouses", []) or [])
@@ -4542,15 +5247,20 @@ def _almuten_accidentals_sections(chrt, options) -> list[dict[str, Any]]:
     dayruler = list(getattr(acc, "dayruler", []) or [])
     hourruler = list(getattr(acc, "hourruler", []) or [])
     phase_ids = tuple(range(astrology.SE_MARS, astrology.SE_SATURN + 1))
+    # An untimed chart has no house scores and no day/hour ruler scores
+    # (almutens.Accidentals leaves them out); those grids are omitted.
+    houses_ok = _point_supported(chrt, "house")
+    clock_ok = untimed_chart.sect_supported(chrt)
+    grids = [
+        ("acc-houses", _txt("HouseScores", "House Scores"), _ALMUTEN_PLANETS, inhouses, houses_ok),
+        ("acc-phases", _txt("PhaseScores", "Phase Scores"), phase_ids, inphases, True),
+        ("acc-day", _txt("DayRulerScores", "Day Ruler Scores"), _ALMUTEN_PLANETS, dayruler, clock_ok),
+        ("acc-hour", _txt("HourRulerScores", "Hour Ruler Scores"), _ALMUTEN_PLANETS, hourruler, clock_ok),
+    ]
     return [
-        _grid("acc-houses", _txt("HouseScores", "House Scores"),
-              _ALMUTEN_PLANETS, inhouses),
-        _grid("acc-phases", _txt("PhaseScores", "Phase Scores"),
-              phase_ids, inphases),
-        _grid("acc-day", _txt("DayRulerScores", "Day Ruler Scores"),
-              _ALMUTEN_PLANETS, dayruler),
-        _grid("acc-hour", _txt("HourRulerScores", "Hour Ruler Scores"),
-              _ALMUTEN_PLANETS, hourruler),
+        _grid(section_id, title, planet_ids, values)
+        for section_id, title, planet_ids, values, supported in grids
+        if supported
     ]
 
 
@@ -4565,22 +5275,25 @@ def _almuten_totals_section(chrt, options) -> dict[str, Any]:
     win_id = maxscore[0] if len(maxscore) > 0 else -1
     dead_heat = bool(maxscore[2]) if len(maxscore) > 2 else False
 
-    cols = [_column("kind", _txt("Total", "Total"), align="left")]
+    cols = [_almuten_label_column("kind", _txt("Total", "Total"))]
     for pid in _ALMUTEN_PLANETS:
         cols.append(_almuten_planet_header_column(f"tot-p{pid}", pid, chrt, options))
 
-    def _score_row(row_id: str, label: str, values: list, *, winner_check: bool) -> Row:
-        cells = [_text(label, align="left")]
+    def _score_row(row_id: str, label: str, values: list, *, grand: bool) -> Row:
+        # Grand Scores is the strongest line: the whole row strong, after a
+        # group gap. The component rows stay regular.
+        cells = [_text(label)]
         for pid in _ALMUTEN_PLANETS:
             value = values[pid] if pid < len(values) else None
             cells.append(_almuten_total_cell(
-                value, winner=(winner_check and win_id != -1 and win_id == pid and not dead_heat)))
-        return _row(row_id, cells)
+                value, winner=(grand and win_id != -1 and win_id == pid and not dead_heat)))
+        return _almuten_group(
+            _row(row_id, cells, emphasis="strong" if grand else None), 2 if grand else 1)
 
     rows = [
-        _score_row("tot:ess", _txt("EssentialScores", "Essential Scores"), ess_scores, winner_check=False),
-        _score_row("tot:acc", _txt("AccidentalScores", "Accidental Scores"), acc_scores, winner_check=False),
-        _score_row("tot:grand", _txt("GrandScores", "Grand Scores"), grand, winner_check=True),
+        _score_row("tot:ess", _txt("EssentialScores", "Essential Scores"), ess_scores, grand=False),
+        _score_row("tot:acc", _txt("AccidentalScores", "Accidental Scores"), acc_scores, grand=False),
+        _score_row("tot:grand", _txt("GrandScores", "Grand Scores"), grand, grand=True),
     ]
     return {"id": "totals", "title": _txt("Total", "Total"), "columns": cols, "rows": rows}
 
@@ -4596,9 +5309,11 @@ def _almuten_chart(chrt, options) -> dict[str, Any]:
         return _unavailable("almuten_chart", chrt, title=_txt("AlmutenChart", "Almuten Chart"), source=source,
                             reason=_txt("AlmutensUnavailable", "Almutens unavailable for this chart."))
     sections = [_almuten_essentials_section(chrt, options)]
+    # Without accidentals the essentials block is the whole table: its own
+    # score rows are the totals, so no accidental or grand total row is sent.
     if getattr(options, "useaccidental", True):
         sections.extend(_almuten_accidentals_sections(chrt, options))
-    sections.append(_almuten_totals_section(chrt, options))
+        sections.append(_almuten_totals_section(chrt, options))
 
     flat_cols = sections[0]["columns"]
     flat_rows: list[Row] = []
@@ -4626,11 +5341,11 @@ def _almuten_zodiacal(chrt, options) -> dict[str, Any]:
                             reason=_txt("AlmutensUnavailable", "Almutens unavailable for this chart."))
     cols = [
         _column("sig", _txt("Bodies", "Body"), align="left", kind="glyph"),
-        _column("lon", _txt("Longitude", "Longitude"), align="center", kind="glyph"),
+        _column("lon", _txt("Longitude", "Longitude"), align="right", kind="glyph"),
     ]
     for pid in _ALMUTEN_PLANETS:
         cols.append(_almuten_planet_header_column(f"p{pid}", pid, chrt, options))
-    cols.append(_column("almuten", _txt("Almuten", "Almuten"), align="center", kind="glyph"))
+    cols.append(_column("almuten", _txt("Almuten", "Almuten"), kind="glyph"))
 
     fortune_glyph = getattr(common.common, "fortune", "4")
     lof_color = (_rgb_hex(getattr(options, "clrindividual", [None] * 12)[11])
@@ -4678,7 +5393,7 @@ def _almuten_zodiacal(chrt, options) -> dict[str, Any]:
             dw_idx = sig_pid - astrology.SE_MERCURY
             dw = degwinner2[dw_idx] if dw_idx < len(degwinner2) else None
         cells.append(_almuten_degwinner_cell(dw, chrt, options))
-        rows.append(_row(f"almz:p{sig_pid}", cells))
+        rows.append(_almuten_group(_row(f"almz:p{sig_pid}", cells), 1))
 
     # LoF / Syzygy / Asc / MC special significator rows. The cell source index
     # into essentials[j] is 3 (LoF), 4 (Syzygy), 2 (Asc); MC uses essentialsmc.
@@ -4695,28 +5410,32 @@ def _almuten_zodiacal(chrt, options) -> dict[str, Any]:
                 value = ""
             cells.append(_almuten_dignity_cell(value))
         cells.append(_almuten_degwinner_cell(dw, chrt, options))
-        return _row(row_id, cells)
+        return _almuten_group(_row(row_id, cells), 2)
 
     # degwinner for LoF/Syzygy/Asc are degwinner index 3/4/2; MC -> degwinnermc.
-    rows.append(_special_row(
-        "almz:lof",
-        lof_cell,
-        chrt.fortune.fortune[fortune.Fortune.LON], 3, False,
-        degwinner[3] if len(degwinner) > 3 else None))
+    # An untimed chart omits the Lot of Fortune, angle and house cusp rows.
+    if _point_supported(chrt, "fortune"):
+        rows.append(_special_row(
+            "almz:lof",
+            lof_cell,
+            chrt.fortune.fortune[fortune.Fortune.LON], 3, False,
+            degwinner[3] if len(degwinner) > 3 else None))
     rows.append(_special_row(
         "almz:syzygy", _glyph("", text=_txt("Syzygy", "Syzygy"), align="left"),
         chrt.syzygy.lon, 4, False,
         degwinner[4] if len(degwinner) > 4 else None))
-    rows.append(_special_row(
-        "almz:asc", _glyph("", text=_txt("Asc", "Asc"), align="left"),
-        chrt.houses.ascmc[houses.Houses.ASC], 2, False,
-        degwinner[2] if len(degwinner) > 2 else None))
-    rows.append(_special_row(
-        "almz:mc", _glyph("", text=_txt("MC", "MC"), align="left"),
-        chrt.houses.ascmc[houses.Houses.MC], None, True, degwinnermc))
+    if _point_supported(chrt, "asc"):
+        rows.append(_special_row(
+            "almz:asc", _glyph("", text=_txt("Asc", "Asc"), align="left"),
+            chrt.houses.ascmc[houses.Houses.ASC], 2, False,
+            degwinner[2] if len(degwinner) > 2 else None))
+    if _point_supported(chrt, "mc"):
+        rows.append(_special_row(
+            "almz:mc", _glyph("", text=_txt("MC", "MC"), align="left"),
+            chrt.houses.ascmc[houses.Houses.MC], None, True, degwinnermc))
 
     # 12 housecusp significator rows.
-    for hc in range(houses.Houses.HOUSE_NUM):
+    for hc in range(houses.Houses.HOUSE_NUM if _point_supported(chrt, "cusp") else 0):
         cusp_lon = houses_cusps[hc + 1] if hc + 1 < len(houses_cusps) else 0.0
         cells = [
             _glyph("", text=hc_labels[hc], align="left"),
@@ -4730,7 +5449,7 @@ def _almuten_zodiacal(chrt, options) -> dict[str, Any]:
             cells.append(_almuten_dignity_cell(value))
         dw = degwinnerhcs[hc] if hc < len(degwinnerhcs) else None
         cells.append(_almuten_degwinner_cell(dw, chrt, options))
-        rows.append(_row(f"almz:hc{hc + 1}", cells))
+        rows.append(_almuten_group(_row(f"almz:hc{hc + 1}", cells), 3))
 
     payload = _base_payload("almuten_zodiacal", chrt, options, cols, rows or _empty(),
                             title=_txt("AlmutenPoints", "Almuten Points"), source=source)
@@ -4748,7 +5467,7 @@ def _almuten_topical(chrt, options, binding: dict[str, Any] | None = None) -> di
     source = "morin.py:14263,14602,17208-17221; almutentopicalswnd.py:64-484; almutentopicalsframe.py:10-85; almutens.py:322-642"
     topicals = getattr(getattr(chrt, "almutens", None), "topicals", None)
     names = list(getattr(topicals, "names", []) or []) if topicals is not None else []
-    if topicals is None or not names:
+    if _table_gate_reason("almuten_topical", options, chrt) is not None or topicals is None or not names:
         return _unavailable("almuten_topical", chrt, title=_txt("AlmutenTopical", "Almuten Topical"), source=source,
                             reason=_txt("NoTopicalsCreated", "No topicals created"))
     binding = dict(binding or {})
@@ -4767,10 +5486,10 @@ def _almuten_topical(chrt, options, binding: dict[str, Any] | None = None) -> di
     maxshare = list(getattr(topicals, "maxshare", []) or [])
     maxscore = list(getattr(topicals, "maxscore", []) or [])
 
-    cols = [_column("lon", _txt("Longitude", "Longitude"), align="center", kind="glyph")]
+    cols = [_column("lon", _txt("Longitude", "Longitude"), align="right", kind="glyph")]
     for pid in _ALMUTEN_PLANETS:
         cols.append(_almuten_planet_header_column(f"p{pid}", pid, chrt, options))
-    cols.append(_column("degwins", _txt("DegreeWins", "Degree Wins"), align="center", kind="glyph"))
+    cols.append(_column("degwins", _txt("DegreeWins", "Degree Wins"), kind="glyph"))
 
     topic_lons = list(collections[topic]) if topic < len(collections) else []
     topic_data = data[topic] if topic < len(data) else []
@@ -4788,7 +5507,7 @@ def _almuten_topical(chrt, options, binding: dict[str, Any] | None = None) -> di
             cells.append(_almuten_dignity_cell(value))
         dw = topic_degwins[i] if i < len(topic_degwins) else None
         cells.append(_almuten_degwinner_cell(dw, chrt, options))
-        rows.append(_row(f"almt:{topic}:{i}", cells))
+        rows.append(_almuten_group(_row(f"almt:{topic}:{i}", cells), 1))
 
     topic_shares = shares[topic] if topic < len(shares) else []
     topic_scores = scores[topic] if topic < len(scores) else []
@@ -4796,14 +5515,15 @@ def _almuten_topical(chrt, options, binding: dict[str, Any] | None = None) -> di
     topic_maxscore = list(maxscore[topic]) if topic < len(maxscore) else [-1, -1, False]
 
     def _totals_row(row_id: str, label: str, values: list, maxinfo: list) -> Row:
-        cells = [_text(label, align="left")]
+        # The label sits in the right-aligned longitude column: text stays leading.
+        cells = [_text(label, align="left", emphasis="strong")]
         win_id = maxinfo[0] if len(maxinfo) > 0 else -1
         dead_heat = bool(maxinfo[2]) if len(maxinfo) > 2 else False
         for pid in _ALMUTEN_PLANETS:
             value = values[pid] if pid < len(values) else None
             cells.append(_almuten_total_cell(value, winner=(win_id != -1 and win_id == pid and not dead_heat)))
-        cells.append(_text("—", align="center"))
-        return _row(row_id, cells)
+        cells.append(_text(""))
+        return _almuten_group(_row(row_id, cells), 2)
 
     rows.append(_totals_row(f"almt:{topic}:shares", _txt("TotalShares", "Total Shares"), topic_shares, topic_maxshare))
     rows.append(_totals_row(f"almt:{topic}:scores", _txt("TotalScores", "Total Scores"), topic_scores, topic_maxscore))
@@ -4828,14 +5548,14 @@ def _almuten_topical(chrt, options, binding: dict[str, Any] | None = None) -> di
 
 
 def _fixed_stars(chrt, options) -> dict[str, Any]:
-    if len(getattr(options, "fixstars", []) or []) == 0:
+    if _table_gate_reason("fixed_stars", options) is not None:
         return _unavailable("fixed_stars", chrt, title="Fixed Stars", source="morin.py:15883-15896; fixstarswnd.py:15-312", reason=_txt("NoSelFixStars", "No selected fixed stars"))
-    cols = [_column("idx", "#", align="right"), _column("name", _txt("Name", "Name")), _column("nomencl", _txt("Nomencl", "Nomencl")), _column("lon", _txt("Longitude", "Longitude"), align="center", kind="glyph"), _column("house", _txt("House", "House"), align="center"), _column("lat", _txt("Latitude", "Latitude"), align="center"), _column("ra", _txt("Rectascension", "RA"), align="center"), _column("decl", _txt("Declination", "Declination"), align="center")]
+    cols = [_column("idx", "#", align="right"), _column("name", _txt("Name", "Name")), _column("nomencl", _txt("Nomencl", "Nomencl")), _column("lon", _txt("Longitude", "Longitude"), align="right", kind="glyph"), _column("house", _txt("House", "House"), align="right"), _column("lat", _txt("Latitude", "Latitude"), align="right"), _column("ra", _txt("Rectascension", "RA"), align="right"), _column("decl", _txt("Declination", "Declination"), align="right")]
     rows = []
     for idx, fs in enumerate(getattr(getattr(chrt, "fixstars", None), "data", []) or []):
         name = astrology.display_fixstar_name(fs[1], options, fs[0])
         rows.append(_row(f"fix:{idx}", [
-            _text(idx + 1, align="right", sort_value=idx + 1),
+            _text(idx + 1, sort_value=idx + 1),
             _text(name),
             _text(fs[1]),
             _lon_cell(fs[2], chrt, options),
@@ -4844,7 +5564,7 @@ def _fixed_stars(chrt, options) -> dict[str, Any]:
             _ra_cell(fs[4], options, sort_value=float(fs[4])),
             _text(_dms(fs[5], signed=True), sort_value=float(fs[5])),
         ]))
-    return _base_payload("fixed_stars", chrt, options, cols, rows or _empty(), title="Fixed Stars", source="morin.py:15883-15896; fixstarswnd.py:15-312")
+    return _base_payload("fixed_stars", chrt, options, cols, rows or _empty(), title=_txt("FixStars", "Fixed Stars"), source="morin.py:15883-15896; fixstarswnd.py:15-312")
 
 
 def _fixed_star_aspects(chrt, options) -> dict[str, Any]:
@@ -4859,7 +5579,7 @@ def _fixed_star_aspects(chrt, options) -> dict[str, Any]:
     # dynamic-aspect model — so it is ported here verbatim rather than reusing
     # _build_dynamic_aspect.
     source = "morin.py:16879-16882; fixstarsaspectswnd.py:184-841"
-    if len(getattr(options, "fixstars", []) or []) == 0:
+    if _table_gate_reason("fixed_stars_aspects", options) is not None:
         return _unavailable("fixed_stars_aspects", chrt, title=_txt("FixedStarAspects", "Fixed Star Aspects"), source=source, reason=_txt("NoSelFixStars", "No selected fixed stars"))
 
     stars = getattr(getattr(chrt, "fixstars", None), "data", []) or []
@@ -4948,11 +5668,13 @@ def _fixed_star_aspects(chrt, options) -> dict[str, Any]:
     # written as in lists, never the Morinus angle glyph slots wx used
     # (fixstarsaspectswnd.py:228,561).
     ascmc_cols = [
-        {"glyph": _txt("Asc", "Asc"), "label": _txt("Asc", "Asc"), "lon": ASC},
-        {"glyph": _txt("Dsc", "Dsc"), "label": _txt("Dsc", "Dsc"), "lon": DESC},
-        {"glyph": _txt("MC", "MC"), "label": _txt("MC", "MC"), "lon": MC},
-        {"glyph": _txt("IC", "IC"), "label": _txt("IC", "IC"), "lon": IC},
+        {"glyph": _txt("Asc", "Asc"), "label": _txt("Asc", "Asc"), "lon": ASC, "family": "asc"},
+        {"glyph": _txt("Dsc", "Dsc"), "label": _txt("Dsc", "Dsc"), "lon": DESC, "family": "dsc"},
+        {"glyph": _txt("MC", "MC"), "label": _txt("MC", "MC"), "lon": MC, "family": "mc"},
+        {"glyph": _txt("IC", "IC"), "label": _txt("IC", "IC"), "lon": IC, "family": "ic"},
     ]
+    # An untimed chart omits each unsupported angle column.
+    ascmc_cols = [c for c in ascmc_cols if _point_supported(chrt, c["family"])]
 
     col_axis: list[dict[str, Any]] = []
     col_lons: list[float] = []
@@ -4982,7 +5704,7 @@ def _fixed_star_aspects(chrt, options) -> dict[str, Any]:
     # Lot of Fortune (fixstarsaspectswnd.py:342-384). wx LoF color uses the
     # individual palette slot SE_MEAN_NODE+1 under useplanetcolors, else
     # peregrine.
-    show_lof = (not intables) or getattr(options, "showlof", True)
+    show_lof = ((not intables) or getattr(options, "showlof", True)) and _point_supported(chrt, "fortune")
     if show_lof:
         lof_color = None
         try:
@@ -4999,7 +5721,7 @@ def _fixed_star_aspects(chrt, options) -> dict[str, Any]:
 
     # Houses (fixstarsaspectswnd.py:386-427): cusps [1,2,3,10,11,12] labelled
     # by Housenames2; text headers (no glyph).
-    show_houses = (not intables) or getattr(options, "houses", True)
+    show_houses = ((not intables) or _houses_shown(options)) and _point_supported(chrt, "cusp")
     if show_houses:
         hidx = (1, 2, 3, 10, 11, 12)            # fixstarsaspectswnd.py:79
         cusps = [0, 1, 2, 9, 10, 11]            # fixstarsaspectswnd.py:397
@@ -5011,8 +5733,15 @@ def _fixed_star_aspects(chrt, options) -> dict[str, Any]:
     row_axis: list[dict[str, Any]] = []
     cells: dict[str, dict[str, Any]] = {}
     flat_rows: list[Row] = []
-    flat_cols = [_column("star", _txt("FixedStar", "Star")), _column("body", _txt("Bodies", "Body"), align="center", kind="glyph"), _column("aspect", _txt("Aspect", "Aspect"), align="center", kind="glyph"), _column("orb", _txt("Orb", "Orb"), align="right")]
+    flat_cols = [
+        _column("body", _txt("Bodies", "Body"), align="center", kind="glyph"),
+        _column("aspect", _txt("Aspect", "Aspect"), align="center", kind="glyph"),
+        _column("star", _txt("FixedStar", "Star")),
+        _column("orb", _txt("Orb", "Orb"), align="right"),
+    ]
 
+    # (column index, orb, row index, star name, cell) for the flat list.
+    found: list[tuple[int, float, int, str, dict[str, Any]]] = []
     for r, fs in enumerate(stars):
         name = astrology.display_fixstar_name(fs[1], options, fs[0])
         row_axis.append({"id": f"row:{r}", "label": name})
@@ -5023,16 +5752,25 @@ def _fixed_star_aspects(chrt, options) -> dict[str, Any]:
             if cell is None:
                 continue
             cells[f"row:{r}:col:{c}"] = cell
-            # Flat pair list for TSV/copy: star · column glyph · aspect · orb.
-            axis_entry = col_axis[c]
-            head = _glyph(axis_entry.get("glyph", ""), text=axis_entry.get("label", "")) if axis_entry.get("glyphFont") != "text" else _text(axis_entry.get("label", ""), align="center")
-            asp_cell = _glyph(cell["glyph"])
-            _set_semantic_color(
-                asp_cell,
-                cell.get("color"),
-                cell.get("colorRole"),
-            )
-            flat_rows.append(_row(f"fsasp:{r}:{c}", [_text(name), head, asp_cell, _text(cell["orb"] + "°", align="right")]))
+            found.append((c, float(cell["orbDegrees"]), r, name, cell))
+
+    # Aspect-list order: by chart point (matrix column order), then orb.
+    found.sort(key=lambda item: (item[0], item[1], item[2]))
+    group_of: dict[int, int] = {}
+    for c, _orb, r, name, cell in found:
+        axis_entry = col_axis[c]
+        if axis_entry.get("planet") is not None:
+            head = _planet_cell(int(axis_entry["planet"]), chrt, options)
+        elif axis_entry.get("glyphFont") != "text":
+            head = _glyph(axis_entry.get("glyph", ""), export_text=axis_entry.get("label", ""))
+            _set_semantic_color(head, axis_entry.get("color"), axis_entry.get("colorRole"))
+        else:
+            head = _text(axis_entry.get("label", ""))
+            _set_semantic_color(head, axis_entry.get("color"), axis_entry.get("colorRole"))
+        asp_cell = _glyph(cell["glyph"])
+        _set_semantic_color(asp_cell, cell.get("color"), cell.get("colorRole"))
+        group = group_of.setdefault(c, len(group_of) + 1)
+        flat_rows.append(_row(f"fsasp:{r}:{c}", [head, asp_cell, _text(name), _text(cell["orb"] + "\u00b0")], meta={"group": group}))
 
     payload = _base_payload("fixed_stars_aspects", chrt, options, flat_cols, flat_rows or _empty(_txt("NoFixedStarAspects", "No fixed star aspects")), title=_txt("FixedStarAspects", "Fixed Star Aspects"), source=source)
     payload["matrix"] = {
@@ -5048,7 +5786,7 @@ def _fixed_star_aspects(chrt, options) -> dict[str, Any]:
         "ascmc": [],
         "houses": [],
     }
-    payload["capabilities"] = {**payload.get("capabilities", {}), "matrix": True, "sorting": False}
+    payload["capabilities"] = {**payload.get("capabilities", {}), "matrix": False, "sorting": False}
     return payload
 
 
@@ -5121,7 +5859,7 @@ def _fixstar_parallel_label_color_role(key, chrt, options, color: str | None) ->
 
 
 def _fixed_star_parallels(chrt, options) -> dict[str, Any]:
-    if len(getattr(options, "fixstars", []) or []) == 0:
+    if _table_gate_reason("fixed_stars_parallels", options) is not None:
         return _unavailable("fixed_stars_parallels", chrt, title=_txt("FixedStarParallels", "Fixed Star Parallels"), source="morin.py:15883-15896; fixstarsparallelswnd.py:30-402", reason=_txt("NoSelFixStars", "No selected fixed stars"))
     # Point-major layout (fixstarsparallelswnd.py:193-266,545-655): each chart
     # point (Asc/Dsc/MC/IC, planets, Chiron, NN/SN, LoF) lists every fixstar
@@ -5132,10 +5870,10 @@ def _fixed_star_parallels(chrt, options) -> dict[str, Any]:
     decl_label = _txt("Declination", "Declination")
     star_label = _txt("FixedStar", "Star")
     cols = [
-        _column("point", "", align="center", kind="glyph"),
-        _column("pdecl", decl_label, align="center"),
+        _column("point", _txt("Bodies", "Body"), align="center", kind="glyph"),
+        _column("pdecl", decl_label, align="right"),
         _column("star", star_label),
-        _column("sdecl", decl_label, align="center"),
+        _column("sdecl", decl_label, align="right"),
     ]
 
     try:
@@ -5161,10 +5899,14 @@ def _fixed_star_parallels(chrt, options) -> dict[str, Any]:
             1.0,
             -obl,
         )
-        points.append(("ASC", _txt("Asc", "Asc"), False, asc[houses.Houses.DECL]))
-        points.append(("DSC", _txt("Dsc", "Dsc"), False, dsc_decl))
-        points.append(("MC", _txt("MC", "MC"), False, mc[houses.Houses.DECL]))
-        points.append(("IC", _txt("IC", "IC"), False, ic_decl))
+        for key, label, decl, family in (
+            ("ASC", _txt("Asc", "Asc"), asc[houses.Houses.DECL], "asc"),
+            ("DSC", _txt("Dsc", "Dsc"), dsc_decl, "dsc"),
+            ("MC", _txt("MC", "MC"), mc[houses.Houses.DECL], "mc"),
+            ("IC", _txt("IC", "IC"), ic_decl, "ic"),
+        ):
+            if _point_supported(chrt, family):
+                points.append((key, label, False, decl))
     except Exception:
         pass
     for p in (astrology.SE_SUN, astrology.SE_MOON, astrology.SE_MERCURY, astrology.SE_VENUS,
@@ -5188,16 +5930,18 @@ def _fixed_star_parallels(chrt, options) -> dict[str, Any]:
         points.append(("SN", common.common.descnode if hasattr(common.common, "descnode") else _planet_glyph(astrology.SE_MEAN_NODE), True, -node_decl))
     except Exception:
         pass
-    try:
-        points.append(("LOF", common.common.fortune, True, chrt.fortune.fortune[3]))
-    except Exception:
-        pass
+    if _point_supported(chrt, "fortune"):
+        try:
+            points.append(("LOF", common.common.fortune, True, chrt.fortune.fortune[3]))
+        except Exception:
+            pass
 
     fixstars_data = getattr(getattr(chrt, "fixstars", None), "data", []) or []
     rows: list[Row] = []
-    for key, label, is_glyph, pdecl in points:
+    for point_index, (key, label, is_glyph, pdecl) in enumerate(points):
+        group = {"group": point_index + 1}
         color = _fixstar_parallel_label_color(key, chrt, options)
-        point_cell = _glyph(label, align="center") if is_glyph else _text(label, align="center")
+        point_cell = _glyph(label) if is_glyph else _text(label)
         _set_semantic_color(
             point_cell,
             color,
@@ -5220,9 +5964,9 @@ def _fixed_star_parallels(chrt, options) -> dict[str, Any]:
                 except Exception:
                     continue
             matches.sort(key=lambda mm: abs(pdecl - mm[1]))
-        pdecl_text = "—" if pdecl is None else _dms(pdecl, signed=True)
+        pdecl_text = "" if pdecl is None else _dms(pdecl, signed=True)
         if not matches:
-            rows.append(_row(f"fspar:{key}", [point_cell, _text(pdecl_text, align="center"), _text("—"), _text("—", align="center")]))
+            rows.append(_row(f"fspar:{key}", [point_cell, _text(pdecl_text), _text(""), _text("")], meta=group))
             continue
         for mi, (disp, sdecl, mag) in enumerate(matches):
             bold = (pdecl is not None and (pdecl * sdecl) >= 0.0
@@ -5233,24 +5977,30 @@ def _fixed_star_parallels(chrt, options) -> dict[str, Any]:
             rows.append(_row(
                 f"fspar:{key}:{mi}",
                 [repeat_cell,
-                 _text(pdecl_text, align="center", emphasis=emphasis),
+                 _text(pdecl_text, emphasis=emphasis),
                  _text(disp, emphasis=emphasis),
-                 _text(_dms(sdecl, signed=True), align="center", emphasis=emphasis)],
+                 _text(_dms(sdecl, signed=True), emphasis=emphasis)],
                 emphasis=emphasis,
+                meta=group,
             ))
-    return _base_payload("fixed_stars_parallels", chrt, options, cols, rows or _empty(_txt("NoFixedStarParallels", "No fixed star parallels")), title=_txt("FixedStarParallels", "Fixed Star Parallels"), source="morin.py:16883-16884; fixstarsparallelswnd.py:193-715")
+    payload = _base_payload("fixed_stars_parallels", chrt, options, cols, rows or _empty(_txt("NoFixedStarParallels", "No fixed star parallels")), title=_txt("FixedStarParallels", "Fixed Star Parallels"), source="morin.py:16883-16884; fixstarsparallelswnd.py:193-715")
+    # Rows stay in chart-point order, one group per point (the pane's group gap).
+    payload["capabilities"] = {**payload.get("capabilities", {}), "sorting": False}
+    return payload
 
 
 def _asteroids(chrt, options) -> dict[str, Any]:
-    cols = [_column("name", _txt("Name", "Name")), _column("lon", _txt("Longitude", "Longitude"), align="center", kind="glyph"), _column("house", _txt("House", "House"), align="center"), _column("lat", _txt("Latitude", "Latitude"), align="center"), _column("ra", _txt("Rectascension", "RA"), align="center"), _column("decl", _txt("Declination", "Declination"), align="center")]
+    cols = [_column("name", _txt("Name", "Name")), _column("lon", _txt("Longitude", "Longitude"), align="right", kind="glyph"), _column("house", _txt("House", "House"), align="right"), _column("lat", _txt("Latitude", "Latitude"), align="right"), _column("ra", _txt("Rectascension", "RA"), align="right"), _column("decl", _txt("Declination", "Declination"), align="right")]
     rows = []
     for idx, ast in enumerate(getattr(getattr(chrt, "asteroids", None), "asteroids", []) or []):
         data = getattr(ast, "data", ())
         name = str(getattr(ast, "name", ""))
         if getattr(ast, "available", True) and float(getattr(ast, "speed", 0.0)) < 0.0:
             name += " R"
-        rows.append(_row(f"asteroid:{idx}", [_text(name), _lon_cell(data[0], chrt, options) if len(data) > 0 else _text("-"), _object_house_cell(chrt, data[0]) if len(data) > 0 else _text("—"), _text(_dms(data[1], signed=True) if len(data) > 1 else "-"), _ra_cell(data[2], options) if len(data) > 2 else _text("-"), _text(_dms(data[3], signed=True) if len(data) > 3 else "-")]))
-    return _base_payload("asteroids", chrt, options, cols, rows or _empty(), title="Asteroids", source="morin.py:17188-17190; asteroidswnd.py:13-294")
+        number = getattr(ast, "number", None)
+        meta = {"asteroidNumber": int(number), "asteroidName": str(getattr(ast, "name", ""))} if number is not None else None
+        rows.append(_row(f"asteroid:{idx}", [_text(name), _lon_cell(data[0], chrt, options) if len(data) > 0 else _text(""), _object_house_cell(chrt, data[0]) if len(data) > 0 else _text(""), _text(_dms(data[1], signed=True) if len(data) > 1 else ""), _ra_cell(data[2], options) if len(data) > 2 else _text(""), _text(_dms(data[3], signed=True) if len(data) > 3 else "")], meta=meta))
+    return _base_payload("asteroids", chrt, options, cols, rows or _empty(), title=_txt("Asteroids", "Asteroids"), source="morin.py:17188-17190; asteroidswnd.py:13-294")
 
 
 def _angle_at_birth(chrt, options, binding: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -5259,7 +6009,7 @@ def _angle_at_birth(chrt, options, binding: dict[str, Any] | None = None) -> dic
         minutes = max(1, int(binding.get("minutes", 10)))
     except Exception:
         minutes = 10
-    cols = [_column("dt", "ΔT", align="right"), _column("star", _txt("FixedStar", "Star")), _column("angle", _txt("Angles", "Angle"), align="center"), _column("time", _txt("ExactTime", "Exact Time"), align="center")]
+    cols = [_column("dt", "ΔT", align="right"), _column("star", _txt("FixedStar", "Star")), _column("angle", _txt("Angles", "Angle")), _column("time", _txt("ExactTime", "Exact Time"), align="right")]
     rows = []
     for idx, r in enumerate(compute_contacts(chrt, options, minutes) or []):
         time_str = str(r.get("time_str", ""))
@@ -5267,19 +6017,17 @@ def _angle_at_birth(chrt, options, binding: dict[str, Any] | None = None) -> dic
         if m_all:
             h, mi, se = m_all[-1]
             time_str = "%02d:%02d:%02d" % (int(h), int(mi), int(se or 0))
-        rows.append(_row(f"angle:{idx}", [_text("%.2f" % float(r.get("dt_min", 0.0)), align="right"), _text(r.get("star", "")), _text(r.get("angle", ""), align="center"), _text(time_str, align="center")]))
+        rows.append(_row(f"angle:{idx}", [_text("%.2f" % float(r.get("dt_min", 0.0))), _text(r.get("star", "")), _text(r.get("angle", "")), _text(time_str)]))
     return _base_payload(
         "angle_at_birth",
         chrt,
         options,
         cols,
-        rows or _empty(_txt("NoAngleContacts", "No angle contacts")),
+        # No contacts: no rows (an absent value is never shown as a row).
+        rows,
         title=_txt("AngleAtBirth", "Angle at Birth"),
         source="morin.py:16887-16898; angleatbirthwnd.py:12-93; angleatbirth.py:317",
-        notes=[
-            _txt("AngleWindowNote", "Window: %d minutes") % minutes,
-            "The wx prompt UI from morin.onAngleAtBirth (morin.py:17503-17518) is outside Packet 05A; daemon table binding preserves the chosen minutes value when supplied.",
-        ],
+        notes=[_txt("AngleWindowNote", "Window: %d minutes") % minutes],
     )
 
 
@@ -5314,13 +6062,12 @@ def _phasis(chrt, options) -> dict[str, Any]:
             time_text = "%s (%+d %s)" % (when.isoformat(), int(off), day_word)
             phase = labels.get(code, code)
         else:
-            phase = "-"
-            time_text = "- (±7 %s)" % _txt("Days", "days")
+            phase = ""
+            time_text = "±7 %s" % _txt("Days", "days")
         # Per-planet colored body glyph (phasiswnd._apply_row_colors:410-417).
         rows.append(_row(f"phasis:{ipl}", [_planet_cell(ipl, chrt, options), _text(phase), _text(time_text)]))
 
-    # Section 1: two info header rows without column separators
-    # (phasiswnd.py:476-492): "Heliacal Risings/Settings ±7 Days" then
+    # Info lines (phasiswnd.py:476-492): "Heliacal Risings/Settings ±7 Days" then
     # "Atmospheric Extinction <k>" where k = AE from the visibility flags
     # (phasiswnd._get_extinction_and_altitude:256-288, first valid vis['AE']).
     days_word = _txt("Days", "days")
@@ -5334,21 +6081,14 @@ def _phasis(chrt, options) -> dict[str, Any]:
                 break
     except Exception:
         k = None
-    info2 = "%s %s" % (_txt("AtmosphericExtinction", "Atmospheric Extinction"),
-                       "—" if k is None else ("%.4f" % k))
-    info_cols = [_column("info", "")]
-    info_rows = [_row("info1", [_text(info1)]), _row("info2", [_text(info2)])]
-    sections = [
-        {"id": "info", "columns": info_cols, "rows": info_rows},
-        {"id": "phasis", "columns": cols, "rows": rows},
-    ]
-    # Flat fallback keeps the info lines as notes (single-column rows would
-    # corrupt the 3-col TSV), with the planet grid as the flat rows.
+    notes = [info1]
+    if k is not None:
+        notes.append("%s %.4f" % (_txt("AtmosphericExtinction", "Atmospheric Extinction"), k))
+    # The two info lines are notes, once; the planet grid is the table.
     payload = _base_payload("phasis", chrt, options, cols, rows, title="Phasis",
                             source="morin.py:15843-15850,17181-17183; phasiswnd.py:467-555",
-                            notes=[info1, info2])
-    payload["sections"] = sections
-    payload["capabilities"] = {**payload.get("capabilities", {}), "sections": True, "sorting": False}
+                            notes=notes)
+    payload["capabilities"] = {**payload.get("capabilities", {}), "sorting": False}
     return payload
 
 
@@ -5361,7 +6101,7 @@ def _paranatellonta(chrt, options) -> dict[str, Any]:
     # SAME angle (same = kindP == kindS, paranwnd.py:1216), carried here as the
     # row-level emphasis="strong" channel the generic table view already renders.
     source = "morin.py:17184-17185; paranwnd.py:659-1238; engine/paranatellonta.py"
-    if len(getattr(options, "fixstars", []) or []) == 0:
+    if _table_gate_reason("paranatellonta", options) is not None:
         return _unavailable(
             "paranatellonta",
             chrt,
@@ -5373,10 +6113,10 @@ def _paranatellonta(chrt, options) -> dict[str, Any]:
     rows_data = paranatellonta.compute_paran_rows(chrt, options)
 
     cols = [
-        _column("dt", "ΔT", align="center"),
+        _column("dt", "ΔT", align="right"),
         _column("planet", _txt("TopicalPlanet", "Planet"), align="center", kind="glyph"),
         _column("star", _txt("FixedStar", "Fixed Star")),
-        _column("angles", _txt("Angles", "Angles"), align="center"),
+        _column("angles", _txt("Angles", "Angles")),
     ]
 
     rows: list[Row] = []
@@ -5386,10 +6126,10 @@ def _paranatellonta(chrt, options) -> dict[str, Any]:
         rows.append(_row(
             f"paran:{idx}",
             [
-                _text(dtxt, align="center", emphasis=emphasis),
+                _text(dtxt, emphasis=emphasis),
                 _planet_cell(int(ipl), chrt, options, emphasis=emphasis),
                 _text(star_disp, emphasis=emphasis),
-                _text(angles_txt, align="center", emphasis=emphasis),
+                _text(angles_txt, emphasis=emphasis),
             ],
             emphasis=emphasis,
         ))
@@ -5411,17 +6151,32 @@ def _firdaria_length_text(start: datetime.datetime, end: datetime.datetime) -> s
     return "%s %s" % (value, unit)
 
 
-def _firdaria(chrt, options, binding: dict[str, Any] | None = None, *, current_datetime: Any = None) -> dict[str, Any]:
-    source = "morin.py:15883-15888,16017-16020,16764-16769,17566-17570; firdaria.py:1-99; firdariaframe.py:6-15; firdariawnd.py:21-615; commonwnd.py:63-85"
-    if getattr(getattr(chrt, "time", None), "bc", False):
-        return _unavailable(
-            "firdaria",
-            chrt,
-            title=_txt("Firdaria", "Firdaria"),
-            source=source,
-            reason=_txt("NotAvailable", "Not available for BC charts."),
-        )
+# Firdaria's internal ids are [Saturn, Jupiter, Mars, Sun, Venus, Mercury,
+# Moon, North Node, South Node].  wx first maps those ids through
+# planetseliascorrection into a shortened tuple where slots 7/8 are already
+# common.common.Planets[10]/[11] (firdariawnd.py:382,398,491,511,580).
+# The daemon needs the final chart body ids directly; using the wx
+# correction list as common.common.Planets indices turns the node periods
+# into Uranus/Neptune glyphs.  Chart body ids 10/11 are the North and South
+# Node (common.common.Planets 'K'/'L').
+FIRDARIA_BODY_IDS = (
+    astrology.SE_SATURN,
+    astrology.SE_JUPITER,
+    astrology.SE_MARS,
+    astrology.SE_SUN,
+    astrology.SE_VENUS,
+    astrology.SE_MERCURY,
+    astrology.SE_MOON,
+    astrology.SE_MEAN_NODE,
+    astrology.SE_TRUE_NODE,
+)
 
+
+def firdaria_schedule(chrt, options, binding: dict[str, Any] | None = None):
+    """The Firdaria list's periods: (engine, planetary-year table, nocturnal
+    order, mains), each main {index, aindex, planet (internal id), start, end,
+    subs: [(subrow, internal id, start, end)]}. The one producer the list and
+    the Graphic Ephemeris lane share."""
     binding = dict(binding or {})
     isfirbonatti = bool(binding.get("isfirbonatti", getattr(options, "isfirbonatti", True)))
     # Anchor: midnight of the radix birth DATE — firdaria.Firdaria builds its
@@ -5442,34 +6197,60 @@ def _firdaria(chrt, options, binding: dict[str, Any] | None = None, *, current_d
     # (firdariawnd.py:181-187) / drawBkg (494-500).
     if fird.isdaily:
         planetaryyears = fird.dailyplanetaryyears
-        sect_label = _txt("Diurnal", "Diurnal")
     elif isfirbonatti:
         planetaryyears = fird.nightlyplanetaryyearsbonatti
-        sect_label = "%s: %s" % (_txt("Nocturnal", "Nocturnal"), _txt("Bonatus", "Bonatus"))
     else:
         planetaryyears = fird.nightlyplanetaryyearsalbiruni
+    mains: list[dict[str, Any]] = []
+    starting = fird.startdate
+    # Two full cycles (firdariawnd.py:190-207).
+    for index in range(2 * len(planetaryyears)):
+        aindex = index % len(planetaryyears)
+        planet, years = planetaryyears[aindex]
+        ending = datetime.datetime(starting.year + int(years), starting.month, starting.day)
+        subs: list[tuple[int, int, datetime.datetime, datetime.datetime]] = []
+        # Node main periods carry NO sub-periods (firdaria.isNode +
+        # displaySubPeriods early return, firdaria.py:36-43 / firdariawnd.py:557-558).
+        if not fird.isNode(aindex):
+            subperiodstart = starting
+            secs = (ending - starting).total_seconds()
+            subindex = aindex
+            for subrow in range(7):
+                subplanet, _subyears = planetaryyears[subindex]
+                # Last sub closes exactly on the main's end so the float
+                # secs/7 chain leaves no containment gap (wx never tests containment,
+                # it only prints starts — firdariawnd.py:576,609).
+                subperiodend = ending if subrow == 6 else subperiodstart + datetime.timedelta(seconds=secs / 7.0)
+                subs.append((subrow, subplanet, subperiodstart, subperiodend))
+                subperiodstart = subperiodend
+                subindex = fird.nextIndex(subindex)
+        mains.append({"index": index, "aindex": aindex, "planet": planet, "start": starting, "end": ending, "subs": subs})
+        starting = ending
+    return fird, planetaryyears, isfirbonatti, mains
+
+
+def _firdaria(chrt, options, binding: dict[str, Any] | None = None, *, current_datetime: Any = None) -> dict[str, Any]:
+    source = "morin.py:15883-15888,16017-16020,16764-16769,17566-17570; firdaria.py:1-99; firdariaframe.py:6-15; firdariawnd.py:21-615; commonwnd.py:63-85"
+    if getattr(getattr(chrt, "time", None), "bc", False):
+        return _unavailable(
+            "firdaria",
+            chrt,
+            title=_txt("Firdaria", "Firdaria"),
+            source=source,
+            reason=_txt("NotAvailable", "Not available for BC charts."),
+        )
+
+    fird, _planetaryyears, isfirbonatti, mains = firdaria_schedule(chrt, options, binding)
+    if fird.isdaily:
+        sect_label = _txt("Diurnal", "Diurnal")
+    elif isfirbonatti:
+        sect_label = "%s: %s" % (_txt("Nocturnal", "Nocturnal"), _txt("Bonatus", "Bonatus"))
+    else:
         sect_label = "%s: %s" % (_txt("Nocturnal", "Nocturnal"), _txt("AlBiruni", "Al Biruni"))
     # Title text exactly as the wx table header (firdariawnd.py:370-377).
     title_text = "%s (%s)" % (_txt("Firdaria", "Firdaria"), sect_label)
 
-    # Firdaria's internal ids are [Saturn, Jupiter, Mars, Sun, Venus, Mercury,
-    # Moon, North Node, South Node].  wx first maps those ids through
-    # planetseliascorrection into a shortened tuple where slots 7/8 are already
-    # common.common.Planets[10]/[11] (firdariawnd.py:382,398,491,511,580).
-    # The daemon needs the final chart body ids directly; using the wx
-    # correction list as common.common.Planets indices turns the node periods
-    # into Uranus/Neptune glyphs.
-    firdaria_body_ids = [
-        astrology.SE_SATURN,
-        astrology.SE_JUPITER,
-        astrology.SE_MARS,
-        astrology.SE_SUN,
-        astrology.SE_VENUS,
-        astrology.SE_MERCURY,
-        astrology.SE_MOON,
-        astrology.SE_MEAN_NODE,
-        astrology.SE_TRUE_NODE,
-    ]
+    firdaria_body_ids = FIRDARIA_BODY_IDS
     # Dignity colour table self.clrs (firdariawnd.py:64).
 
     def planet_color(internal_pid: int) -> str:
@@ -5503,13 +6284,14 @@ def _firdaria(chrt, options, binding: dict[str, Any] | None = None, *, current_d
     ]
     rows: list[Row] = []
     current_ids: list[str] = []
-    starting = fird.startdate
     # Two full cycles, mains interleaved with their 7 sub-periods — the
     # FirdariaWnd row model (firdariawnd.py:190-207 / 393-428 + 556-615).
-    for index in range(2 * len(planetaryyears)):
-        aindex = index % len(planetaryyears)
-        planet, years = planetaryyears[aindex]
-        ending = datetime.datetime(starting.year + int(years), starting.month, starting.day)
+    for main in mains:
+        index = main["index"]
+        aindex = main["aindex"]
+        planet = main["planet"]
+        starting = main["start"]
+        ending = main["end"]
         period_text = dateformat.date_text(starting.year, starting.month, starting.day, options)
         row_id = f"main:{index}"
         is_current = now is not None and starting <= now < ending
@@ -5545,56 +6327,42 @@ def _firdaria(chrt, options, binding: dict[str, Any] | None = None, *, current_d
         ))
         if is_current:
             rows[-1]["current"] = True
-        # Node main periods carry NO sub-periods (firdaria.isNode +
-        # displaySubPeriods early return, firdaria.py:36-43 / firdariawnd.py:557-558).
-        if not fird.isNode(aindex):
-            subperiodstart = starting
-            secs = (ending - starting).total_seconds()
-            subindex = aindex
-            for subrow in range(7):
-                subplanet, _subyears = planetaryyears[subindex]
-                # Last sub closes exactly on the main's end so the float
-                # secs/7 chain leaves no containment gap (wx never tests containment,
-                # it only prints starts — firdariawnd.py:576,609).
-                subperiodend = ending if subrow == 6 else subperiodstart + datetime.timedelta(seconds=secs / 7.0)
-                sub_id = f"sub:{index}:{subrow}"
-                sub_current = now is not None and subperiodstart <= now < subperiodend
-                sub_color = planet_color(subplanet)
-                sub_role = _planet_color_role(
-                    int(firdaria_body_ids[int(subplanet)]), chrt, options, sub_color,
-                )
-                if sub_current:
-                    current_ids.append(sub_id)
-                sub_planet_id = int(firdaria_body_ids[int(subplanet)])
-                rows.append(_period_row(
-                    sub_id,
-                    [
-                        _text(_period_age_text(chrt, subperiodstart), align="right"),
-                        planet_cell(subplanet),
-                        # Sub rows show only the start date (firdariawnd.py:609).
-                        _text(dateformat.date_text(subperiodstart.year, subperiodstart.month, subperiodstart.day, options), align="center"),
-                        _text(_firdaria_length_text(subperiodstart, subperiodend), align="right"),
-                    ],
-                    chrt=chrt,
-                    options=options,
-                    source_id="firdaria",
-                    source_row={"level": 2, "start": subperiodstart, "end": subperiodend},
-                    parent_id=row_id,
-                    current=sub_current,
-                    has_children=False,
-                    temporal_activations=[(sub_planet_id, "period-ruler")],
-                    extra={
-                        "planet": sub_planet_id,
-                        "firdariaPlanet": int(subplanet),
-                        "colorHex": sub_color,
-                        "colorRole": sub_role,
-                    },
-                ))
-                if sub_current:
-                    rows[-1]["current"] = True
-                subperiodstart = subperiodend
-                subindex = fird.nextIndex(subindex)
-        starting = ending
+        for subrow, subplanet, subperiodstart, subperiodend in main["subs"]:
+            sub_id = f"sub:{index}:{subrow}"
+            sub_current = now is not None and subperiodstart <= now < subperiodend
+            sub_color = planet_color(subplanet)
+            sub_role = _planet_color_role(
+                int(firdaria_body_ids[int(subplanet)]), chrt, options, sub_color,
+            )
+            if sub_current:
+                current_ids.append(sub_id)
+            sub_planet_id = int(firdaria_body_ids[int(subplanet)])
+            rows.append(_period_row(
+                sub_id,
+                [
+                    _text(_period_age_text(chrt, subperiodstart), align="right"),
+                    planet_cell(subplanet),
+                    # Sub rows show only the start date (firdariawnd.py:609).
+                    _text(dateformat.date_text(subperiodstart.year, subperiodstart.month, subperiodstart.day, options), align="center"),
+                    _text(_firdaria_length_text(subperiodstart, subperiodend), align="right"),
+                ],
+                chrt=chrt,
+                options=options,
+                source_id="firdaria",
+                source_row={"level": 2, "start": subperiodstart, "end": subperiodend},
+                parent_id=row_id,
+                current=sub_current,
+                has_children=False,
+                temporal_activations=[(sub_planet_id, "period-ruler")],
+                extra={
+                    "planet": sub_planet_id,
+                    "firdariaPlanet": int(subplanet),
+                    "colorHex": sub_color,
+                    "colorRole": sub_role,
+                },
+            ))
+            if sub_current:
+                rows[-1]["current"] = True
 
     payload = _base_payload(
         "firdaria",
@@ -5657,6 +6425,83 @@ def _vimshottari_effective_binding(options, binding: dict[str, Any] | None) -> d
     return effective
 
 
+# The Time Lord choices every chart shares (options attributes): the list
+# controls, the Graphic Ephemeris lane menus and Settings > Time Lords all
+# write them through the ``timeLords`` options group. A list's own binding
+# keeps only what belongs to one chart (start signs, the age page, opened rows).
+TIME_LORD_SHARED_BINDING_OPTIONS: dict[str, tuple[tuple[str, str], ...]] = {
+    "firdaria": (("isfirbonatti", "isfirbonatti"),),
+    "decennials": (
+        ("start_token", "decennial_start_token"),
+        ("apheta_house_system", "decennial_apheta_house_system"),
+        ("overlap_resolution", "decennial_overlap_resolution"),
+        ("lower_level_method", "decennial_lower_level_method"),
+    ),
+    "triplicity_directions": (("extended_depth", "triplicity_extended_depth"),),
+    "zodiacal_releasing": (
+        ("releaser", "zr_releaser"),
+        ("apply_spirit_shift", "zr_apply_spirit_shift"),
+    ),
+    "profections_table": (
+        ("mainsigs", "profections_mainsigs"),
+        ("monthly_steps12", "profections_monthly_steps12"),
+        ("profect_from", "profections_profect_from"),
+    ),
+}
+
+
+def time_lord_effective_binding(table_id: str, options, binding: dict[str, Any] | None) -> dict[str, Any]:
+    """A Time Lord list binding with the shared technique choices laid over
+    it: the one reading the list, its ephemeris lane and Settings share."""
+    if table_id == "vimshottari":
+        return _vimshottari_effective_binding(options, binding)
+    effective = dict(binding or {})
+    for key, attr in TIME_LORD_SHARED_BINDING_OPTIONS.get(table_id, ()):
+        if hasattr(options, attr):
+            effective[key] = getattr(options, attr)
+    return effective
+
+
+VIMSHOTTARI_DEPTH = 3
+
+
+def vimshottari_timeline(chrt, options, binding: dict[str, Any]):
+    """The Vimshottari list's period tree for an effective binding
+    (`_vimshottari_effective_binding`), with the choices it resolved: the one
+    producer the list and the Graphic Ephemeris lane share."""
+    anchor = vimshottari.normalize_anchor(binding.get("anchor"))
+    # An untimed chart has no Ascendant anchor: it reads as the Moon anchor,
+    # and the stored choice is left as it is.
+    anchors = vimshottari.supported_anchors(chrt)
+    if anchor not in anchors:
+        anchor = anchors[0]
+    start_star = vimshottari.normalize_start_star(binding.get("start_star"))
+    year_days = vimshottari.normalize_year_days(binding.get("year_days"))
+    ayanamsha_choice = vimshottari.normalize_ayanamsha(binding.get("ayanamsha"))
+    chart_ayanamsha_index = int(getattr(options, "ayanamsha", 0) or 0)
+    resolved_ayanamsha_index = (
+        chart_ayanamsha_index
+        if ayanamsha_choice == vimshottari.AYANAMSHA_FOLLOW_CHART
+        else int(ayanamsha_choice)
+    )
+    timeline = vimshottari.build_for_chart(
+        chrt,
+        anchor=anchor,
+        start_star=start_star,
+        year_days=year_days,
+        depth=VIMSHOTTARI_DEPTH,
+        ayanamsha=resolved_ayanamsha_index,
+    )
+    return timeline, {
+        "anchor": anchor,
+        "anchors": anchors,
+        "start_star": start_star,
+        "year_days": year_days,
+        "ayanamsha_choice": ayanamsha_choice,
+        "ayanamsha_index": resolved_ayanamsha_index,
+    }
+
+
 def _vimshottari(chrt, options, binding: dict[str, Any] | None = None, *, current_datetime: Any = None) -> dict[str, Any]:
     """Build the retained Vimshottari period tree from the radix chart.
 
@@ -5678,25 +6523,13 @@ def _vimshottari(chrt, options, binding: dict[str, Any] | None = None, *, curren
         )
 
     binding = _vimshottari_effective_binding(options, binding)
-    anchor = vimshottari.normalize_anchor(binding.get("anchor"))
-    start_star = vimshottari.normalize_start_star(binding.get("start_star"))
-    year_days = vimshottari.normalize_year_days(binding.get("year_days"))
-    depth = 3
-    ayanamsha_choice = vimshottari.normalize_ayanamsha(binding.get("ayanamsha"))
-    chart_ayanamsha_index = int(getattr(options, "ayanamsha", 0) or 0)
-    resolved_ayanamsha_index = (
-        chart_ayanamsha_index
-        if ayanamsha_choice == vimshottari.AYANAMSHA_FOLLOW_CHART
-        else int(ayanamsha_choice)
-    )
-    timeline = vimshottari.build_for_chart(
-        chrt,
-        anchor=anchor,
-        start_star=start_star,
-        year_days=year_days,
-        depth=depth,
-        ayanamsha=resolved_ayanamsha_index,
-    )
+    timeline, resolved = vimshottari_timeline(chrt, options, binding)
+    anchor = resolved["anchor"]
+    anchors = resolved["anchors"]
+    start_star = resolved["start_star"]
+    year_days = resolved["year_days"]
+    ayanamsha_choice = resolved["ayanamsha_choice"]
+    resolved_ayanamsha_index = resolved["ayanamsha_index"]
     now = _parse_datetime(current_datetime)
     all_current_ids = vimshottari.current_row_ids(timeline.rows, now)
     row_by_id = {str(row["id"]): row for row in timeline.rows}
@@ -5826,6 +6659,7 @@ def _vimshottari(chrt, options, binding: dict[str, Any] | None = None, *, curren
         },
         "bindingOptions": {
             "ayanamsha": ayanamsha_options,
+            "anchor": [{"value": token} for token in anchors],
         },
         "rowActions": [
             {"id": "open_containing_solar_revolution", "deferred": False},
@@ -5921,12 +6755,14 @@ def _strip(chrt, options) -> dict[str, Any]:
               common.common.get_planet_glyph(astrology.SE_CHIRON), "morinus",
               common.common.get_planet_name(astrology.SE_CHIRON))
 
-    if not getattr(options, "intables", False) or getattr(options, "showlof", True):
+    if _point_supported(chrt, "fortune") and (
+        not getattr(options, "intables", False) or getattr(options, "showlof", True)
+    ):
         _push(planets.Planets.PLANETS_NUM - 1, chrt.fortune.fortune[fortune.Fortune.LON],
               common.common.fortune, "morinus", _txt("SurveilLotOfFortune", "Lot of Fortune"),
               is_fortune=True)
 
-    if getattr(options, "showvertex", False):
+    if getattr(options, "showvertex", False) and _point_supported(chrt, "vertex"):
         _push(common.CHART_OBJECT_VERTEX, chrt.houses.ascmc[houses.Houses.VERTEX],
               common.common.get_planet_glyph(common.CHART_OBJECT_VERTEX), "morinus",
               _txt("Vertex", "Vertex"))
@@ -5934,10 +6770,12 @@ def _strip(chrt, options) -> dict[str, Any]:
     # Asc / MC: wx draws text glyphs (StripAsc/StripMC, stripwnd.py:195-200) and
     # gives them the default black color (no per-planet entry). We keep them
     # uncolored (color_id=-1) so they render in the theme text color.
-    _push(-1, chrt.houses.ascmc[houses.Houses.ASC], _txt("StripAsc", "A"), "text",
-          _txt("Asc", "Asc"), color_id=-1)
-    _push(-1, chrt.houses.ascmc[houses.Houses.MC], _txt("StripMC", "M"), "text",
-          _txt("MC", "MC"), color_id=-1)
+    if _point_supported(chrt, "asc"):
+        _push(-1, chrt.houses.ascmc[houses.Houses.ASC], _txt("StripAsc", "A"), "text",
+              _txt("Asc", "Asc"), color_id=-1)
+    if _point_supported(chrt, "mc"):
+        _push(-1, chrt.houses.ascmc[houses.Houses.MC], _txt("StripMC", "M"), "text",
+              _txt("MC", "MC"), color_id=-1)
 
     # Group by occupied sign, in zodiac order, sorted within each sign by degree.
     by_sign: dict[int, list[tuple[int, float, str, str, str, str | None, str | None]]] = {}
@@ -6019,7 +6857,7 @@ def _sidereal_lon_cell(value: float, options) -> Cell:
             ],
         }
     except Exception:
-        return _text("-")
+        return _text("")
 
 
 def _dodecatemoria(chrt, options) -> dict[str, Any]:
@@ -6039,8 +6877,8 @@ def _dodecatemoria(chrt, options) -> dict[str, Any]:
         )
     cols = [
         _column("body", _txt("Bodies", "Body"), align="center", kind="glyph"),
-        _column("dodec", _txt("Dodecatemorion", "Dodecatemorion"), align="center", kind="glyph"),
-        _column("house", _txt("House", "House"), align="center"),
+        _column("dodec", _txt("Dodecatemorion", "Dodecatemorion"), align="right", kind="glyph"),
+        _column("house", _txt("House", "House"), align="right"),
     ]
 
     # DodecatemoriaWnd.drawline maps row index -> object glyph + colour
@@ -6094,11 +6932,13 @@ def _dodecatemoria(chrt, options) -> dict[str, Any]:
         ]))
 
     # Lot of Fortune (dodecatemoriawnd.py:153 fortune glyph, j==12, lofdodec).
-    if not getattr(options, "intables", False) or getattr(options, "showlof", True):
+    if _point_supported(chrt, "fortune") and (
+        not getattr(options, "intables", False) or getattr(options, "showlof", True)
+    ):
         lof = getattr(ants, "lofdodec", None)
         if lof is not None:
             rows.append(_row("fortune", [
-                _glyph(common.common.fortune),
+                _paint_fortune(_glyph(common.common.fortune), chrt, options),
                 _sidereal_lon_cell(getattr(lof, "lon", 0.0), options),
                 _object_house_cell(chrt, getattr(lof, "lon", 0.0)),
             ]))
@@ -6108,9 +6948,11 @@ def _dodecatemoria(chrt, options) -> dict[str, Any]:
     ascmc = getattr(ants, "ascmcdodec", None) or []
     ascmc_labels = (_txt("Asc", "Asc"), _txt("MC", "MC"))
     for k in range(min(2, len(ascmc))):
+        if not _point_supported(chrt, ("asc", "mc")[k]):
+            continue
         pt = ascmc[k]
         rows.append(_row(f"ascmc:{k}", [
-            _text(ascmc_labels[k], align="center"),
+            _text(ascmc_labels[k]),
             _sidereal_lon_cell(getattr(pt, "lon", 0.0), options),
             _object_house_cell(chrt, getattr(pt, "lon", 0.0)),
         ]))
@@ -6163,6 +7005,79 @@ _USER_SPECULUM_REGIO_FIELDS = (
 )
 
 
+FIGURE_SPACE = "\u2007"
+# A Speculum value: optional minus or side letter (N/D, M/I, A/D, Z/N), the
+# whole degrees or hours (space-padded by the formatters), then the rest.
+_SPECULUM_VALUE = re.compile(r"^ *([A-Z]|-)? *(\d+)(\D.*)?$", re.S)
+_SPECULUM_UNPADDED_COLUMNS = frozenset({"body", "house"})
+# Whole-degree digits each field can reach, so a column keeps one width while
+# the chart steps (a meridian distance crossing 99° must not widen it). Fields
+# within ±90° (or 30°, or hours) take two digits; the others reach 359° or 180°.
+_SPECULUM_TWO_DIGIT_FIELDS = frozenset({
+    "lon", "dodec", "lat", "decl", "adlat", "th", "hod", "adph", "poh", "pole", "q", "elv",
+})
+
+
+def _speculum_field_digits(column_id: object, cell: Cell) -> int:
+    if column_id == "speed":
+        return 3  # A relative speed reaches three digits (Mercury, 181%).
+    if column_id == "ra" and cell.get("angleTime"):
+        return 2
+    return 2 if column_id in _SPECULUM_TWO_DIGIT_FIELDS else 3
+
+
+def _speculum_value_slot(cell: Cell) -> tuple[dict, str] | None:
+    """The dict and key holding a cell's number: its text or first text run."""
+    runs = cell.get("runs")
+    if isinstance(runs, list) and runs:
+        for run in runs:
+            if not run.get("glyph"):
+                return run, "text"
+        return None
+    return (cell, "text") if isinstance(cell.get("text"), str) else None
+
+
+def _figure_align_speculum(columns: list[dict], rows: list[Row]) -> None:
+    """Pad each value's whole degrees to its field's full width (and never below
+    the column's widest) with U+2007 FIGURE SPACE, one tabular digit wide, so a
+    step never changes a column's width. Right-aligned, the degree signs then stand in
+    one line, and so do the minus signs and side letters. The formatters pad
+    with an ASCII space, about half a digit wide. A relative speed ("-45%")
+    pads the same way; motion words and daily speeds keep their own widths.
+    Export text keeps the ASCII form; set it first where the export contract
+    has not."""
+    indexes = [index for index, column in enumerate(columns)
+               if column.get("id") not in _SPECULUM_UNPADDED_COLUMNS]
+    found: list[tuple[int, Cell, dict, str, re.Match]] = []
+    widths: dict[int, int] = {}
+    for row in rows:
+        cells = row.get("cells", [])
+        for index in indexes:
+            if index >= len(cells):
+                continue
+            slot = _speculum_value_slot(cells[index])
+            if slot is None:
+                continue
+            holder, key = slot
+            text = str(holder.get(key) or "")
+            if columns[index].get("id") == "speed" and not text.endswith("%"):
+                continue  # Only percentages vary in width; words and daily speeds keep theirs.
+            match = _SPECULUM_VALUE.match(text)
+            if match is None:
+                continue
+            found.append((index, cells[index], holder, key, match))
+            widths[index] = max(
+                widths.get(index, 0), len(match.group(2)),
+                _speculum_field_digits(columns[index].get("id"), cells[index]),
+            )
+    for index, cell, holder, key, match in found:
+        if cell.get("exportText") is None:
+            cell["exportText"] = str(cell.get("text") or "")
+        lead, whole, rest = match.group(1) or "", match.group(2), match.group(3) or ""
+        pad = FIGURE_SPACE * (widths[index] - len(whole))
+        holder[key] = f"{lead}{pad}{whole}{rest}"
+
+
 def _user_speculum_value_cell(field_idx: int, value: float, chrt, options, *, regio: bool) -> Cell:
     # Faithful port of CustomerWnd.drawplacidian / drawregiomontan value
     # formatting (customerwnd.py:171-231 / 266-331). The same field index drives
@@ -6210,15 +7125,11 @@ def _user_speculum(chrt, options) -> dict[str, Any]:
     # enabled in options.speculums[speculum]. The speculum index (0 Placidian /
     # 1 Regiomontanian) follows options.primarydir (customerwnd.py:28-30).
     source = "morin.py:14289,14634,17537-17562; customerwnd.py:17-341; customerpd.py:7-455; chart.py:603-606"
-    speculum = 0
-    if getattr(options, "primarydir", None) in (
-        primdirs.PrimDirs.REGIOMONTAN, primdirs.PrimDirs.CAMPANIAN,
-    ):
-        speculum = 1
-    selected = list(getattr(options, "speculums", [[True] * 14, [True] * 14])[speculum])
+    speculum = _user_speculum_index(options)
+    selected = _user_speculum_selection(options)
     # onCustomerSpeculum gate: at least one speculum column must be selected
     # (morin.py:17546,17559-17562).
-    if True not in selected:
+    if _table_gate_reason("user_speculum", options, chrt) == "SelectColumn":
         return _unavailable(
             "user_speculum", chrt,
             title=_txt("Cpt", "User Speculum"), source=source,
@@ -6229,7 +7140,7 @@ def _user_speculum(chrt, options) -> dict[str, Any]:
     cpt = getattr(chrt, "cpd", None)
     if cpt is None:
         cpt = getattr(chrt, "cpd2", None)
-    if cpt is None:
+    if cpt is None or _table_gate_reason("user_speculum", options, chrt) is not None:
         return _unavailable(
             "user_speculum", chrt,
             title=_txt("Cpt", "User Speculum"), source=source,
@@ -6238,8 +7149,8 @@ def _user_speculum(chrt, options) -> dict[str, Any]:
     regio = speculum == 1
     field_defs = _USER_SPECULUM_REGIO_FIELDS if regio else _USER_SPECULUM_PLACIDIAN_FIELDS
     cols = [
-        _column("field", _txt("Cpt", "User Speculum"), align="left"),
-        _column("value", _txt("Value", "Value"), align="center", kind="glyph"),
+        _column("field", _txt("Cpt", "User Speculum")),
+        _column("value", _txt("Value", "Value"), align="right", kind="glyph"),
     ]
     try:
         speculum_values = cpt.speculums[speculum]
@@ -6327,7 +7238,12 @@ def _transit_cell(tr, chrt, options) -> Cell:
         "exportSymbolText": common.planet_text_export_mark(plt),
     }
     c = _transit_planet_color(plt, chrt, options, target=False)
-    _set_semantic_color(plt_run, c, _planet_color_role(plt, chrt, options, c))
+    # A transiting planet is peregrine-coloured unless planets have their own
+    # colours; its live role follows that colour, not the natal dignity.
+    role = _planet_color_role(plt, chrt, options, c)
+    if role is None and not getattr(options, "useplanetcolors", False):
+        role = "--morinus-peregrin"
+    _set_semantic_color(plt_run, c, role)
     runs.append(plt_run)
 
     def _aspect_run(aspect_idx: int) -> dict[str, Any]:
@@ -6424,7 +7340,6 @@ def _transit_cell(tr, chrt, options) -> Cell:
         "runs": runs,
         "exportText": _plain_text_from_runs(runs),
         "exportSymbolText": _plain_text_from_runs(runs, use_symbols=True),
-        "align": "left",
     }
 
 
@@ -6498,10 +7413,10 @@ def _monthly_transits(chrt, options, binding: dict[str, Any] | None = None, *, c
     )
 
     cols = [
-        _column("day", _txt("Day", "Day"), align="center"),
-        _column("time", time_display["columnLabel"], align="center"),
-        _column("transit", _txt("Transit", "Transit"), align="left", kind="glyph"),
-        _column("house", _txt("House", "House"), align="center"),
+        _column("day", _txt("Day", "Day"), align="right"),
+        _column("time", time_display["columnLabel"], align="right"),
+        _column("transit", _txt("Transit", "Transit"), kind="glyph"),
+        _column("house", _txt("House", "House"), align="right"),
     ]
     rows: list[Row] = []
     for source_year, source_month, tr in trans:
@@ -6544,10 +7459,10 @@ def _monthly_transits(chrt, options, binding: dict[str, Any] | None = None, *, c
         rows.append(_row(
             "transit:%04d-%02d-%02dT%02d:%02d:%02d:%d" % (*utc_tuple, len(rows)),
             [
-                _text(str(display.values[2]), align="center"),
-                _text(time_txt, align="center"),
+                _text(str(display.values[2])),
+                _text(time_txt),
                 _transit_cell(tr, chrt, options),
-                _text(house_txt, align="center"),
+                _text(house_txt),
             ],
             meta=meta,
         ))
@@ -6649,11 +7564,11 @@ def _fixedstar_angle_directions(chrt, options, binding: dict[str, Any] | None = 
 
     cols = [
         _column("age", _txt("Age", "Age"), align="right"),
-        _column("prom", _txt("Promissor", "Promissor"), align="left"),
+        _column("prom", _txt("Promissor", "Promissor")),
         _column("dc", _txt("DC", "D/C"), align="center"),
-        _column("sig", _txt("SZSignificator", "Significator"), align="center"),
+        _column("sig", _txt("SZSignificator", "Significator")),
         _column("arc", _txt("Arc", "Arc"), align="right"),
-        _column("date", _txt("Date", "Date"), align="center"),
+        _column("date", _txt("Date", "Date")),
     ]
     angle_labels = {
         "ASC": _txt("Asc", "Asc"), "DSC": _txt("Dsc", "Dsc"),
@@ -6668,12 +7583,12 @@ def _fixedstar_angle_directions(chrt, options, binding: dict[str, Any] | None = 
         rows.append(_row(
             f"fsd:{i}",
             [
-                _text("%.1f" % age_years, align="right"),
-                _text(str(r.get("prom", "")), align="left"),
-                _text(dc, align="center"),
-                _text(angle_labels.get(sig, sig), align="center"),
-                _text(_dms(arc), align="right"),
-                _text(str(r.get("date", "")), align="center"),
+                _text("%.1f" % age_years),
+                _text(str(r.get("prom", ""))),
+                _text(dc),
+                _text(angle_labels.get(sig, sig)),
+                _text(_dms(arc)),
+                _text(str(r.get("date", ""))),
             ],
             meta={"jd": float(r.get("jd", 0.0)), "dc": dc, "sig": sig},
         ))
@@ -6725,10 +7640,10 @@ def _lunar_mansions(chrt, options) -> dict[str, Any]:
 
     columns = [
         _column("number", "#", align="right"),
-        _column("arabic", _txt("Arabic", "Arabic"), align="right"),
-        _column("transliteration", _txt("Transliteration", "Transliteration")),
-        _column("start", "Start", align="center", kind="glyph"),
-        _column("stars", _txt("StellarIndicators", "Stellar indicators")),
+        _column("arabic", _txt("ManzilArabic", "Arabic"), align="right"),
+        _column("transliteration", _txt("ManzilTransliteration", "Transliteration")),
+        _column("start", _txt("ManzilBoundary", "Boundary"), align="right", kind="glyph"),
+        _column("stars", _txt("ManzilStellarIndicators", "Stellar indicators")),
     ]
     rows: list[Row] = []
     for entry in manazil.MANAZIL:
@@ -6738,7 +7653,7 @@ def _lunar_mansions(chrt, options) -> dict[str, Any]:
         sign_index = int(degrees // chart.Chart.SIGN_DEG) % chart.Chart.SIGN_NUM
         start_cell: Cell = {
             "runs": [
-                {"text": "%d°%02d'%02d\" " % (degrees % chart.Chart.SIGN_DEG, minutes, seconds), "glyph": False},
+                {"text": "%s°%02d'%02d\" " % (str(degrees % chart.Chart.SIGN_DEG).rjust(2), minutes, seconds), "glyph": False},
                 _sign_run(options, sign_index),
             ],
             "sortValue": start,
@@ -6746,14 +7661,17 @@ def _lunar_mansions(chrt, options) -> dict[str, Any]:
         row = _row(
             "manzil:%d" % (index + 1),
             [
-                _text(index + 1, align="right", sort_value=index + 1),
-                _text(entry["name_ar"], align="right", font_role="arabic", direction="rtl"),
+                _text(index + 1, sort_value=index + 1),
+                _text(entry["name_ar"], font_role="arabic", direction="rtl"),
                 _text(entry["name_translit"]),
                 start_cell,
                 _text(entry["star"]),
             ],
             meta={
                 "index": index + 1,
+                # The four quarters of seven mansions: the pane sets a group
+                # gap between them (PaneTable groups).
+                "group": index // 7 + 1,
                 "aliasesAr": list(entry.get("aliases_ar", ())),
                 "aliasesTranslit": list(entry.get("aliases_translit", ())),
             },
@@ -6777,7 +7695,139 @@ def _lunar_mansions(chrt, options) -> dict[str, Any]:
         "manzilZodiac": mode,
         "currentManzilIndex": current_index + 1,
     }
+    payload["manzilScale"] = _manzil_scale(
+        chrt, options, mode, ayan, jd, getattr(options, "ayanamsha", 0) != 0, frame_lon,
+    )
     return payload
+
+
+def _manzil_arc_text(deg: float) -> str:
+    # An arc in degrees and whole minutes (the Moon line's "in" and "to go").
+    total = int(math.floor(max(0.0, deg) * 60.0 + 1e-6))
+    return "%d°%02d'" % (total // 60, total % 60)
+
+
+def _manzil_scale(chrt, options, mode, ayan, jd, chart_is_sidereal, moon_frame_lon) -> dict[str, Any]:
+    """The Lunar mansions tile's scale, in the mansion frame (which can differ
+    from the chart's: sidereal mansions on a tropical chart): the Moon's
+    mansion with the arc into it and the arc left; the seven planets, Asc and
+    MC at their place along the 28 mansions (a fraction of the circle from
+    the first mansion's start) with their mansion number, in the Speculum's
+    cells; and the twelve signs of the mansion frame in their extents."""
+
+    def frame(lon_in_chart: float) -> float:
+        return manazil.resolve_chart_lon(lon_in_chart, mode, ayan, jd, chart_is_sidereal)
+
+    moon_index, moon_in, _entry = manazil.mansion_of(moon_frame_lon)
+    moon_left = manazil.MANZIL_WIDTH - moon_in
+    try:
+        moon_cell = _planet_cell(astrology.SE_MOON, chrt, options)
+    except Exception:
+        moon_cell = _glyph(_planet_glyph(astrology.SE_MOON))
+
+    bodies: list[dict[str, Any]] = []
+
+    def add(body_id: str, kind: str, cell: Cell, lon_in_chart: float) -> None:
+        lon = frame(lon_in_chart)
+        index, _deg_in, _ = manazil.mansion_of(lon)
+        bodies.append({
+            "id": body_id,
+            "kind": kind,
+            "cell": cell,
+            "index": index + 1,
+            "fraction": (lon % 360.0) / 360.0,
+        })
+
+    for pid in range(astrology.SE_SUN, astrology.SE_SATURN + 1):
+        body = chrt.get_planet_body(pid) if hasattr(chrt, "get_planet_body") else None
+        if body is None:
+            continue
+        try:
+            cell = _planet_cell(pid, chrt, options)
+        except Exception:
+            cell = _glyph(_planet_glyph(pid))
+        add(f"planet:{pid}", "planet", cell, float(body.data[planets.Planet.LONG]))
+    try:
+        ascmc = chrt.houses.ascmc2
+        for body_id, key, label in (("asc", houses.Houses.ASC, "Asc"), ("mc", houses.Houses.MC, "MC")):
+            if _point_supported(chrt, body_id):
+                add(body_id, "angle", _text(_txt(label, label)), float(ascmc[key][houses.Houses.LON]))
+    except Exception:
+        pass
+
+    signs = [
+        {
+            "sign": s,
+            "start": s / 12.0,
+            "end": (s + 1) / 12.0,
+            "cell": {"runs": [_sign_run(options, s)]},
+        }
+        for s in range(chart.Chart.SIGN_NUM)
+    ]
+    return {
+        "moon": {
+            "index": moon_index + 1,
+            "cell": moon_cell,
+            "degreesIn": moon_in,
+            "degreesLeft": moon_left,
+            "inText": _manzil_arc_text(moon_in),
+            "leftText": _manzil_arc_text(moon_left),
+        },
+        "bodies": bodies,
+        "signs": signs,
+    }
+
+
+# Legacy bottom-pane tables whose right-aligned numbers are padded with figure
+# spaces (the Speculum and the postponed Strip/Aspects keep their own paths).
+_FIGURE_PADDED_TABLES = frozenset({
+    "rise_set", "planetary_hours", "lunar_mansions", "arabic_parts", "misc", "midpoints",
+    "speeds", "mundane_positions", "antiscia", "zodpars", "almuten_zodiacal", "almuten_chart",
+    "almuten_topical", "fixed_stars", "fixed_stars_aspects", "fixed_stars_parallels",
+    "asteroids", "angle_at_birth", "phasis", "paranatellonta", "dodecatemoria",
+    "user_speculum", "monthly_transits", "fixedstar_angle_directions",
+})
+# Leading ASCII-space padding of a number, after an optional sign: "- 5°", " 5°".
+_ASCII_NUMBER_PAD = re.compile(r"^([^\d\s]?)( +)(?=\d)")
+
+
+def _figure_pad_cell(cell: Cell) -> None:
+    runs = cell.get("runs")
+    holder: dict | None = None
+    if isinstance(runs, list) and runs:
+        holder = next((run for run in runs if not run.get("glyph")), None)
+    elif isinstance(cell.get("text"), str):
+        holder = cell
+    if holder is None:
+        return
+    text = str(holder.get("text") or "")
+    match = _ASCII_NUMBER_PAD.match(text)
+    if match is None:
+        return
+    if cell.get("exportText") is None:
+        cell["exportText"] = text
+    holder["text"] = match.group(1) + FIGURE_SPACE * len(match.group(2)) + text[match.end():]
+
+
+def _tidy_legacy_rows(columns: list[dict], rows: list[Row]) -> None:
+    """A cell inherits its column's alignment (a repeat is dropped, a real
+    difference kept). Leading spaces of a right-aligned number become U+2007
+    FIGURE SPACE (one tabular digit wide) so the digits line up; export text
+    keeps ASCII."""
+    for row in rows:
+        for index, cell in enumerate(row.get("cells", [])):
+            column_align = columns[index].get("align") if index < len(columns) else None
+            if cell.get("align") == column_align:
+                cell.pop("align", None)
+            if (cell.get("align") or column_align) == "right":
+                _figure_pad_cell(cell)
+
+
+def _tidy_legacy_payload(payload: dict[str, Any]) -> None:
+    _tidy_legacy_rows(payload.get("columns") or [], payload.get("rows") or [])
+    for section in payload.get("sections") or []:
+        if isinstance(section, dict):
+            _tidy_legacy_rows(section.get("columns") or [], section.get("rows") or [])
 
 
 _TABLE_BUILDERS = {
@@ -6820,6 +7870,39 @@ _TABLE_BUILDERS = {
 }
 
 
+# The optional chart tables each builder reads (chart.Chart.OPTIONAL_FEATURES).
+# A stepped or derived chart is cast lean, without them; the table builds
+# what it reads on that chart, so its rows are the current moment's, never an
+# empty or vanished table after a step.
+_TABLE_OPTIONAL_FEATURES: dict[str, tuple[str, ...]] = {
+    "almuten_chart": ("almutens",),
+    "almuten_topical": ("almutens",),
+    "almuten_zodiacal": ("almutens",),
+    "antiscia": ("antiscia",),
+    "arabic_parts": ("parts", "almutens"),
+    "dodecatemoria": ("antiscia",),
+    "fixed_stars": ("fixstars",),
+    "fixed_stars_aspects": ("fixstars",),
+    "fixed_stars_parallels": ("fixstars",),
+    "midpoints": ("midpoints",),
+    "misc": ("syzygy",),
+    "monthly_transits": ("antiscia",),
+    "mundane_positions": ("munfortune",),
+    "paranatellonta": ("fixstars",),
+    "planetary_hours": ("ph",),
+    "rise_set": ("riseset",),
+    "user_speculum": ("cpd",),
+    "zodpars": ("zodpars",),
+}
+
+
+def _materialize_table_features(table_id: str, chrt) -> None:
+    features = _TABLE_OPTIONAL_FEATURES.get(table_id)
+    materialize = getattr(chrt, "materializeOptional", None)
+    if features and callable(materialize):
+        materialize(features)
+
+
 TABLES: dict[str, TableDef] = {
     table_id: TableDef(entry.table_id, entry.title, entry.source, _TABLE_BUILDERS[table_id])
     for table_id, entry in TABLE_CATALOG.items()
@@ -6847,8 +7930,17 @@ class TablesService:
         # Table builders receive a presentation-only palette adapter. The
         # chart and canonical options retain their original calculation state.
         options = effective_display_options(chart_snapshot_service.options)
+        if spec.table_id == "vimshottari" or spec.table_id in TIME_LORD_SHARED_BINDING_OPTIONS:
+            binding = time_lord_effective_binding(spec.table_id, chart_snapshot_service.options, binding)
+        untimed_reason = _untimed_table_reason(spec.table_id, chrt)
         try:
-            if spec.table_id == "angle_at_birth":
+            if untimed_reason is None:
+                _materialize_table_features(spec.table_id, chrt)
+            if untimed_reason is not None:
+                payload = _untimed_unavailable(
+                    spec.table_id, chrt, title=spec.title, source=spec.source, reason=untimed_reason,
+                )
+            elif spec.table_id == "angle_at_birth":
                 payload = _angle_at_birth(chrt, options, binding=binding)
             elif spec.table_id == "firdaria":
                 payload = _firdaria(chrt, options, binding=binding, current_datetime=current_datetime)
@@ -6882,6 +7974,10 @@ class TablesService:
                 payload = spec.builder(chrt, options)
         except Exception as exc:
             payload = _unavailable(spec.table_id, chrt, title=spec.title, source=spec.source, reason=f"{spec.title} unavailable: {exc}")
+        if not payload.get("unavailable") and not _point_supported(chrt, "house"):
+            payload = _omit_house_columns(payload)
+        if not payload.get("unavailable") and spec.table_id in _FIGURE_PADDED_TABLES:
+            _tidy_legacy_payload(payload)
         if not include_temporal:
             for row in payload.get("rows", ()):
                 if isinstance(row, dict):

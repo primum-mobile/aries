@@ -30,6 +30,7 @@ WORKSPACE_SHORTCUT_OVERRIDES = {
 	'zodiacal_releasing': 'Z',
 	'synodic_cycles': 'Q',
 	'aspect_list': 'X',
+	'ephemeris': 'G',
 }
 
 
@@ -50,6 +51,8 @@ MAIN_QUICK_SHORTCUTS = (
 	# legacy wx table handler.
 	('Q', 'synodic_cycles', None),
 	('X', 'aspect_list', None),
+	# Graphic Ephemeris is a Tauri-only view; the web dispatcher opens it.
+	('G', 'ephemeris', None),
 	('H', 'toggle_houses', 'onToggleHouses'),
 )
 
@@ -73,6 +76,7 @@ WEB_BOUND_QUICK_ACTIONS = frozenset({
 	'zodiacal_releasing',
 	'synodic_cycles',
 	'aspect_list',
+	'ephemeris',
 })
 
 
@@ -110,6 +114,7 @@ SHORTCUT_HELP_GROUPS = (
 		'title': 'VIEW',
 		'items': (
 			('Tab', 'compare or dashboard', 'dashboard on single charts'),
+			('⇧ Tab', 'dashboard on any chart', None),
 			('Esc', 'close panel / overlay', None),
 			('⇧ ⇧', 'open spotlight', 'double-tap shift'),
 		),
@@ -146,6 +151,14 @@ TAURI_MANIFEST_SHORTCUT_ROWS = (
 		'commandId': 'toggle-notes',
 	},
 	{
+		# The bottom Speculum pane: the editor "toggle panel" key on every platform.
+		'keys': '⌘ J',
+		'label': 'Speculum',
+		'labelKey': 'table.positions',
+		'group': 'WORKSPACE',
+		'commandId': 'toggle-speculum-pane',
+	},
+	{
 		'keys': '⌘ A',
 		'label': 'Astrocartography',
 		'labelKey': 'settings.astrocartography',
@@ -161,7 +174,7 @@ TAURI_MANIFEST_SHORTCUT_ROWS = (
 	},
 	{
 		'keys': '⌥ A',
-		'label': 'Ascensional view',
+		'label': 'In mundo',
 		'labelKey': 'chartmenu.ascensional',
 		'group': 'WORKSPACE',
 		'commandId': 'ascensional-view',
@@ -172,6 +185,15 @@ TAURI_MANIFEST_SHORTCUT_ROWS = (
 		'labelKey': 'astrolabe.poster.saveTitle',
 		'group': 'WORKSPACE',
 		'commandId': 'export-poster',
+	},
+	{
+		# Same command as Charts > Alternative Charts > Square: flips the active
+		# chart between wheel and square. Option+M types "\u00b5" on macOS, so the
+		# frontend matches the physical key (see manifest-shortcuts.ts).
+		'keys': '⌥ M',
+		'label': 'Square',
+		'group': 'WORKSPACE',
+		'commandId': 'menu.chart.square',
 	},
 	{
 		'keys': '⌘ ⇧ H',
@@ -217,6 +239,18 @@ TAURI_LIVE_SHORTCUT_ROWS = (
 		'keys': '⇧ + ⌥ + ← / →',
 		'label': 'Step by one second',
 		'labelKey': 'help.shortcut.secondStep',
+		'group': 'TIME STEP',
+	},
+	{
+		'keys': '⌥ + ↑ / ↓',
+		'label': 'Step by one month',
+		'labelKey': 'help.shortcut.monthStep',
+		'group': 'TIME STEP',
+	},
+	{
+		'keys': '⇧ + ⌥ + ↑ / ↓',
+		'label': 'Step by one year',
+		'labelKey': 'help.shortcut.yearStep',
 		'group': 'TIME STEP',
 	},
 	{

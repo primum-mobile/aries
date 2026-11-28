@@ -72,16 +72,17 @@ def _catalog_stars(resource_dir: Path) -> tuple[dict, ...]:
     return tuple(stars)
 
 
-def fallback_star_rows(chrt, codes) -> list:
-    """Resolve bundled HIP stars through the same FixStars row contract."""
+def fallback_star_rows(codes, *, jd: float, obliquity: float, ayanamsha: float) -> list:
+    """Resolve bundled HIP stars through the same FixStars row contract, at
+    the date, obliquity and ayanamsha the FixStars rows beside them use."""
     wanted = set(codes)
     rows = []
     for star in _catalog_stars(_resource_dir()):
         if star["nom"] not in wanted:
             continue
-        ra, dec = figures.precess_j2000_equatorial(star["ra"], star["decl"], chrt.time.jd)
-        lon, lat, _ = astrology.swe_cotrans(ra, dec, 1.0, chrt.obl[0])
-        lon = (lon - float(getattr(chrt, "ayanamsha_offset", 0.0) or 0.0)) % 360
+        ra, dec = figures.precess_j2000_equatorial(star["ra"], star["decl"], jd)
+        lon, lat, _ = astrology.swe_cotrans(ra, dec, 1.0, obliquity)
+        lon = (lon - float(ayanamsha)) % 360
         rows.append([star["name"], star["nom"], lon, lat, ra, dec])
     return rows
 
@@ -103,18 +104,31 @@ def _epoch_catalog(resource_dir: Path, jd: float) -> tuple:
     return lines, points
 
 
-def geometry(chrt, opts, eramc: float, projection: str, rim: float) -> dict:
+def geometry(
+    chrt, opts, eramc: float, projection: str, rim: float, *,
+    epoch_jd=None, rim_declination=None,
+) -> dict:
     """Project the physical sky; zodiac offsets and star selection do not apply.
 
     Lines extend beyond the plate and are clipped by the renderer's existing
     disk clip, so figures meeting its edge retain their boundary segments.
+    ``epoch_jd`` (chart time, astrolabe_service.chart_time_star_epoch): the
+    figures and their stars are epoch furniture, drawn at the epoch like the
+    plate's stars, so every moment of an epoch has the same rigid figures.
+
+    ``rim_declination`` (the polar plate, fitted to the moment's objects): the
+    star dots are those at or north of it (``stars``, the plate inside its
+    rim); the others ride along in ``beyond``, each with ``at``, its place in
+    the figures' order, so a step whose rim moves re-cuts the same set
+    (``astrolabe-rete-facts.ts`` fitAsterismsToRim) without projecting again.
     """
     from webapp.daemon.astrolabe_service import astrolabe_star_rows, _star_display_name
     from webapp.daemon.surveil_service import format_zodiac_position
 
-    lines, stars = _epoch_catalog(_resource_dir(), float(chrt.time.jd))
+    jd = float(chrt.time.jd if epoch_jd is None else epoch_jd)
+    lines, stars = _epoch_catalog(_resource_dir(), jd)
     rows = {row[fixstars.FixStars.NOMNAME]: row for row in astrolabe_star_rows(
-        chrt, tuple(star["nom"] for star in stars),
+        chrt, tuple(star["nom"] for star in stars), epoch_jd=epoch_jd,
     )}
 
     pole = stereo.plate_pole(float(chrt.place.lat))
@@ -124,18 +138,49 @@ def geometry(chrt, opts, eramc: float, projection: str, rim: float) -> dict:
             return polar.project(eramc - ra, dec)
         return stereo.equatorial_to_xy(ra, dec, eramc, 1.0, pole)
 
+    # A rete step turns the last full plate's asterisms about the pole
+    # (astrolabe_rete_facts.py): within this rounding of a fresh projection.
     paths = [
         [[round(x, 6), round(y, 6)] for x, y in (project(*point) for point in line)]
         for line in lines
     ]
+    def point(star, x, y):
+        row = rows[star["nom"]]
+        lon = float(row[fixstars.FixStars.LON])
+        return {**star, "x": round(x, 6), "y": round(y, 6),
+                "name": _star_display_name(row, opts), "lon": lon,
+                "position": format_zodiac_position(lon)}
+
     points = []
-    for star in stars:
-        ra, dec = star["ra"], star["decl"]
-        x, y = project(ra, dec)
-        if math.hypot(x, y) <= rim:
-            row = rows[star["nom"]]
-            lon = float(row[fixstars.FixStars.LON])
-            points.append({**star, "x": round(x, 6), "y": round(y, 6),
-                           "name": _star_display_name(row, opts), "lon": lon,
-                           "position": format_zodiac_position(lon)})
-    return {"paths": paths, "stars": points}
+    if rim_declination is None:
+        for star in stars:
+            x, y = project(star["ra"], star["decl"])
+            if math.hypot(x, y) <= rim:
+                points.append(point(star, x, y))
+        return {"paths": paths, "stars": points}
+    beyond = []
+    for at, star in enumerate(stars):
+        x, y = project(star["ra"], star["decl"])
+        if star["decl"] >= rim_declination:
+            points.append(point(star, x, y))
+        else:
+            beyond.append({**point(star, x, y), "at": at})
+    return {"paths": paths, "stars": points, "beyond": beyond}
+
+
+def fit_to_rim(figures: dict, rim_declination: float) -> dict:
+    """``geometry``'s polar figures re-cut at another rim: the same set, each
+    star inside (``stars``) or ``beyond`` it by declination alone. The daemon
+    twin of ``astrolabe-rete-facts.ts`` fitAsterismsToRim (tests)."""
+    stars, beyond = list(figures.get("stars") or ()), list(figures.get("beyond") or ())
+    full, inside, ahead = [], iter(stars), iter(beyond)
+    pending = next(ahead, None)
+    for at in range(len(stars) + len(beyond)):
+        if pending is not None and pending["at"] == at:
+            full.append({k: v for k, v in pending.items() if k != "at"})
+            pending = next(ahead, None)
+        else:
+            full.append(next(inside))
+    out_stars = [star for star in full if star["decl"] >= rim_declination]
+    out_beyond = [{**star, "at": at} for at, star in enumerate(full) if star["decl"] < rim_declination]
+    return {**figures, "stars": out_stars, "beyond": out_beyond}

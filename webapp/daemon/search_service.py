@@ -35,6 +35,7 @@ import mtexts
 import searchbackend
 import searchcatalog
 import searchquery
+import untimed_chart
 import util
 from engine import moment, orb_policy
 from engine.supplementary_headless_driver import SupplementaryHeadlessDriver
@@ -71,18 +72,18 @@ _PRIVATE_ROW_METADATA_KEYS = frozenset(
     }
 )
 
-# (technique id, mtexts key, English fallback). Labels are resolved from
+# (technique id, mtexts key). Labels are resolved from
 # mtexts at SERVE time (see _technique_payloads) so the active langid applies.
 TECHNIQUE_DEFS = (
-    (searchquery.SearchQuery.TECHNIQUE_TRANSITS, "Transits", "Transits"),
-    (searchquery.SearchQuery.TECHNIQUE_CONVERSE_TRANSITS, "ConverseTransits", "Converse Transits"),
-    (searchquery.SearchQuery.TECHNIQUE_PROFECTIONS, "Profections", "Profections"),
-    (searchquery.SearchQuery.TECHNIQUE_SECONDARY_DIRECTIONS, "SecProgressions", "Sec. Progressions"),
-    (searchquery.SearchQuery.TECHNIQUE_PRIMARY_DIRECTIONS, "PrimaryDirections", "Primary Directions"),
-    (searchquery.SearchQuery.TECHNIQUE_MUNDANE_WEATHER, "CelestialWeather", "Celestial Weather"),
-    (searchquery.SearchQuery.TECHNIQUE_HELIACAL_PHASES, "HeliacalPhases", "Heliacal Phases"),
-    (searchquery.SearchQuery.TECHNIQUE_LUNATIONS, "SynodicCycles", "Synodic Cycles"),
-    (searchquery.SearchQuery.TECHNIQUE_ECLIPSES, "Eclipses", "Eclipses"),
+    (searchquery.SearchQuery.TECHNIQUE_TRANSITS, "Transits"),
+    (searchquery.SearchQuery.TECHNIQUE_CONVERSE_TRANSITS, "ConverseTransits"),
+    (searchquery.SearchQuery.TECHNIQUE_PROFECTIONS, "Profections"),
+    (searchquery.SearchQuery.TECHNIQUE_SECONDARY_DIRECTIONS, "SecProgressions"),
+    (searchquery.SearchQuery.TECHNIQUE_PRIMARY_DIRECTIONS, "PrimaryDirections"),
+    (searchquery.SearchQuery.TECHNIQUE_MUNDANE_WEATHER, "MundaneTransits"),
+    (searchquery.SearchQuery.TECHNIQUE_HELIACAL_PHASES, "HeliacalPhases"),
+    (searchquery.SearchQuery.TECHNIQUE_LUNATIONS, "SynodicCycles"),
+    (searchquery.SearchQuery.TECHNIQUE_ECLIPSES, "Eclipses"),
 )
 
 DEFAULT_TECHNIQUES = (
@@ -775,6 +776,7 @@ class TransitSearchService:
         custom_points: Optional[list[dict[str, Any]]] = None,
         initial_significator_id: Optional[str] = None,
         initial_techniques: Optional[list[str] | tuple[str, ...]] = None,
+        point_options: Any = None,
     ) -> dict:
         catalog = searchcatalog.SearchCatalog(chrt, custom_points=custom_points)
         default_from, default_to = self._default_date_range()
@@ -787,27 +789,38 @@ class TransitSearchService:
         )
         lifetime_to = self._add_years(lifetime_from, lifetime_years) if lifetime_from is not None else None
         default_clock = table_event_clock(chart_snapshot_service.options)
+        initial_obj = catalog.get(initial_significator_id) if initial_significator_id else None
         initial_id = (
             initial_significator_id
-            if initial_significator_id in catalog.objects_by_id
+            if initial_obj is not None and getattr(initial_obj, "unsupported_reason", None) is None
             else None
         )
         initial_technique_ids = self._valid_techniques(initial_techniques)
         opts = chart_snapshot_service.options
         saved_techniques = self._valid_techniques(getattr(opts, "search_techniques", []))
         saved_aspects = self._valid_aspects(getattr(opts, "search_aspects", []))
+        # Saved choices an untimed chart cannot compute stay saved but are not
+        # offered for it (catalog.unsupported_reason).
         saved_promittors = [
             oid
             for oid in getattr(opts, "search_promittor_ids", [])
-            if oid in catalog.objects_by_id
+            if oid in catalog.objects_by_id and catalog.unsupported_reason(oid) is None
         ]
         saved_significators = [
             oid
             for oid in getattr(opts, "search_significator_ids", [])
-            if oid in catalog.objects_by_id
+            if oid in catalog.objects_by_id and catalog.unsupported_reason(oid) is None
         ]
         standard_promittors = self._standard_promittor_ids(catalog)
         standard_significators = self._standard_significator_ids(catalog)
+        # A fresh Search starts from the shared list default, as its Default
+        # buttons and Reset filters do.
+        default_promittor_set = searchcatalog.list_default_point_ids(
+            self._transit_role_ids(catalog, "promittor"), moon=False,
+        )
+        default_significator_set = searchcatalog.list_default_point_ids(
+            self._transit_role_ids(catalog, "significator"),
+        )
         has_saved_state = self._search_has_saved_state()
         saved_range = self._saved_date_range() if has_saved_state else None
         if initial_id:
@@ -819,7 +832,7 @@ class TransitSearchService:
             default_significators = (
                 saved_significators
                 if has_saved_state
-                else standard_significators
+                else default_significator_set
             )
             default_techniques = (
                 saved_techniques
@@ -829,16 +842,23 @@ class TransitSearchService:
             default_promittors = (
                 saved_promittors
                 if has_saved_state
-                else standard_promittors
+                else default_promittor_set
             )
             default_aspects = (
                 saved_aspects
                 if has_saved_state
                 else list(MAJOR_ASPECTS)
             )
+        # Clock-bound techniques an untimed chart cannot run are listed (greyed
+        # with their reason) but never part of its defaults.
+        unavailable_techniques = searchbackend.unsupported_search_techniques(chrt)
+        default_techniques = [
+            technique for technique in default_techniques
+            if technique not in unavailable_techniques
+        ]
         initial_obj = catalog.get(initial_id) if initial_id else None
         return {
-            "title": mtexts.txts.get("Search", "Search"),
+            "title": mtexts.txts.get("CalendarAndSearch", "Calendar & Search"),
             "sourceName": getattr(chrt, "name", "") or "Radix",
             "lifetimeFrom": lifetime_from.isoformat() if lifetime_from is not None else None,
             "lifetimeTo": lifetime_to.isoformat() if lifetime_from is not None else None,
@@ -853,13 +873,14 @@ class TransitSearchService:
             "initialSignificatorGlyph": self._object_glyph(initial_obj),
             "initialSignificatorGlyphFont": self._object_glyph_font(initial_obj),
             "objects": [self._object_payload(obj) for obj in catalog.objects],
-            "techniques": self._technique_payloads(),
+            "techniques": self._technique_payloads(chrt),
             "promittorIds": catalog.promittor_ids[:],
             "significatorIds": catalog.significator_ids[:],
             "builtinSignificatorIds": catalog.builtin_significator_ids[:],
             "partIds": catalog.part_ids[:],
             "aspects": self._aspect_payloads(),
             "presets": {
+                "transitCalendar": self._transit_calendar_ids(catalog, point_options or opts),
                 "aspects": {
                     "all": [aspect_id for aspect_id, _idx, _both, _label in searchbackend.ASPECT_DEFS],
                     "standard": list(MAJOR_ASPECTS),
@@ -874,9 +895,7 @@ class TransitSearchService:
                     "standard": standard_promittors,
                     "planets": self._planetary_promittor_ids(catalog),
                     "core7": self._classical_promittor_ids(catalog),
-                    "listDefault": searchcatalog.list_default_point_ids(
-                        self._transit_role_ids(catalog, "promittor"), moon=False,
-                    ),
+                    "listDefault": default_promittor_set[:],
                     "clear": [],
                 },
                 "significators": {
@@ -884,9 +903,7 @@ class TransitSearchService:
                     "builtins": catalog.builtin_significator_ids[:],
                     "planets": self._planetary_significator_ids(catalog),
                     "fixedStars": self._fixed_star_significator_ids(catalog),
-                    "listDefault": searchcatalog.list_default_point_ids(
-                        self._transit_role_ids(catalog, "significator"),
-                    ),
+                    "listDefault": default_significator_set[:],
                     "clear": [],
                 },
             },
@@ -954,7 +971,7 @@ class TransitSearchService:
 
         limit = self._result_limit(payload)
         if persist:
-            self._persist_search_options(query, start_date, end_date, payload)
+            self._persist_search_options(query, start_date, end_date, payload, catalog=catalog)
 
         rows, truncated = searchbackend.search(
             catalog, chrt, query, start_date, end_date, limit
@@ -1113,6 +1130,7 @@ class TransitSearchService:
                 cursor_minimum_date or start_date,
                 cursor_maximum_date or end_date,
                 payload,
+                catalog=catalog,
             )
         if query.get_combination_count() == 0:
             job.update(
@@ -1546,7 +1564,7 @@ class TransitSearchService:
         query.set_lunation_orb(payload.get("lunationOrb", 3.0))
         start_date = self._parse_date(payload.get("fromDate")) or datetime.date.today()
         end_date = self._parse_date(payload.get("toDate")) or start_date
-        self._persist_search_options(query, start_date, end_date, payload)
+        self._persist_search_options(query, start_date, end_date, payload, catalog=catalog)
         return {"ok": True}
 
     def update_default_range(
@@ -1754,7 +1772,7 @@ class TransitSearchService:
 
     @staticmethod
     def _valid_techniques(ids: Any) -> list[str]:
-        valid = {technique_id for technique_id, _key, _label in TECHNIQUE_DEFS}
+        valid = {technique_id for technique_id, _key in TECHNIQUE_DEFS}
         out: list[str] = []
         for raw in list(ids or []):
             technique_id = str(raw)
@@ -1772,11 +1790,21 @@ class TransitSearchService:
             return motion
         return ""
 
-    def _technique_payloads(self) -> list[dict[str, Any]]:
-        return [
-            {"id": technique_id, "label": mtexts.txts.get(key, label)}
-            for technique_id, key, label in TECHNIQUE_DEFS
-        ]
+    def _technique_payloads(self, chrt=None) -> list[dict[str, Any]]:
+        unavailable = searchbackend.unsupported_search_techniques(chrt) if chrt is not None else {}
+        payloads = []
+        for technique_id, key in TECHNIQUE_DEFS:
+            item = {"id": technique_id, "label": mtexts.txts[key]}
+            reason = unavailable.get(technique_id)
+            if reason is not None:
+                # The shared untimed shape (untimed_chart.unavailable_payload).
+                item.update({
+                    "unavailable": True,
+                    "reason": reason,
+                    "reasonKey": untimed_chart.UNAVAILABLE_KEY,
+                })
+            payloads.append(item)
+        return payloads
 
     def _aspect_payloads(self) -> list[dict[str, Any]]:
         return [
@@ -2246,6 +2274,28 @@ class TransitSearchService:
         ]
 
     @staticmethod
+    def _transit_calendar_ids(catalog: searchcatalog.SearchCatalog, opts: Any) -> list[str]:
+        """Sun..Pluto without the Moon, minus the modern planets the user has switched off."""
+        modern = {
+            astrology.SE_URANUS: chart.Chart.TRANSURANUS,
+            astrology.SE_NEPTUNE: chart.Chart.TRANSNEPTUNE,
+            astrology.SE_PLUTO: chart.Chart.TRANSPLUTO,
+        }
+        flags = getattr(opts, "transcendental", None)
+        out: list[str] = []
+        for obj in catalog.objects:
+            idx = obj.planet_index
+            if idx is None or not (astrology.SE_SUN <= idx <= astrology.SE_PLUTO) or idx == astrology.SE_MOON:
+                continue
+            if not (obj.can_promittor and obj.can_significator):
+                continue
+            slot = modern.get(idx)
+            if slot is not None and flags is not None and not flags[slot]:
+                continue
+            out.append(obj.id)
+        return out
+
+    @staticmethod
     def _planetary_promittor_ids(catalog: searchcatalog.SearchCatalog) -> list[str]:
         out: list[str] = []
         for oid in catalog.promittor_ids:
@@ -2293,6 +2343,26 @@ class TransitSearchService:
             and catalog.get(oid).family == searchcatalog.SearchObject.FAMILY_FIXED_STAR
         ]
 
+    @staticmethod
+    def _with_kept_unsupported(
+        catalog: Optional[searchcatalog.SearchCatalog],
+        ids: list[str],
+        saved: Any,
+    ) -> list[str]:
+        """*ids* plus the saved choices *catalog*'s chart cannot compute.
+
+        An untimed chart drops its angles, cusps and Lots from a run; saving
+        that run must not rewrite the global selection for timed charts.
+        """
+        out = list(ids)
+        if catalog is None:
+            return out
+        for oid in list(saved or []):
+            oid = str(oid)
+            if oid not in out and catalog.unsupported_reason(oid) is not None:
+                out.append(oid)
+        return out
+
     def _search_has_saved_state(self) -> bool:
         opts = chart_snapshot_service.options
         return bool(getattr(opts, "search_has_saved_state", False) or self._has_saved_search_state)
@@ -2303,12 +2373,25 @@ class TransitSearchService:
         start_date: datetime.date,
         end_date: datetime.date,
         payload: dict[str, Any],
+        *,
+        catalog: Optional[searchcatalog.SearchCatalog] = None,
     ) -> None:
         opts = chart_snapshot_service.options
-        opts.search_techniques = query.techniques[:]
+        unavailable_techniques = (
+            searchbackend.unsupported_search_techniques(getattr(catalog, "chart", None))
+            if catalog is not None else {}
+        )
+        opts.search_techniques = query.techniques[:] + [
+            technique for technique in list(getattr(opts, "search_techniques", []) or [])
+            if technique in unavailable_techniques and technique not in query.techniques
+        ]
         opts.search_aspects = query.aspects[:]
-        opts.search_promittor_ids = query.promittor_ids[:]
-        opts.search_significator_ids = query.significator_ids[:]
+        opts.search_promittor_ids = self._with_kept_unsupported(
+            catalog, query.promittor_ids, getattr(opts, "search_promittor_ids", []),
+        )
+        opts.search_significator_ids = self._with_kept_unsupported(
+            catalog, query.significator_ids, getattr(opts, "search_significator_ids", []),
+        )
         opts.search_sign_changes = bool(query.include_sign_changes)
         opts.search_promittor_motion = query.promittor_motion_filter
         opts.search_significator_motion = query.significator_motion_filter

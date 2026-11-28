@@ -53,6 +53,7 @@ export function PlaceSearchField({
   placeholder,
   ariaLabel,
   inputClassName,
+  disabled,
 }: {
   value: string;
   onValueChange: (text: string) => void;
@@ -61,6 +62,7 @@ export function PlaceSearchField({
   placeholder: string;
   ariaLabel: string;
   inputClassName: string;
+  disabled?: boolean;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -205,6 +207,7 @@ export function PlaceSearchField({
         value={value}
         placeholder={placeholder}
         aria-label={ariaLabel}
+        disabled={disabled}
         aria-busy={picking || undefined}
         role="combobox"
         aria-expanded={open}

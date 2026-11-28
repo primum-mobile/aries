@@ -43,7 +43,9 @@ class WorkbenchState(BaseModel):
     view: Literal["list", "search"] = "list"
     listSort: SortState = Field(default_factory=lambda: SortState(column="lastOpened", ascending=False))
     collectionPaths: list[str] | None = None
+    expandedCollectionPaths: list[str] = []
     collectionDrawerOpen: bool = False
+    tagDrawerOpen: bool = False
     stationWindowDays: str = "2"
     placements: list[PlacementState] = Field(default_factory=lambda: [PlacementState()])
     aspects: list[AspectState] = Field(default_factory=lambda: [AspectState()])

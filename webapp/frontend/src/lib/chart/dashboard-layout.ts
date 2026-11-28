@@ -53,6 +53,12 @@ export type DashboardLayoutInput = {
   horizontal?: boolean;
   /** Moon list value rows (six; five without the mansion row). */
   moonRows?: number;
+  /** Biwheel: the square cross grid (inner rows × outer columns) replaces every module. */
+  cross?: { inner: number; outer: number };
+  /** Cross grid placement (dev panel side; design-round options). */
+  crossOptions?: CrossLayoutOptions;
+  /** A second chart-data block (a composite's other person) in the bottom-right corner. */
+  otherData?: boolean;
 };
 
 export type DashboardScaleKind = "bar" | "folded-bar" | "strip";
@@ -70,6 +76,8 @@ export type DashboardLayout = {
   moon: DashRect | null;
   /** Painted wheel envelope (outer labels included). */
   wheel: { cx: number; cy: number; r: number } | null;
+  /** Biwheel cross grid: its box (caption band included), cell, caption band, and whether orbs fit. */
+  cross?: { box: DashRect; cell: number; caption: number; orbs: boolean };
 };
 
 /** Grid cell range over the short-side ramp. */
@@ -261,7 +269,9 @@ function rectDist(p: Pt, r: DashRect): number {
   return Math.hypot(dx, dy);
 }
 
-type Obstacle = { rect: DashRect } | { poly: Pt[] };
+/** `reach`: the obstacle may come this share of the circle's radius closer
+ * (the wheel's outer-label band, whose labels shorten against it). */
+type Obstacle = ({ rect: DashRect } | { poly: Pt[] }) & { reach?: number; gap?: number };
 type Circle = { cx: number; cy: number; r: number };
 
 const DIRECTIONS = Array.from({ length: 16 }, (_, i) => [Math.cos((i * Math.PI) / 8), Math.sin((i * Math.PI) / 8)] as const);
@@ -282,8 +292,9 @@ export function solveWheelCircle(W: number, H: number, obstacles: readonly Obsta
   const clearance = (x: number, y: number) => {
     let f = Math.min(x, W - x, y, H - y);
     for (const o of obstacles) {
-      const d = ("rect" in o ? rectDist({ x, y }, o.rect) : polyDist({ x, y }, o.poly)) - gap;
-      if (d < f) f = d;
+      const d = ("rect" in o ? rectDist({ x, y }, o.rect) : polyDist({ x, y }, o.poly)) - (o.gap ?? gap);
+      const r = o.reach ? d / (1 - o.reach) : d;
+      if (r < f) f = r;
     }
     return f;
   };
@@ -384,12 +395,27 @@ export function solveWheelCircle(W: number, H: number, obstacles: readonly Obsta
 }
 
 /**
+ * The largest circle centred at (cx, cy) inside `W × H` that clears every
+ * obstacle by its gap (the plain wheel's centred placement, for dashboards
+ * whose wheel stays in the middle).
+ */
+function centredWheelCircle(W: number, H: number, obstacles: readonly Obstacle[], gap: number, cx: number, cy: number): Circle | null {
+  let r = Math.min(cx, W - cx, cy, H - cy);
+  for (const o of obstacles) {
+    const d = ("rect" in o ? rectDist({ x: cx, y: cy }, o.rect) : polyDist({ x: cx, y: cy }, o.poly)) - (o.gap ?? gap);
+    r = Math.min(r, o.reach ? d / (1 - o.reach) : d);
+  }
+  return r < MIN_WHEEL ? null : { cx, cy, r };
+}
+
+/**
  * Boxes the modules occupy, as outer-label obstacles: the grid as one box per
  * staircase row (its empty diagonal, where the wheel nests, stays free), then
  * the declination scale and the Moon list.
  */
 export function dashboardModuleBoxes(layout: DashboardLayout): DashRect[] {
   const boxes: DashRect[] = [];
+  if (layout.cross) boxes.push(layout.cross.box);
   if (layout.grid) {
     const { left, bottom, size } = layout.grid;
     const c = layout.cell;
@@ -411,6 +437,8 @@ function layoutKey(input: DashboardLayoutInput): string {
     Number(input.modules.aspectGrid), Number(input.modules.declination), Number(input.modules.moon), Number(Boolean(input.gridLarge)), Number(input.mirrored), Number(Boolean(input.horizontal)), input.moonRows ?? 6,
     box(input.corners.topLeft), box(input.corners.topRight),
     ...(input.obstacles ?? []).map(box),
+    input.cross ? `x${input.cross.inner}x${input.cross.outer}` : "-",
+    JSON.stringify(input.crossOptions ?? null), Number(Boolean(input.otherData)),
   ].join("|");
 }
 
@@ -449,7 +477,108 @@ type Kind = "bar" | "strip";
 type MoonSlot = "topLeft" | "bottomRight";
 type Placement = { grid: Pt[] | null; gridTop: number; scale: DashRect | null; moon: DashRect | null; barMin: number };
 
+/** Name band above the column glyphs and beside the row glyphs, in module text sizes: the names' ink, no more. */
+const CROSS_CAPTION_PER_TEXT = 1.2;
+/** The cross grid shrinks to this cell before the wheel gives way (decision 2026-11-26, Fit). */
+export const CROSS_MIN_CELL = 16;
+/** Orbs show while the cross cell is at least this share of the dashboard cell (not the larger grid's cell). */
+const CROSS_ORB_CELL_SHARE = 0.9;
+
+/** Cross grid box for a cell size: caption band, one header cell, then the cells. */
+export function crossGridSize(cell: number, text: number, inner: number, outer: number) {
+  const caption = Math.round(text * CROSS_CAPTION_PER_TEXT);
+  return { caption, w: caption + cell + outer * cell, h: caption + cell + inner * cell };
+}
+
+/** Cross grid placement options (design rounds; the app uses the defaults). */
+export type CrossLayoutOptions = {
+  /** Bottom corner the grid sits in. */
+  side?: "left" | "right";
+  /** Largest cell, as a share of the dashboard cell (1: never above it). */
+  growTo?: number;
+  /** Share of the best wheel radius (beside the triangle grid) the wheel may give for a larger grid. */
+  give?: number;
+  /** Share of the wheel's radius by which it may reach toward the grid: part of
+   * its outer-label band (between rim and envelope), whose labels shorten there. */
+  reach?: number;
+};
+const CROSS_DEFAULTS: Required<CrossLayoutOptions> = { side: "right", growTo: 1, give: 0, reach: 0 };
+
+/**
+ * Biwheel: the wheel sits centred in the pane, as a plain wheel does, between
+ * the title band and the bottom edge, as large as the corner text allows (the
+ * inner chart's data top left, one line longer for the house system; the
+ * other chart's data in the bottom corner opposite the grid). The grid takes
+ * its bottom corner at the largest whole-pixel cell, up to `growTo` × the
+ * dashboard cell, that keeps that wheel at least (1 − `give`) × its size; it
+ * reserves its painted ink only (no gap). Below `CROSS_MIN_CELL` the grid
+ * stays at that floor and the wheel gives way.
+ */
+function computeCrossLayout(input: DashboardLayoutInput, cross: { inner: number; outer: number }, options: CrossLayoutOptions = {}): DashboardLayout {
+  const { side, growTo, give, reach } = { ...CROSS_DEFAULTS, ...options };
+  const { width: W, height: H, inset, corners } = input;
+  const c = dashboardCell(W, H);
+  // The cross grid's size comes from the space (Fit); "larger grid" is a radix setting.
+  const base = Math.round(c);
+  const gap = c * GAP_PER_CELL;
+  const text = dashboardTextSize(W, H);
+  const info = corners.topLeft;
+  // Top left: identity (5 lines) and the house system; the other identity bottom, opposite the grid.
+  const topLeft = info ? { ...info, h: info.h * 6 / 5 } : null;
+  const otherData = info ? { x: side === "right" ? inset : W - inset - info.w, y: H - inset - info.h, w: info.w, h: info.h } : null;
+  const blocks = [topLeft, corners.topRight, otherData, ...(input.obstacles ?? [])]
+    .filter((b): b is DashRect => Boolean(b && b.w > 0 && b.h > 0));
+  const fixed: Obstacle[] = blocks.map((rect) => ({ rect }));
+  const band = Math.max(0, ...(input.obstacles ?? []).map((b) => b.y + b.h));
+  const cx = W / 2;
+  const cy = (band + H) / 2;
+  const boxFor = (cell: number): DashRect => {
+    const size = crossGridSize(cell, text, cross.inner, cross.outer);
+    return { x: side === "right" ? W - inset - size.w : inset, y: H - inset - size.h, w: size.w, h: size.h };
+  };
+  // The grid reserves its painted ink only: the wheel may meet it with no gap.
+  // The wheel stays centred across; it rises from the pane's middle only as
+  // far as a grid below it needs (narrow panes), to the middle of the space above.
+  const wheelFor = (cell: number) => {
+    const box = boxFor(cell);
+    const obstacles: Obstacle[] = [...fixed, { rect: box, reach, gap: 0 }];
+    const highest = Math.min(cy, (band + box.y) / 2);
+    let best: Circle | null = null;
+    for (let i = 0; i <= 16; i += 1) {
+      const circle = centredWheelCircle(W, H, obstacles, gap, cx, cy - (cy - highest) * (i / 16));
+      if (circle && (!best || circle.r > best.r + 0.01)) best = circle;
+    }
+    return best;
+  };
+  const reference = centredWheelCircle(W, H, fixed, gap, cx, cy)?.r ?? 0;
+  const target = reference * (1 - give) - 0.5;
+  // The grid stays one gap clear of the corner text, the title band and the surface.
+  const clear = (box: DashRect) => box.x >= inset - 0.5 && box.x + box.w <= W - inset + 0.5 && box.y >= inset
+    && blocks.every((b) => box.x >= b.x + b.w + gap || box.x + box.w + gap <= b.x || box.y >= b.y + b.h + gap || box.y + box.h + gap <= b.y);
+  const fits = (cell: number) => clear(boxFor(cell)) && (wheelFor(cell)?.r ?? 0) >= target;
+  const floor = Math.min(base, CROSS_MIN_CELL);
+  let lo = floor;
+  let hi = Math.max(base, Math.floor(base * growTo));
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (fits(mid)) lo = mid; else hi = mid - 1;
+  }
+  const box = boxFor(lo);
+  return {
+    cell: lo,
+    gap,
+    glyph: c * SCALE_GLYPH_PER_CELL,
+    text,
+    grid: null,
+    scale: null,
+    moon: null,
+    wheel: wheelFor(lo),
+    cross: { box, cell: lo, caption: crossGridSize(lo, text, cross.inner, cross.outer).caption, orbs: lo >= c * CROSS_ORB_CELL_SHARE },
+  };
+}
+
 function computeDashboardLayout(input: DashboardLayoutInput): DashboardLayout {
+  if (input.cross && input.modules.aspectGrid) return computeCrossLayout(input, input.cross, input.crossOptions);
   const { width: W, height: H, inset, corners, modules } = input;
   const c = dashboardCell(W, H);
   const gridCell = c * (input.gridLarge ? 1.2 : 1);
@@ -465,7 +594,11 @@ function computeDashboardLayout(input: DashboardLayoutInput): DashboardLayout {
   const moonH = moonListHeight(text, input.moonRows ?? 6);
   const gx = inset;
   const gridBottom = H - inset;
-  const fixed: Obstacle[] = [corners.topLeft, corners.topRight, ...(input.obstacles ?? [])]
+  // A composite's second identity sits bottom right, the size of the top-left reservation.
+  const otherData = input.otherData && corners.topLeft
+    ? { x: W - inset - corners.topLeft.w, y: H - inset - corners.topLeft.h, w: corners.topLeft.w, h: corners.topLeft.h }
+    : null;
+  const fixed: Obstacle[] = [corners.topLeft, corners.topRight, otherData, ...(input.obstacles ?? [])]
     .filter((b): b is DashRect => Boolean(b && b.w > 0 && b.h > 0))
     .map((rect) => ({ rect }));
   const columnTop = Math.max(...[corners.topRight, corners.topLeft].map((b) => (b ? b.y + b.h : 0))) + gap;

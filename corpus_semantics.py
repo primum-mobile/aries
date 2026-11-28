@@ -103,6 +103,23 @@ SEMANTIC_ALLOWED_VALUES = {
     "dignity_frame": DIGNITY_FRAMES,
     "solar_condition_profile": SOLAR_CONDITION_PROFILES,
 }
+# Source-frame doctrine a pack may declare in its ``[semantics]`` table but
+# which is not a comparative-lens dimension: user profiles cannot select it,
+# and any concrete comparative lens leaves the pack's own frame, so the field
+# then reverts to the engine behaviour.  ``perfection_policy`` decides whether
+# a present application still perfects after either body changes sign
+# (``lilly_across_sign``, as Lilly counts it in his worked figures) or stops
+# at the boundary the rule authored (``authored_boundary``).
+PERFECTION_POLICIES = frozenset({
+    "authored_boundary", "lilly_across_sign", "profile", "inherit",
+})
+SOURCE_DOCTRINE_FIELDS = ("perfection_policy",)
+SOURCE_DOCTRINE_ALLOWED_VALUES = {
+    "perfection_policy": PERFECTION_POLICIES,
+}
+PACK_SEMANTIC_ALLOWED_VALUES = {
+    **SEMANTIC_ALLOWED_VALUES, **SOURCE_DOCTRINE_ALLOWED_VALUES,
+}
 STATE_FILENAME = "corpus_semantics.json"
 # Fresh installs judge each pack by its own declared doctrine (house frame,
 # orbs, dignities); comparative lenses such as "quadrant" are an opt-in.
@@ -262,6 +279,10 @@ def resolve(rule_args, user_profile, pack_default, engine_default=None) -> dict:
                     and field in selected
                     and _concrete_semantic(selected[field])):
                 resolved[field] = selected[field]
+        if any(_concrete_semantic(selected.get(field))
+               for field in SEMANTIC_FIELDS):
+            for field in SOURCE_DOCTRINE_FIELDS:
+                resolved.pop(field, None)
     # A fixed policy is a claim that an authored number exists.  Function
     # signature defaults are implementation conveniences, not source data;
     # materialise ``None`` so degree evaluators fail closed when neither the
@@ -300,7 +321,8 @@ def resolve_predicate_args(
         return resolved
     inherited = {
         field: resolved[field]
-        for field in SEMANTIC_FIELDS if field in resolved
+        for field in (*SEMANTIC_FIELDS, *SOURCE_DOCTRINE_FIELDS)
+        if field in resolved
     }
     normalized = []
     for raw in conditions:

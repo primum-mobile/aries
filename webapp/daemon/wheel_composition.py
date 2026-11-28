@@ -84,51 +84,101 @@ def validate_compositions(value):
     return result
 
 
+# Houses, terms and decans: the three rings whose on/off is a chart display
+# choice (menus, shortcuts). Three tiers decide what the chart draws for the
+# wheel type on screen: the user's own choice for that wheel type (sparse,
+# daemon-owned ``opts.wheel_ring_choices``), else the active theme's base
+# value (its ring ``enabled``), else the shipped factory wheel. The legacy
+# ``houses``/``showterms``/``showdecans`` options are no longer read.
+DISPLAY_RINGS = ('houses', 'terms', 'decans')
+# Request field names the menus, shortcuts and Settings still send.
+DISPLAY_RING_FIELDS = {'houses': 'houses', 'showterms': 'terms', 'showdecans': 'decans'}
+
+
+def active_layout(opts):
+    """The wheel type on screen."""
+    try:
+        theme = int(getattr(opts, 'theme', 0))
+    except (TypeError, ValueError):
+        theme = 0
+    return PROFILES[max(0, min(len(PROFILES) - 1, theme))]
+
+
+def normalize_ring_choices(value):
+    """Sparse ``{layout: {ring: bool}}``; anything else is dropped."""
+    result = {}
+    if not isinstance(value, dict):
+        return result
+    for layout, flags in value.items():
+        if layout not in PROFILES or not isinstance(flags, dict):
+            continue
+        kept = {kind: flag for kind, flag in flags.items() if kind in DISPLAY_RINGS and type(flag) is bool}
+        if kept:
+            result[layout] = kept
+    return result
+
+
+def ring_choices(opts):
+    return normalize_ring_choices(getattr(opts, 'wheel_ring_choices', None))
+
+
+def base_composition(opts, layout):
+    """The theme's wheel for ``layout`` as published (factory when none)."""
+    stored = (getattr(opts, 'wheel_compositions', None) or {}).get(layout)
+    return stored if stored is not None else factory_wheel_composition(layout)
+
+
+def ring_drawable(composition, layout, kind):
+    """Whether ``layout``'s wheel can draw ``kind`` at all."""
+    spec = ARCHETYPES[kind]
+    return (composition['projection'] in spec['projections'] and layout in spec['layouts']
+            and any(ring['archetypeId'] == kind for ring in composition['rings']))
+
+
+def resolve_display_rings(opts, layout=None, composition=None):
+    """What the chart draws for houses, terms and decans on ``layout``.
+
+    Pure: the user's choice, else the theme's base value, ANDed with what the
+    wheel type can draw. Biwheels, exports, menus and tables all read this.
+    """
+    layout = layout or active_layout(opts)
+    composition = composition if composition is not None else base_composition(opts, layout)
+    choices = ring_choices(opts).get(layout, {})
+    base = {ring['archetypeId']: bool(ring['enabled']) for ring in composition['rings']}
+    return {kind: bool(choices.get(kind, base.get(kind, False))) and ring_drawable(composition, layout, kind)
+            for kind in DISPLAY_RINGS}
+
+
+def display_ring_availability(opts, layout=None):
+    layout = layout or active_layout(opts)
+    composition = base_composition(opts, layout)
+    return {kind: ring_drawable(composition, layout, kind) for kind in DISPLAY_RINGS}
+
+
+def with_ring_choice(choices, layout, kind, value):
+    """``choices`` with one choice set (bool) or cleared (None); a new dict."""
+    result = {key: dict(flags) for key, flags in normalize_ring_choices(choices).items()}
+    flags = result.setdefault(layout, {})
+    if value is None:
+        flags.pop(kind, None)
+    else:
+        flags[kind] = bool(value)
+    if not flags:
+        result.pop(layout, None)
+    return result
+
+
 def effective_composition(opts, profile=None):
-    profile = profile or PROFILES[max(0, min(4, int(getattr(opts, 'theme', 0))))]
-    stored = getattr(opts, 'wheel_compositions', {}).get(profile)
-    composition = deepcopy(stored) if stored is not None else builtin_composition(
-        profile, terms=bool(getattr(opts, 'showterms', False)),
-        decans=bool(getattr(opts, 'showdecans', False)), houses=bool(getattr(opts, 'houses', True)))
-    if getattr(opts, 'wheel_presets_active', False):
-        for ring in composition['rings']:
-            field = {'terms': 'showterms', 'decans': 'showdecans', 'houses': 'houses'}.get(ring['archetypeId'])
-            if field:
-                ring['enabled'] = bool(getattr(opts, field, field == 'houses')) and composition['projection'] in ARCHETYPES[ring['archetypeId']]['projections']
+    """The wheel the chart draws: the theme's rings with the three display
+    rings resolved through :func:`resolve_display_rings`."""
+    profile = profile or active_layout(opts)
+    composition = deepcopy(base_composition(opts, profile))
+    resolved = resolve_display_rings(opts, profile, composition)
+    for ring in composition['rings']:
+        if ring['archetypeId'] in resolved:
+            ring['enabled'] = resolved[ring['archetypeId']]
     return composition
 
 
 def all_compositions(opts):
     return {profile: effective_composition(opts, profile) for profile in PROFILES}
-
-
-def sync_display_flags(opts, fields):
-    """Existing display shortcuts and Settings edit the same ring membership."""
-    if getattr(opts, 'wheel_presets_active', False):
-        return  # Visibility is applied to the snapshot copy, never the design.
-    profile = PROFILES[max(0, min(4, int(getattr(opts, 'theme', 0))))]
-    saved = getattr(opts, 'wheel_compositions', {}).get(profile)
-    if saved is None:
-        return
-    for field, kind in (('showterms', 'terms'), ('showdecans', 'decans'), ('houses', 'houses')):
-        if field not in fields:
-            continue
-        for ring in saved['rings']:
-            if ring['archetypeId'] == kind:
-                enabled = bool(fields[field]) and saved['projection'] in ARCHETYPES[kind]['projections']
-                if ring['enabled'] != enabled:
-                    saved['customized'] = True
-                ring['enabled'] = enabled
-
-
-def sync_legacy_display_flags(opts):
-    """Keep existing display controls and shortcut toggles on canonical membership."""
-    if getattr(opts, 'wheel_presets_active', False):
-        return
-    profile = PROFILES[max(0, min(4, int(getattr(opts, 'theme', 0))))]
-    saved = getattr(opts, 'wheel_compositions', {}).get(profile)
-    if saved is None:
-        return
-    enabled = {ring['archetypeId'] for ring in saved['rings'] if ring['enabled']}
-    for field, kind in (('showterms', 'terms'), ('showdecans', 'decans'), ('houses', 'houses')):
-        setattr(opts, field, kind in enabled)

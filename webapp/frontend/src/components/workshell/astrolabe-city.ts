@@ -6,11 +6,9 @@
  * equidistant (astrolabe design tuner, development builds only).
  *
  * The city panorama wraps round the plate horizon: picture x is bearing,
- * picture y is altitude, its horizon line on the plate horizon. The globe
- * pictures are two hemisphere discs each: a world map (each place under its
- * own zenith, as the polar plate's world layer) or a star chart (riding the
- * rete). Each plate pixel is taken back through the plate's projection to the
- * sky, then to the picture's own coordinates, sampled and quantized to one bit
+ * picture y is altitude, its horizon line on the plate horizon. Each plate pixel
+ * is taken back through the plate's projection to the sky, then to the picture's
+ * own coordinates, sampled and quantized to one bit
  * or three levels, coloured with two theme tokens (the middle level is their
  * OKLab mix). Assets and calibration: public/astrolabe/README.md.
  *
@@ -27,8 +25,10 @@
 
 import Color from "colorjs.io";
 import { OBSERVER_HEIGHTS, OBSERVER_ANCHORS, OBSERVER_FOOT, type ObserverPosition, type ObserverFrame } from "./astrolabe-observers";
-import type { AstrolabeProjection } from "@/lib/daemon/client";
+import type { AstrolabeViewProjection } from "@/lib/daemon/client";
 import type { Layout } from "./astrolabe-canvas";
+import { MILLER_ASPECT, MILLER_POLE } from "./astrolabe-miller-projection";
+import { ASTROLABE_GRAIN_TILE_SIZE, astrolabeGrainTile } from "./astrolabe-city-grain";
 
 /** A horizon panorama: picture x is bearing, picture y is altitude. */
 export type CityPanorama = {
@@ -48,6 +48,12 @@ export type CityPanorama = {
   /** Beyond the printed width only the mirrored ground below the horizon is
    * drawn: a city's mirrored hills would rise into the sky. */
   groundBeyond?: boolean;
+  /** On the Miller plate the picture is lowered a fixed share of the
+   * projection's height, so its bottom edge is the projection's lower edge
+   * (altitude -90°, the lower frame), and the tuned lift (`millerLift`) raises
+   * it from there; else its horizon line stays on the plate horizon.
+   * Decoration only: no astronomy moves. */
+  millerLiftable?: boolean;
 };
 
 /**
@@ -68,6 +74,7 @@ const PANORAMAS = {
     // fine picture are blank or pale.
     printed: [10 / 7200, 1 - 17 / 7200],
     groundBeyond: true,
+    millerLiftable: true,
   },
   naarden: {
     src: "/astrolabe/hollar-naarden.webp",
@@ -86,75 +93,11 @@ const PANORAMAS = {
   },
 } as const satisfies Record<string, CityPanorama>;
 
-/** One hemisphere disc of a globe picture, in texture px. */
-type GlobeDisc = {
-  centre: readonly [number, number];
-  /** Screen angle (deg, y down) of picture longitude 0. */
-  turn: number;
-  /** +1 when longitude runs clockwise in the picture, -1 counterclockwise. */
-  direction: 1 | -1;
-  /** Radii of the polar distances in `knots`; stereographic discs use only the last (90°). */
-  radius: readonly [number, number, number];
-  /** Largest polar distance (deg) the disc's picture is used for. */
-  zetaMax: number;
-};
+export { PANORAMAS as ASTROLABE_CITY_PANORAMAS };
 
-type GlobePicture = {
-  src: string;
-  /** The same picture at twice the resolution, drawn from FINE_FROM_ZOOM on. */
-  fineSrc?: string;
-  /** Grey picture without alpha, uploaded as one channel (a quarter of the GPU memory). */
-  grey?: boolean;
-  /** Pixel frame of the calibration below (the largest level's size). */
-  size: readonly [number, number];
-  /** earth: terrestrial longitude/latitude; sky: J2000 ecliptic longitude/latitude. */
-  frame: "earth" | "sky";
-  /** knots: radius piecewise linear in polar distance through `knots` (deg); stereographic: radius[2]·tan(ζ/2). */
-  law: "knots" | "stereographic";
-  knots: readonly [number, number, number];
-  /** Picture longitude minus true longitude (earth frame). */
-  lonOffset: number;
-  north: GlobeDisc;
-  south: GlobeDisc;
-};
+export type CityPicture = keyof typeof PANORAMAS;
+export const ASTROLABE_CITY_PICTURES = Object.keys(PANORAMAS) as CityPicture[];
 
-/**
- * Globe pictures, calibrated from the prints themselves (README).
- * Monte: one north-polar equidistant disc out to the South Pole, the polar
- * plate's own projection. Pole and scale fitted to its equator and Capricorn
- * circles (1° = 22.68 px); longitude registered on Italy (Corsica, Sicily),
- * so the map's long Mediterranean puts Iberia west and the Levant east.
- * Dürer: polar stereographic about the ecliptic poles, fitted to bright
- * stars (Vega, Arcturus, Capella, Deneb, Altair, Polaris; Sirius, Rigel,
- * Betelgeuse, Canopus, Procyon, Alphard, Diphda) to 16 / 20 px rms.
- */
-const GLOBES = {
-  monte: {
-    src: "/astrolabe/monte-1587.webp",
-    fineSrc: "/astrolabe/monte-1587-fine.webp",
-    grey: true,
-    size: [8192, 8192],
-    frame: "earth",
-    law: "knots",
-    knots: [60, 120, 180],
-    lonOffset: 0,
-    north: { centre: [4096, 4096], turn: 66.1, direction: -1, radius: [1360.85, 2721.7, 4082.54], zetaMax: 180 },
-    // A single disc: the south one is never used.
-    south: { centre: [4096, 4096], turn: 0, direction: 1, radius: [1, 1, 1], zetaMax: -1 },
-  },
-  durer: {
-    src: "/astrolabe/durer-1515.webp",
-    size: [4909, 2866],
-    frame: "sky",
-    law: "stereographic",
-    knots: [0, 0, 90],
-    lonOffset: 0,
-    north: { centre: [1241.55, 1591.65], turn: 315.78, direction: -1, radius: [0, 0, 1064.7], zetaMax: 110.8 },
-    south: { centre: [3824.33, 1084.95], turn: -144.62, direction: 1, radius: [0, 0, 1094.03], zetaMax: 90 },
-  },
-} as const satisfies Record<string, GlobePicture>;
-
-export type CityPicture = keyof typeof PANORAMAS | keyof typeof GLOBES;
 export type CityMode = "one" | "three";
 export type Rgb = readonly [number, number, number];
 export type AstrolabeCityLayer = {
@@ -170,6 +113,15 @@ export type AstrolabeCityLayer = {
   mix: number;
   /** How strongly the picture stands over the plate's ground, 0..1 (1 = full). */
   strength?: number;
+  /** Miller plate: share of the projection's height a `millerLiftable`
+   * panorama is raised from its resting place (negative lowers it). Default 0:
+   * its bottom edge on the projection's lower edge. */
+  millerLift?: number;
+  /** Three-level mode: the borders between the levels dissolve through a
+   * plate-anchored blue-noise grain. `softness` 0..1 (0 = flat levels), `size`
+   * a grain in screen points (on screen between it and twice it, finer at each
+   * doubling of zoom), `from` the zoom it starts at (flat levels below). */
+  grain?: { softness: number; size: number; from: number };
   /** Repaint the plate once a picture has loaded. Export has none and paints what is loaded. */
   requestRepaint?: () => void;
 };
@@ -183,10 +135,44 @@ export type CityFrame = {
 
 /** Woodcut tone (0 ink .. 1 paper) below which a pixel is ink / middle. */
 const ONE_BIT_INK = 0.55;
-const THREE_INK = 0.3;
-const THREE_MID = 0.72;
+export const ASTROLABE_CITY_TONE_LEVELS = [0.3, 0.72] as const;
 /** Zoom from which a picture's full-resolution version is drawn. */
 const FINE_FROM_ZOOM = 1.5;
+
+/**
+ * Miller plate: how far the panorama's horizon line sits below the plate
+ * horizon, in the projection's half-heights (`millerVertical` units, +down).
+ * The picture is locked to the projection, never to pane pixels: one picture
+ * px covers the same projection units at every pane size, aspect, zoom and
+ * device pixel ratio (`millerPictureRows`). A `millerLiftable` panorama rests
+ * with its bottom edge on the projection's lower edge (vertical 1, altitude
+ * -90°), a constant from its own proportions (`pictureAspect` = width /
+ * height) and horizon row, and `lift` (share of the projection's height)
+ * raises it from there. Any other panorama keeps its horizon line on the plate
+ * horizon. Only where the picture is drawn moves; the plate's horizon line,
+ * altitudes and bodies do not read it.
+ */
+export function millerPanoramaDrop(panorama: CityPanorama, pictureAspect: number, lift = 0): number {
+  if (!panorama.millerLiftable) return 0;
+  return 1 - (1 - panorama.horizon) / millerPictureRows(pictureAspect) - 2 * lift;
+}
+
+/**
+ * Miller plate: picture rows (fraction of the picture height) per projection
+ * half-height. The picture spans the plate width; its height is laid out at the
+ * Miller aspect, so on a frame of exactly that aspect it keeps its own
+ * proportions (as at HEAD) and on any other frame it follows the projection's
+ * altitude scale with the grid.
+ */
+export function millerPictureRows(pictureAspect: number): number {
+  return pictureAspect / (2 * MILLER_ASPECT);
+}
+
+/** Miller plate: the picture row (fraction of its height) drawn at `vertical`
+ * (projection half-heights below the plate horizon); the shader's expression. */
+export function millerPictureRow(vertical: number, panorama: CityPanorama, pictureAspect: number, lift = 0): number {
+  return panorama.horizon + (vertical - millerPanoramaDrop(panorama, pictureAspect, lift)) * millerPictureRows(pictureAspect);
+}
 
 /**
  * Plate point to the sky, shared by the plate shaders (this picture and the
@@ -237,7 +223,10 @@ const float observerHeights[3] = float[3](${OBSERVER_HEIGHTS.map(value => value.
 const float observerAnchors[3] = float[3](${OBSERVER_ANCHORS.join(",")});
 uniform vec2 centre;   // plate centre, device px from the drawing buffer's bottom left
 uniform float unit;    // plate units per device px
-uniform bool polar;    // polar azimuthal equidistant plate, else stereographic
+uniform bool miller;
+uniform float millerAspect;
+uniform float millerDrop; // Miller panorama's horizon line below the plate horizon, projection half-heights
+uniform bool polar;   // polar azimuthal equidistant plate, else stereographic
 uniform float rEdge2;  // plate edge radius squared, plate units
 uniform vec2 lat;      // sin, cos of the chart latitude
 uniform vec2 levels;   // tone below which a pixel is ink, middle
@@ -245,38 +234,29 @@ uniform vec3 ink;
 uniform vec3 middle;
 uniform vec3 paper;
 uniform vec3 panorama;     // horizon panorama: fov, depth (deg), horizon line (fraction of height)
-uniform bool globe;        // two hemisphere discs, else the horizon panorama
 uniform vec2 printed;      // panorama's fully printed width (fractions); mirrored beyond
 uniform bool groundBeyond; // beyond it, only the mirrored ground below the horizon
-uniform bool paperClear;   // paper level left transparent
 uniform bool holes;        // output the panorama's empty ground (below the horizon, not drawn) instead
-uniform mat3 toPicture;    // plate (cos dec sin H, cos dec cos H, sin dec) -> picture sphere
-uniform vec2 pictureSize;  // texture px
-uniform bool stereoDiscs;  // radius = R90 tan(zeta / 2), else piecewise through knots
-uniform vec3 knots;        // polar distances (deg) of the radii below
-uniform vec3 northRadius;
-uniform vec3 southRadius;
-uniform vec2 northCentre;
-uniform vec2 southCentre;
-uniform mat2 northTurn;    // picture longitude direction -> disc direction
-uniform mat2 southTurn;
-uniform vec2 zetaMax;      // north, south polar distance limits (deg)
+uniform bool grain;           // soft grain between the three levels, else flat levels
+uniform float grainBand;      // softness: width of a level border, share of the ink..paper span
+uniform float grainCell;      // device px per grain cell
+uniform sampler2D grainTile;  // 64 x 64 blue-noise thresholds (astrolabe-city-grain.ts)
 out vec4 colour;
 ${PLATE_INVERSE_GLSL}
-float discRadius(float zeta, vec3 radius) {
-  if (stereoDiscs) return radius.z * tan(radians(zeta) * 0.5);
-  if (zeta < knots.x) return radius.x * zeta / knots.x;
-  if (zeta < knots.y) return mix(radius.x, radius.y, (zeta - knots.x) / (knots.y - knots.x));
-  return mix(radius.y, radius.z, (zeta - knots.y) / (knots.z - knots.y));
+// Level 0 ink, 1 middle, 2 paper; near a cut the level is chosen by the
+// blue-noise threshold of this pixel's grain cell, anchored to the plate centre.
+float grainLevel(float tone) {
+  float u = (tone - levels.x) / (levels.y - levels.x);
+  float v = clamp(u / grainBand + 0.5, 0.0, 1.0) + clamp((u - 1.0) / grainBand + 0.5, 0.0, 1.0);
+  if (v >= 2.0) return 2.0;
+  vec2 q = vec2(gl_FragCoord.x - centre.x, centre.y - gl_FragCoord.y);
+  ivec2 cellIndex = ivec2(floor(q / grainCell)) & ${ASTROLABE_GRAIN_TILE_SIZE - 1};
+  float noise = (texelFetch(grainTile, cellIndex, 0).r * 255.0 + 0.5) / 256.0;
+  float base = min(floor(v), 1.0);
+  return base + (v - base > noise ? 1.0 : 0.0);
 }
-vec2 discPoint(float zeta, vec2 lonDir, vec2 discCentre, mat2 turn, vec3 radius, float limit) {
-  return (discCentre + discRadius(min(zeta, limit), radius) * (turn * lonDir)) / pictureSize;
-}
-// Tone of a disc texel, or 2.0 where the disc's picture does not reach.
-// Gradients are per disc, so the switch between discs does not blur.
-float discTone(vec2 st, float zeta, float limit) {
-  vec4 texel = textureGrad(picture, st, dFdx(st), dFdy(st));
-  return zeta <= limit && texel.a >= 0.5 ? 1.0 - texel.a + texel.r : 2.0;
+vec3 levelColour(float level) {
+  return level < 0.5 ? ink : level < 1.5 ? middle : paper;
 }
 void main() {
   // Plate point of this pixel's centre (+y down).
@@ -284,9 +264,32 @@ void main() {
   // Back to the sky (PLATE_INVERSE_GLSL), then altitude and bearing
   // (azimuth from north) for the panorama.
   float r2 = dot(p, p);
-  vec3 e = plateSphere(p, polar);
+  float edge = sqrt(rEdge2);
+  bool inPlate = r2 <= rEdge2;
+  vec3 ray = horizonVector(plateSphere(p, polar), lat);
+  if (miller) {
+    inPlate = abs(p.x) <= edge && abs(p.y) <= edge / millerAspect;
+    float az = 3.14159265359 * (1.0 + p.x / edge);
+    float alt = atan(sinh(-p.y / edge * millerAspect * ${MILLER_POLE})) / 0.8;
+    ray = vec3(sin(az) * cos(alt), cos(az) * cos(alt), sin(alt));
+    if (!observers) {
+      // The picture spans the plate width, locked to the projection: rows
+      // follow the projection's half-heights (millerPictureRows), its horizon
+      // line millerDrop below the plate horizon (millerPanoramaDrop). Full
+      // strength up to its edges; below its bottom edge the ground is paper.
+      // The canvas is premultiplied: the print's sky (alpha 0) above its
+      // skyline stays clear, so the plate's sky shows down to the skyline.
+      vec2 size = vec2(textureSize(picture, 0));
+      vec2 st = vec2(0.5 + p.x / (2.0 * edge), panorama.z + (p.y / edge * millerAspect - millerDrop) / (2.0 * ${MILLER_ASPECT}) * size.x / size.y);
+      vec4 texel = texture(picture, st);
+      float tone = texel.r / max(texel.a, 0.0001);
+      vec3 paint = grain ? levelColour(grainLevel(tone)) : tone < levels.x ? ink : tone < levels.y ? middle : paper;
+      vec4 result = st.y > 1.0 ? vec4(paper, 1.0) : st.y >= 0.0 ? vec4(paint * texel.a, texel.a) : vec4(0.0);
+      colour = inPlate && !holes ? result : vec4(0.0);
+      return;
+    }
+  }
   if (observers) {
-    vec3 ray = horizonVector(e, lat);
     vec4 result = vec4(0.0);
     float nearest = 1e20;
     for (int i = 0; i < 3; i++) {
@@ -309,68 +312,54 @@ void main() {
         result = vec4(rgb, texel.a);
       }
     }
-    colour = r2 <= rEdge2 ? result : vec4(0.0);
+    colour = inPlate ? result : vec4(0.0);
     return;
   }
-  vec2 h = e.xy;
-  float sinDec = e.z;
-  float tone;
-  bool drawn;
-  bool below = false;
-  if (globe) {
-    // Picture sphere point: polar distance from the north disc's pole and
-    // the direction of its longitude.
-    vec3 v = toPicture * vec3(h, sinDec);
-    float rho = length(v.xy);
-    float zeta = degrees(atan(rho, v.z));
-    vec2 lonDir = rho > 0.0 ? v.xy / rho : vec2(1.0, 0.0);
-    vec2 stN = discPoint(zeta, lonDir, northCentre, northTurn, northRadius, zetaMax.x);
-    vec2 stS = discPoint(180.0 - zeta, lonDir, southCentre, southTurn, southRadius, zetaMax.y);
-    // Where both discs reach (a chart's figures beyond its rim), ink wins.
-    tone = min(discTone(stN, zeta, zetaMax.x), discTone(stS, 180.0 - zeta, zetaMax.y));
-    drawn = tone <= 1.0;
-  } else {
-    vec3 v = horizonVector(e, lat);
-    float alt = asin(clamp(v.z, -1.0, 1.0));
-    below = alt < 0.0;
-    float bearing = atan(v.x, v.y);
-    float horizon = panorama.z;
-    vec2 st = vec2(0.5 - degrees(bearing) / panorama.x, horizon - degrees(alt) * (1.0 - horizon) / panorama.y);
-    // Beyond its fully printed width the print runs on as its own mirror
-    // image, so its skyline and texture are unbroken; the two mirrored ends
-    // meet due south. A city (groundBeyond) keeps only the mirrored ground
-    // there, up to the horizon. Gradients come from the bearing, unwrapped
-    // across south.
-    float span = 360.0 / panorama.x;
-    vec2 dx = dFdx(st), dy = dFdy(st);
-    if (abs(dx.x) > 0.5 * span) dx.x -= sign(dx.x) * span;
-    if (abs(dy.x) > 0.5 * span) dy.x -= sign(dy.x) * span;
-    float u = (st.x - printed.x) / (printed.y - printed.x);
-    vec2 folded = vec2(printed.x + (1.0 - abs(mod(u, 2.0) - 1.0)) * (printed.y - printed.x), st.y);
-    // Premultiplied texel: rgb = tone * city, a = city; sky reads as paper.
-    vec4 texel = textureGrad(picture, folded, dx, dy);
-    tone = 1.0 - texel.a + texel.r;
-    bool beyond = st.x < printed.x || st.x > printed.y;
-    drawn = (beyond && groundBeyond ? alt < 0.0 : texel.a >= 0.5) && st.y >= 0.0 && st.y <= 1.0;
-    // Ground below the print's bottom edge is paper, so the plate's whole
-    // ground is covered.
-    if (st.y > 1.0 && alt < 0.0) {
-      tone = 1.0;
-      drawn = true;
-    }
+  float alt = asin(clamp(ray.z, -1.0, 1.0));
+  bool below = alt < 0.0;
+  float bearing = atan(ray.x, ray.y);
+  float horizon = panorama.z;
+  vec2 st = vec2(0.5 - degrees(bearing) / panorama.x, horizon - degrees(alt) * (1.0 - horizon) / panorama.y);
+  // Beyond its fully printed width the print runs on as its own mirror
+  // image, so its skyline and texture are unbroken; the two mirrored ends
+  // meet due south. A city (groundBeyond) keeps only the mirrored ground
+  // there, up to the horizon. Gradients come from the bearing, unwrapped
+  // across south.
+  float span = 360.0 / panorama.x;
+  vec2 dx = dFdx(st), dy = dFdy(st);
+  if (abs(dx.x) > 0.5 * span) dx.x -= sign(dx.x) * span;
+  if (abs(dy.x) > 0.5 * span) dy.x -= sign(dy.x) * span;
+  float u = (st.x - printed.x) / (printed.y - printed.x);
+  vec2 folded = vec2(printed.x + (1.0 - abs(mod(u, 2.0) - 1.0)) * (printed.y - printed.x), st.y);
+  // Premultiplied texel: rgb = tone * city, a = city; sky reads as paper.
+  vec4 texel = textureGrad(picture, folded, dx, dy);
+  float tone = 1.0 - texel.a + texel.r;
+  bool beyond = st.x < printed.x || st.x > printed.y;
+  bool drawn = (beyond && groundBeyond ? alt < 0.0 : texel.a >= 0.5) && st.y >= 0.0 && st.y <= 1.0;
+  // Ground below the print's bottom edge is paper, so the plate's whole
+  // ground is covered.
+  if (st.y > 1.0 && alt < 0.0) {
+    tone = 1.0;
+    drawn = true;
   }
   if (holes) {
-    colour = r2 <= rEdge2 && below && !drawn ? vec4(1.0) : vec4(0.0);
+    colour = inPlate && below && !drawn ? vec4(1.0) : vec4(0.0);
     return;
   }
-  bool shown = r2 <= rEdge2 && drawn && (tone < levels.y || !paperClear);
+  if (grain) {
+    float level = grainLevel(tone);
+    colour = inPlate && drawn ? vec4(levelColour(level), 1.0) : vec4(0.0);
+    return;
+  }
+  bool shown = inPlate && drawn;
   colour = shown ? vec4(tone < levels.x ? ink : tone < levels.y ? middle : paper, 1.0) : vec4(0.0);
 }`;
 
+export { FRAGMENT_SHADER as ASTROLABE_CITY_FRAGMENT_SHADER };
+
 const UNIFORMS = [
-  "observers", "observerPositions[0]", "centre", "unit", "polar", "rEdge2", "lat", "levels", "ink", "middle", "paper", "panorama",
-  "globe", "printed", "groundBeyond", "paperClear", "holes", "toPicture", "pictureSize", "stereoDiscs", "knots", "northRadius", "southRadius",
-  "northCentre", "southCentre", "northTurn", "southTurn", "zetaMax",
+  "observers", "observerPositions[0]", "centre", "unit", "polar", "miller", "millerAspect", "millerDrop", "rEdge2", "lat", "levels", "ink", "middle", "paper", "panorama",
+  "printed", "groundBeyond", "holes", "grain", "grainBand", "grainCell", "grainTile",
 ] as const;
 type CityGl = {
   canvas: HTMLCanvasElement;
@@ -383,14 +372,34 @@ type CityGl = {
   recent: string[][];
 };
 
-/** Pictures kept uploaded: a poster's two plates (a stereographic city and a
- * polar globe) each keep theirs instead of re-decoding both every paint. */
+/** Keep the two most recently drawn panoramas uploaded. */
 const KEPT_PICTURES = 2;
 
 /** undefined = not set up yet (or the context was lost), null = no WebGL2. */
 let city: CityGl | null | undefined;
 /** The latest plate's repaint, run when a picture finishes loading. */
 let repaintOnLoad: (() => void) | undefined;
+
+/** The city's last picture and holes kept as 2D copies, each for the exact
+ * inputs of its WebGL pass (camera, plate, picture, colours): a
+ * frame with the same inputs (a rete step, a repaint) draws the copy instead
+ * of shading again and reading the WebGL canvas back. A copy is made only
+ * when the same inputs come twice in a row, so a pan, whose every frame has
+ * new inputs, pays nothing extra. */
+type CityCopy = { key: string; canvas: HTMLCanvasElement | null; ready: boolean };
+const cityCopies: Record<"picture" | "holes", CityCopy> = {
+  picture: { key: "", canvas: null, ready: false },
+  holes: { key: "", canvas: null, ready: false },
+};
+const textureIds = new WeakMap<WebGLTexture, number>();
+/** Each uploaded picture's width / height. */
+const textureAspects = new WeakMap<WebGLTexture, number>();
+let textureCount = 0;
+const textureId = (texture: WebGLTexture) => {
+  let id = textureIds.get(texture);
+  if (id === undefined) textureIds.set(texture, (id = ++textureCount));
+  return id;
+};
 
 function compileProgram(gl: WebGL2RenderingContext): WebGLProgram | null {
   const program = gl.createProgram();
@@ -426,6 +435,21 @@ function cityGl(): CityGl | null {
   }
   gl.useProgram(program);
   const uniforms = Object.fromEntries(UNIFORMS.map((name) => [name, gl.getUniformLocation(program, name)])) as CityGl["uniforms"];
+  // The grain's blue-noise thresholds, uploaded once on texture unit 1; the
+  // pictures stay on unit 0, which is left active for their bindTexture calls.
+  const grainTile = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, grainTile);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, ASTROLABE_GRAIN_TILE_SIZE, ASTROLABE_GRAIN_TILE_SIZE, 0, gl.RED, gl.UNSIGNED_BYTE, astrolabeGrainTile());
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.uniform1i(uniforms.grainTile, 1);
   // A lost context is dropped whole; the next paint sets up and uploads again.
   canvas.addEventListener("webglcontextlost", () => {
     if (city?.canvas === canvas) city = undefined;
@@ -435,7 +459,7 @@ function cityGl(): CityGl | null {
 }
 
 /** The picture's texture, or null while it loads (the load starts on first ask). */
-function pictureTexture(c: CityGl, src: string, grey = false): WebGLTexture | null {
+function pictureTexture(c: CityGl, src: string): WebGLTexture | null {
   const texture = c.textures.get(src);
   if (texture) return texture;
   if (!c.loads.has(src)) {
@@ -450,14 +474,14 @@ function pictureTexture(c: CityGl, src: string, grey = false): WebGLTexture | nu
       }
       const next = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, next);
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !grey);
-      if (grey) gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, img);
-      else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, img);
       gl.generateMipmap(gl.TEXTURE_2D);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      textureAspects.set(next, img.naturalWidth / img.naturalHeight);
       c.textures.set(src, next);
       repaintOnLoad?.();
     })().catch((err) => console.error("[astrolabe-city]", src, err)));
@@ -510,62 +534,13 @@ export function mixOklab(fg: Rgb, bg: Rgb, fgShare: number): Rgb {
 }
 
 const D = Math.PI / 180;
-type Mat3 = readonly [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]];
 
-function mul3(a: Mat3, b: Mat3): Mat3 {
-  const row = (i: number) => [0, 1, 2].map((j) => a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j]) as [number, number, number];
-  return [row(0), row(1), row(2)];
-}
-
-/** General precession in longitude since J2000 (IAU 2006 p_A), degrees. */
-function precessionSinceJ2000(jd: number | undefined): number {
-  if (jd === undefined) return 0;
-  const T = (jd - 2451545.0) / 36525;
-  return (5028.796195 * T + 1.1054348 * T * T) / 3600;
-}
-
-/**
- * Plate vector (cos dec sin H, cos dec cos H, sin dec) to the globe picture's
- * sphere (x toward its longitude 0, z toward its north pole), column-major.
- * Picture longitude is A − H: A is the place's longitude (each place under
- * its own zenith) or the rete's RAMC (right ascension), then the star chart
- * turns to the ecliptic of date and back by precession to J2000. A southern
- * plate's declinations are reflected (`pole` -1), so its z column flips.
- */
-function globeMatrix(picture: GlobePicture, frame: CityFrame): Float32Array {
-  const a = (picture.frame === "earth" ? frame.lon + picture.lonOffset : frame.eramc) * D;
-  let m: Mat3 = [[Math.sin(a), Math.cos(a), 0], [-Math.cos(a), Math.sin(a), 0], [0, 0, 1]];
-  if (picture.frame === "sky") {
-    const e = frame.obliquity * D;
-    const p = precessionSinceJ2000(frame.jd) * D;
-    m = mul3([[1, 0, 0], [0, Math.cos(e), Math.sin(e)], [0, -Math.sin(e), Math.cos(e)]], m);
-    m = mul3([[Math.cos(p), Math.sin(p), 0], [-Math.sin(p), Math.cos(p), 0], [0, 0, 1]], m);
-  }
-  const z = frame.pole ?? 1;
-  return Float32Array.from([m[0][0], m[1][0], m[2][0], m[0][1], m[1][1], m[2][1], z * m[0][2], z * m[1][2], z * m[2][2]]);
-}
-
-/** Disc angle = turn + direction · longitude, as a column-major mat2 on (cos lon, sin lon). */
-function discTurn(disc: GlobeDisc): Float32Array {
-  const c = Math.cos(disc.turn * D);
-  const s = Math.sin(disc.turn * D);
-  return Float32Array.from([c, s, -disc.direction * s, disc.direction * c]);
-}
-
-/**
- * The plate disc in device px, as the 2D context maps CSS px: its centre and
- * the on-canvas part of its bounding box, or null when none of it is on the
- * canvas.
- */
 function layerPicture(layer: AstrolabeCityLayer) {
   if (layer.observers) return {
-    panorama: null, globe: null, src: `/astrolabe/munster-observers-${layer.mode}-coverage.png`, fineSrc: undefined, grey: false,
+    panorama: null, src: `/astrolabe/munster-observers-${layer.mode}-coverage.png`, fineSrc: undefined,
   };
-  const panorama: CityPanorama | null = layer.panorama
-    ?? (layer.picture in PANORAMAS ? PANORAMAS[layer.picture as keyof typeof PANORAMAS] : null);
-  const globe: GlobePicture | null = panorama ? null : GLOBES[layer.picture as keyof typeof GLOBES];
-  const { src, fineSrc } = panorama ?? globe!;
-  return { panorama, globe, src, fineSrc, grey: globe?.grey ?? false };
+  const panorama: CityPanorama = layer.panorama ?? PANORAMAS[layer.picture];
+  return { panorama, src: panorama.src, fineSrc: panorama.fineSrc };
 }
 
 /** Upload the layer's picture and its full-resolution version, for an export
@@ -574,9 +549,9 @@ function layerPicture(layer: AstrolabeCityLayer) {
 export async function loadAstrolabeCityPictures(layer: AstrolabeCityLayer): Promise<void> {
   const c = cityGl();
   if (!c) return;
-  const { src, fineSrc, grey } = layerPicture(layer);
+  const { src, fineSrc } = layerPicture(layer);
   for (const source of fineSrc ? [src, fineSrc] : [src]) {
-    pictureTexture(c, source, grey);
+    pictureTexture(c, source);
     await c.loads.get(source);
   }
 }
@@ -586,11 +561,12 @@ export function plateDeviceBox(ctx: CanvasRenderingContext2D, layout: Layout, rE
   const ox = m.a * layout.cx + m.e;
   const oy = m.d * layout.cy + m.f;
   const radius = rEdge * layout.scale * m.a;
+  const radiusY = rEdge * (layout.scaleY ?? layout.scale) * m.d;
   const { width, height } = ctx.canvas;
   const x0 = Math.max(0, Math.floor(ox - radius));
-  const y0 = Math.max(0, Math.floor(oy - radius));
+  const y0 = Math.max(0, Math.floor(oy - radiusY));
   const x1 = Math.min(width, Math.ceil(ox + radius));
-  const y1 = Math.min(height, Math.ceil(oy + radius));
+  const y1 = Math.min(height, Math.ceil(oy + radiusY));
   return x1 > x0 && y1 > y0 ? { ox, oy, x0, y0, x1, y1 } : null;
 }
 
@@ -607,7 +583,7 @@ export function plateDeviceBox(ctx: CanvasRenderingContext2D, layout: Layout, rE
 export function paintAstrolabeCity(
   ctx: CanvasRenderingContext2D,
   layout: Layout,
-  projection: AstrolabeProjection,
+  projection: AstrolabeViewProjection,
   frame: CityFrame,
   rEdge: number,
   fittedRadiusPx: number,
@@ -617,10 +593,10 @@ export function paintAstrolabeCity(
   const c = cityGl();
   if (!c) return;
   if (layer.requestRepaint) repaintOnLoad = layer.requestRepaint;
-  const { panorama, globe, src, fineSrc, grey } = layerPicture(layer);
+  const { panorama, src, fineSrc } = layerPicture(layer);
   releaseOtherPictures(c, fineSrc ? [src, fineSrc] : [src]);
-  const base = pictureTexture(c, src, grey);
-  const fine = base && fineSrc ? pictureTexture(c, fineSrc, grey) : null;
+  const base = pictureTexture(c, src);
+  const fine = base && fineSrc ? pictureTexture(c, fineSrc) : null;
   const m = ctx.getTransform();
   // Zoom, or device pixels beyond a Retina (2x) screen's, as on a print.
   const magnification = Math.max(1, m.a / 2) * (layout.scale * rEdge) / fittedRadiusPx;
@@ -647,35 +623,64 @@ export function paintAstrolabeCity(
   gl.bindTexture(gl.TEXTURE_2D, texture);
   gl.uniform2f(uniforms.centre, ox, height - oy);
   gl.uniform1f(uniforms.unit, 1 / (layout.scale * m.a));
+  const millerAspect = layout.scaleY == null ? MILLER_ASPECT : layout.scale / layout.scaleY;
+  gl.uniform1i(uniforms.miller, projection === "miller" ? 1 : 0);
+  gl.uniform1f(uniforms.millerAspect, millerAspect);
+  const millerDrop = projection === "miller" && panorama
+    ? millerPanoramaDrop(panorama, textureAspects.get(texture) ?? 1, layer.millerLift) : 0;
+  gl.uniform1f(uniforms.millerDrop, millerDrop);
   gl.uniform1i(uniforms.polar, projection === "polarEquidistant" ? 1 : 0);
   gl.uniform1f(uniforms.rEdge2, rEdge * rEdge);
   gl.uniform2f(uniforms.lat, Math.sin(frame.lat * D), Math.cos(frame.lat * D));
-  gl.uniform2f(uniforms.levels, one ? ONE_BIT_INK : THREE_INK, one ? ONE_BIT_INK : THREE_MID);
+  const [inkLevel, middleLevel] = ASTROLABE_CITY_TONE_LEVELS;
+  gl.uniform2f(uniforms.levels, one ? ONE_BIT_INK : inkLevel, one ? ONE_BIT_INK : middleLevel);
   gl.uniform3f(uniforms.ink, layer.fg[0] / 255, layer.fg[1] / 255, layer.fg[2] / 255);
   gl.uniform3f(uniforms.middle, middle[0] / 255, middle[1] / 255, middle[2] / 255);
   gl.uniform3f(uniforms.paper, layer.bg[0] / 255, layer.bg[1] / 255, layer.bg[2] / 255);
-  gl.uniform1i(uniforms.globe, globe ? 1 : 0);
-  // The globe pictures cover the whole sphere: their paper stays clear so the
-  // plate's sky and ground show through.
-  gl.uniform1i(uniforms.paperClear, globe ? 1 : 0);
   gl.uniform1i(uniforms.holes, output === "holes" ? 1 : 0);
   if (panorama) gl.uniform3f(uniforms.panorama, panorama.fov, panorama.depth, panorama.horizon);
   if (panorama) gl.uniform2f(uniforms.printed, ...(panorama.printed ?? [0, 1]));
   gl.uniform1i(uniforms.groundBeyond, panorama?.groundBeyond ? 1 : 0);
-  if (globe) {
-    gl.uniformMatrix3fv(uniforms.toPicture, false, globeMatrix(globe, frame));
-    gl.uniform2f(uniforms.pictureSize, globe.size[0], globe.size[1]);
-    gl.uniform1i(uniforms.stereoDiscs, globe.law === "stereographic" ? 1 : 0);
-    gl.uniform3f(uniforms.knots, ...globe.knots);
-    gl.uniform3f(uniforms.northRadius, ...globe.north.radius);
-    gl.uniform3f(uniforms.southRadius, ...globe.south.radius);
-    gl.uniform2f(uniforms.northCentre, ...globe.north.centre);
-    gl.uniform2f(uniforms.southCentre, ...globe.south.centre);
-    gl.uniformMatrix2fv(uniforms.northTurn, false, discTurn(globe.north));
-    gl.uniformMatrix2fv(uniforms.southTurn, false, discTurn(globe.south));
-    gl.uniform2f(uniforms.zetaMax, globe.north.zetaMax, globe.south.zetaMax);
+  // Soft grain: three levels, the picture pass only, from the tuned zoom. A
+  // grain cell is `size` screen points times the zoom's part within its
+  // doubling, so a finer grain takes over at each doubling, plate-anchored.
+  const zoom = (layout.scale * rEdge) / fittedRadiusPx;
+  const grain = layer.grain;
+  const softness = grain && layer.mode === "three" && !layer.observers && output === "picture" && zoom >= grain.from && grain.size > 0
+    ? Math.min(1, Math.max(0, grain.softness)) : 0;
+  const cell = softness > 0 ? grain!.size * m.a * zoom / 2 ** Math.floor(Math.log2(Math.max(1, zoom))) : 0;
+  gl.uniform1i(uniforms.grain, softness > 0 ? 1 : 0);
+  gl.uniform1f(uniforms.grainBand, softness);
+  gl.uniform1f(uniforms.grainCell, cell);
+  const key = [
+    output, width, height, x0, y0, x1, y1, ox, oy, 1 / (layout.scale * m.a), projection, rEdge, frame.lat, millerAspect, millerDrop,
+    layer.mode, ...layer.fg, ...layer.bg, layer.mix, layer.observers?.flat().join(",") ?? "", textureId(texture),
+    panorama ? JSON.stringify(panorama) : "", softness, cell,
+  ].join("|");
+  const copy = cityCopies[output];
+  let source: HTMLCanvasElement = canvas;
+  if (copy.ready && copy.key === key && copy.canvas) {
+    source = copy.canvas;
+  } else {
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (copy.key === key) {
+      // The same inputs a second time: keep this pass for the frames after.
+      copy.canvas ??= document.createElement("canvas");
+      const kept = copy.canvas;
+      if (kept.width !== width) kept.width = width;
+      if (kept.height !== height) kept.height = height;
+      const keep = kept.getContext("2d");
+      if (keep) {
+        keep.globalCompositeOperation = "copy";
+        keep.drawImage(canvas, x0, y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
+        copy.ready = true;
+        source = kept;
+      }
+    } else {
+      copy.key = key;
+      copy.ready = false;
+    }
   }
-  gl.drawArrays(gl.TRIANGLES, 0, 3);
 
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -688,6 +693,6 @@ export function paintAstrolabeCity(
     // caller's decorative fade must not make the landscape show through them.
     ctx.globalAlpha = layer.observers ? 1 : ctx.globalAlpha * (layer.strength ?? 1);
   }
-  ctx.drawImage(canvas, x0, y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
+  ctx.drawImage(source, x0, y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
   ctx.restore();
 }

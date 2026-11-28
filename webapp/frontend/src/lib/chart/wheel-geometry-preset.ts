@@ -3,7 +3,7 @@ import { constrainCoordinateChart } from "./chart-coordinates";
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import { compileFlatWheelAuthoringOverrides } from "../style-lab/wheel-authoring-adapter";
-import type { WheelComposition } from "./wheel-composition";
+import { withRingChoices, type DisplayRing, type WheelComposition } from "./wheel-composition";
 import type { ChartRenderSnapshot } from "./types";
 import { WHEEL_GEOMETRY_LEGACY_TOKENS, wheelAppearanceOverrides, wheelGeometryForLayout } from "./wheel-geometry-ownership";
 import { mergeWheelPresetAppearance, wheelPresetCssValue, wheelPresetAppearanceDelta, wheelPresetAppearanceForLayout,
@@ -27,19 +27,6 @@ export interface WheelGeometryPresetSelection {
 export type WheelGeometryPresetSelections = Partial<
   Record<WheelTypographyProfile, WheelGeometryPresetSelection>
 >;
-
-/** A dimensions/structure reply, distinct from catalog metadata freshness. */
-export interface WheelGeometryReceipt {
-  presetId: string;
-  revision: number;
-  sourceThemeName?: string;
-  overrides: Readonly<Record<string, unknown>>;
-  appearance?: WheelPresetAppearance;
-  appearanceRoles?: Readonly<Record<string, string>>;
-  composition: WheelComposition;
-}
-
-export type WheelGeometryReceipts = Partial<Record<WheelTypographyProfile, WheelGeometryReceipt>>;
 
 export interface WheelGeometryPreviewLayout {
   overrides: Readonly<Record<string, unknown>>;
@@ -72,14 +59,23 @@ export interface WheelGeometryPresetInput {
   } | null;
 }
 
+type PreviewDesign = {overrides: Readonly<Record<string, unknown>>; appearance?: WheelPresetAppearance;
+  composition: WheelComposition};
+type PreviewDesigns = Partial<Record<WheelTypographyProfile, PreviewDesign>>;
+
 type WheelGeometryPreviewState = {
   geometryProfile: WheelTypographyProfile | null;
   geometryOverrides: Readonly<Record<string, unknown>>;
-  syncedGeometryOverrides: Readonly<Record<string, unknown>>;
-  /** Catalog metadata is accepted for older callers but never authorizes geometry. */
-  wheelPresetState?: { revision: number; context?: {sourceThemeName: string} } | null;
-  wheelGeometryReceipts?: WheelGeometryReceipts;
-  pendingWheelCompositions?: Partial<Record<WheelTypographyProfile, WheelComposition>>;
+  /** The editor's theme wheel (unsent edits included) and as last acknowledged. */
+  wheelDesigns?: PreviewDesigns;
+  syncedWheelDesigns?: PreviewDesigns;
+  /** Published wheel revision after the editor's last wheel write. */
+  wheelRevision?: number;
+  /** The theme the editor's document belongs to. */
+  remoteSourceThemeName?: string | null;
+  /** Catalog metadata: ring choices and appearance roles, never geometry. */
+  wheelPresetState?: { ringChoices?: Partial<Record<WheelTypographyProfile, Partial<Record<DisplayRing, boolean>>>>;
+    drafts?: Partial<Record<WheelTypographyProfile, {appearanceRoles?: Readonly<Record<string, string>>}>> } | null;
   revision: number;
   gestureStart: unknown;
   resolvedOverrides?: WheelPresetAppearance;
@@ -89,41 +85,40 @@ type WheelGeometryPreviewState = {
   liveAppThemePreview?: boolean;
 };
 
-/** Shared screen/export adapter; geometry values are validated scalar values. */
+function sameJson(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/**
+ * Shared screen/export adapter. The editor's own wheel paints while it has
+ * unsent edits or a gesture, and after its write until a snapshot that
+ * includes the write arrives (`wheelRevision`); otherwise the snapshot does.
+ */
 export function assembleWheelGeometryPreview(
   state: WheelGeometryPreviewState,
 ): NonNullable<WheelGeometryPresetInput["preview"]> {
   const layouts: Partial<Record<WheelTypographyProfile, WheelGeometryPreviewLayout>> = {};
-  const profiles = new Set<WheelTypographyProfile>([
-    ...Object.keys(state.wheelGeometryReceipts ?? {}) as WheelTypographyProfile[],
-    ...Object.keys(state.pendingWheelCompositions ?? {}) as WheelTypographyProfile[],
-    ...(state.geometryProfile ? [state.geometryProfile] : []),
-  ]);
-  for (const profile of profiles) {
-    const receipt = state.wheelGeometryReceipts?.[profile];
-    const catalog = state.wheelPresetState;
-    if (receipt?.sourceThemeName && catalog?.context?.sourceThemeName
-      && receipt.sourceThemeName !== catalog.context.sourceThemeName
-      && catalog.revision >= receipt.revision) continue;
-    const local = profile === state.geometryProfile ? state.geometryOverrides : receipt?.overrides ?? {};
-    const synced = profile === state.geometryProfile ? state.syncedGeometryOverrides : local;
-    const keys = Object.keys(local);
-    const dirty = keys.length !== Object.keys(synced).length
-      || keys.some(key => !Object.is(local[key], synced[key]));
-    const pending = state.pendingWheelCompositions?.[profile];
+  for (const [profile, design] of Object.entries(state.wheelDesigns ?? {}) as [WheelTypographyProfile, PreviewDesign][]) {
+    const synced = state.syncedWheelDesigns?.[profile];
+    const overrides = profile === state.geometryProfile ? state.geometryOverrides : design.overrides;
+    const dirty = !synced || !sameJson(overrides, synced.overrides);
+    // A Style Lab ring edit is the theme's rings; the chart draws the
+    // user's houses/terms/decans choices over them, as the daemon does.
+    const pendingComposition = !synced || !sameJson(design.composition, synced.composition);
     layouts[profile] = {
-      overrides: local, appearance: receipt?.appearance, appearanceRoles: receipt?.appearanceRoles,
-      composition: pending ?? receipt?.composition,
+      overrides, appearance: design.appearance,
+      appearanceRoles: state.wheelPresetState?.drafts?.[profile]?.appearanceRoles,
+      composition: withRingChoices(design.composition, state.wheelPresetState?.ringChoices?.[profile]),
       appearanceEdits: state.liveAppThemePreview !== false && state.resolvedOverrides
         && state.wheelAppearanceBaseline?.profile === profile ? wheelPresetAppearanceDelta(
           wheelPresetAppearanceForLayout(state.semanticOverrides ?? state.resolvedOverrides, profile, state.tokenMetadata),
           state.wheelAppearanceBaseline.overrides,
           wheelPresetAppearanceForLayout(state.resolvedOverrides, profile, state.tokenMetadata)) : undefined,
-      presetId: receipt?.presetId, sourceThemeName: receipt?.sourceThemeName, revision: state.revision,
-      baseRevision: receipt?.revision ?? -1, dirty,
+      sourceThemeName: state.remoteSourceThemeName ?? undefined, revision: state.revision,
+      baseRevision: state.wheelRevision ?? -1, dirty,
       gestureActive: profile === state.geometryProfile && state.gestureStart != null,
-      pendingComposition: pending != null,
-      dimensionsKnown: profile === state.geometryProfile || receipt != null,
+      pendingComposition,
+      dimensionsKnown: true,
     };
   }
   const active = state.geometryProfile ? layouts[state.geometryProfile] : undefined;
@@ -277,7 +272,6 @@ export function resolveWheelGeometryPresetStyle(
   }
   const selected = input.presets[input.profile];
   const appearance = selectedAppearance(appearanceInput);
-  const savedSymbols = wheelPresetCssValue(appearance['--aries-wheel-font-symbols']);
   // Catalog-only transactions (including H) advance persistence revisions.
   // Canvas identity follows the selected values, so identical geometry does
   // not dirty every retained layer when that receipt arrives.
@@ -289,12 +283,8 @@ export function resolveWheelGeometryPresetStyle(
     {
       ...styleInput,
       fontUi: wheelPresetCssValue(appearance['--aries-wheel-font-text']) ?? styleInput.fontUi,
-      fontSymbols: savedSymbols ?? styleInput.fontSymbols,
-      fontBodySymbols: wheelPresetCssValue(appearance['--aries-wheel-font-body-symbols']) ?? savedSymbols ?? styleInput.fontBodySymbols,
-      fontSignSymbols: wheelPresetCssValue(appearance['--aries-wheel-font-sign-symbols']) ?? savedSymbols ?? styleInput.fontSignSymbols,
-      fontTermSymbols: wheelPresetCssValue(appearance['--aries-wheel-font-term-symbols']) ?? savedSymbols ?? styleInput.fontTermSymbols,
-      fontDecanSymbols: wheelPresetCssValue(appearance['--aries-wheel-font-decan-symbols']) ?? savedSymbols ?? styleInput.fontDecanSymbols,
-      fontAspectSymbols: wheelPresetCssValue(appearance['--aries-wheel-font-aspect-symbols']) ?? savedSymbols ?? styleInput.fontAspectSymbols,
+      // Symbol faces come from the one app-wide glyph stack the caller
+      // resolved; a wheel preset's saved symbol font keys no longer decide it.
       revision: `${styleInput.revision ?? "base"}:geometry-${input.profile}-${previewIsCurrent(input) ? layoutPreview(input)?.presetId ?? selected?.id ?? "factory" : selected?.id ?? "factory"}-${geometryIdentity}:draft-${previewIsCurrent(input) ? layoutPreview(input)!.revision ?? "active" : "none"}`,
       authoringOverrides,
     },

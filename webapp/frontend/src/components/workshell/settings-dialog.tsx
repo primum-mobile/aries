@@ -5,10 +5,8 @@
 
 "use client";
 
-import { WheelPresetControls } from "./wheel-preset-controls";
 import { useShallow } from "zustand/react/shallow";
 import { applyWheelTheme } from "@/lib/daemon/wheel-theme-transition";
-import { wheelTypographyProfileForTheme } from "@/lib/chart/wheel-render-style";
 import { settingsColorPreviewMatchesTheme } from "@/lib/chart/palette";
 import {
   ECLIPSE_MARKER,
@@ -20,15 +18,17 @@ import {
   SYZYGY_MARKER,
   VERTEX_GLYPH,
 } from "@/lib/chart/glyphs";
+import { Glyph, ObjectLabel } from "./object-glyph-label";
 import * as React from "react";
 
-import { ArrowDown, ArrowUp, RotateCcw } from "lucide-react";
+import { ArrowDown, ArrowLeftRight, ArrowUp, Download, Ellipsis, RotateCcw, Search, ToggleLeft, ToggleRight, Trash2, Upload, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, FloatingDialogContent, NativeDialogContent } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { createAstrocartStyleMessage } from "@/lib/chart/astrocart-style";
-import { appUiFontStack } from "@/lib/chart/astrocart-ui-font";
+import { appSymbolFontStack, appUiFontStack } from "@/lib/chart/astrocart-ui-font";
 import {
   FORTUNE_REVERSED_BY_NIGHT,
   FORTUNE_SAME_DAY_NIGHT,
@@ -65,6 +65,7 @@ import {
   type OptionsDisplay,
   type OptionsPayload,
   type OptionsPatch,
+  type OptionsTimeLords,
   type OptionsPlanetsPoints,
   type OptionsQuickCharts,
   type OptionsRevolutions,
@@ -86,7 +87,12 @@ import { useFrameLayoutStore } from "@/stores/frame-layout-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { useSyncLocale, useT } from "@/lib/i18n/i18n";
 import { isSettingsTabId, readLastSettingsTab, rememberSettingsTab, type SettingsTabId } from "@/lib/settings-navigation";
-import { buildSettingsSearchIndex, searchSettings, type SettingsSearchResult } from "@/lib/settings-search";
+import { arabicPartSearchAnchor, buildSettingsSearchIndex, searchSettings, type SettingsSearchResult } from "@/lib/settings-search";
+import {
+  filterArabicParts,
+  sortArabicParts,
+  type ArabicPartSortState,
+} from "@/lib/arabic-parts-list";
 import { COLOR_GROUP_TITLE_KEYS } from "@/lib/settings-search-fields";
 import { SettingsHeader, SettingsSearchResults } from "./settings-search";
 export { isSettingsTabId, type SettingsTabId } from "@/lib/settings-navigation";
@@ -104,7 +110,6 @@ type Props = {
   nativeWindow?: boolean;
   onReady?: () => void;
   onEndThemePreview?: () => Promise<void>;
-  onBeforeWheelAction?: () => Promise<void>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialTab?: SettingsTabId;
@@ -120,16 +125,19 @@ type Props = {
   getSemanticProfileRevision: () => number;
 };
 
+// A typeface choice for a theme that brings its own font edits that theme's
+// working copy; the main window paints it, so the working-copy paint stays on.
+const themeTypefacePatches = new WeakSet<OptionsPatch>();
+
 function changesAppThemeAppearance(patch: OptionsPatch): boolean {
   return Object.prototype.hasOwnProperty.call(patch, "colors")
-    || patch.display?.fontfamily !== undefined;
+    || (patch.display?.fontfamily !== undefined && !themeTypefacePatches.has(patch));
 }
 
 export function SettingsDialog({
   nativeWindow = false,
   onReady,
   onEndThemePreview,
-  onBeforeWheelAction,
   open,
   onOpenChange,
   initialTab,
@@ -149,7 +157,6 @@ export function SettingsDialog({
           active={open}
           onReady={onReady}
           onEndThemePreview={onEndThemePreview}
-          onBeforeWheelAction={onBeforeWheelAction}
           initialTab={initialTab}
           tabRequestGeneration={tabRequestGeneration}
           focusSearch={focusSearch}
@@ -168,7 +175,6 @@ function SettingsBody({
   active,
   onReady,
   onEndThemePreview,
-  onBeforeWheelAction,
   initialTab,
   tabRequestGeneration,
   focusSearch,
@@ -181,7 +187,6 @@ function SettingsBody({
   active: boolean;
   onReady?: () => void;
   onEndThemePreview?: () => Promise<void>;
-  onBeforeWheelAction?: () => Promise<void>;
   initialTab?: SettingsTabId;
   tabRequestGeneration: number;
   focusSearch: boolean;
@@ -280,7 +285,11 @@ function SettingsBody({
     }
     if (!target.matches("button, input, select, textarea, a[href]")) target.tabIndex = -1;
     target.focus({ preventScroll: true });
-    target.scrollIntoView({ block: "center", inline: "nearest" });
+    // Vertical only: scrollIntoView would also shift the pane sideways.
+    const paneBox = pane.getBoundingClientRect();
+    const targetBox = target.getBoundingClientRect();
+    pane.scrollTop += targetBox.top - paneBox.top - (paneBox.height - targetBox.height) / 2;
+    pane.scrollLeft = 0;
     target.setAttribute("data-settings-search-highlight", "");
     const timer = window.setTimeout(() => target.removeAttribute("data-settings-search-highlight"), 1600);
     return () => {
@@ -381,6 +390,9 @@ function SettingsBody({
   // queued asteroid selections into their newest state; one active write and
   // one trailing write suffice for a burst of checkbox clicks.
   const sendPatch = React.useCallback((patch: OptionsPatch, optimistic: OptionsPayload) => {
+    if (patch.display?.fontfamily !== undefined && optimistic.display.fontfamily_from_theme) {
+      themeTypefacePatches.add(patch);
+    }
     if (changesAppThemeAppearance(patch)) {
       // Appearance changes made outside Style Lab intentionally switch away
       // from its parked working preview without discarding that draft.
@@ -514,7 +526,7 @@ function SettingsBody({
               />
             </TabsContent>
             <TabsContent value="appearance" className="m-0 p-[var(--aries-dialog-padding)]">
-              <AppearanceTab opts={opts} sendPatch={sendPatch} onBeforeWheelAction={onBeforeWheelAction} />
+              <AppearanceTab opts={opts} sendPatch={sendPatch} />
             </TabsContent>
             <TabsContent value="interpretation" className="m-0 p-[var(--aries-dialog-padding)]">
               <InterpretationTab
@@ -552,7 +564,7 @@ function SettingsBody({
               <DignitiesTab opts={opts} sendPatch={sendPatch} />
             </TabsContent>
             <TabsContent value="planets" className="m-0 p-[var(--aries-dialog-padding)]">
-              <PlanetsPointsTab opts={opts} sendPatch={sendPatch} />
+              <PlanetsPointsTab opts={opts} sendPatch={sendPatch} searchTarget={searchTarget} />
             </TabsContent>
             <TabsContent value="location" className="m-0 p-[var(--aries-dialog-padding)]">
               <DefaultLocationTab
@@ -572,6 +584,9 @@ function SettingsBody({
             </TabsContent>
             <TabsContent value="supplementary" className="m-0 p-[var(--aries-dialog-padding)]">
               <ProgressionsTab opts={opts} sendPatch={sendPatch} />
+            </TabsContent>
+            <TabsContent value="harmonics" className="m-0 p-[var(--aries-dialog-padding)]">
+              <HarmonicChartsTab opts={opts} sendPatch={sendPatch} />
             </TabsContent>
             <TabsContent value="stepalerts" className="m-0 p-[var(--aries-dialog-padding)]">
               <StepAlertsTab opts={opts} sendPatch={sendPatch} />
@@ -861,23 +876,6 @@ function Select({
     >
       {children}
     </select>
-  );
-}
-
-function Glyph({ ch, font = "morinus" }: { ch: string; font?: "morinus" | "text" }) {
-  return (
-    <span aria-hidden="true" className={`${font === "morinus" ? "font-symbols" : ""} inline-block w-[var(--aries-control-icon-size-default)] text-center text-[length:var(--aries-font-size-reading)] text-foreground/70`}>
-      {ch}
-    </span>
-  );
-}
-
-function ObjectLabel({ glyph, children, font }: { glyph: string; children: React.ReactNode; font?: "morinus" | "text" }) {
-  return (
-    <span className="flex items-center gap-[var(--aries-control-gap)]">
-      <Glyph ch={glyph} font={font} />
-      {children}
-    </span>
   );
 }
 
@@ -1922,7 +1920,7 @@ function ColorsTab({
 
 const MINOR_ASPECT_INDICES = new Set([1, 2, 4, 7, 8, 9, 11]);
 
-function AppearanceTab({ opts, sendPatch, onBeforeWheelAction }: TabProps & {onBeforeWheelAction?: () => Promise<void>}) {
+function AppearanceTab({ opts, sendPatch }: TabProps) {
   const t = useT();
   const d = opts.display;
   const aspectList = opts.aspectList;
@@ -2569,11 +2567,28 @@ function AppearanceTab({ opts, sendPatch, onBeforeWheelAction }: TabProps & {onB
       </Row>
 
       <SectionLabel searchAnchor="section:settings.chartLayout">{t("settings.chartLayout")}</SectionLabel>
+      <Row searchAnchor="settings.singleChartsOpenSquare" label={t("settings.singleChartsOpenSquare")}>
+        <Toggle checked={d.single_charts_open_square} onChange={(v) => setBool("single_charts_open_square", v)} />
+      </Row>
+      <Row searchAnchor="settings.squareTraditionalPoints" label={<SubLabel>{t("settings.squareTraditionalPoints")}</SubLabel>}>
+        <Toggle checked={d.square_traditional_points} onChange={(v) => setBool("square_traditional_points", v)} />
+      </Row>
       <Row searchAnchor="settings.subChartsAsBiwheels" label={t("settings.subChartsAsBiwheels")}>
         <Toggle
           checked={q.subcharts_open_compound_default}
           onChange={(v) => setQuickChartsPatch({ subcharts_open_compound_default: v })}
         />
+      </Row>
+      <Row searchAnchor="settings.biwheelStyle" label={t("settings.biwheelStyle")}>
+        <Select
+          ariaLabel={t("settings.biwheelStyle")}
+          value={d.biwheel_style}
+          onChange={(v) => setStr("biwheel_style", v)}
+        >
+          <option value="standard">{t("settings.biwheelStyleOuterRing")}</option>
+          <option value="classic">{t("settings.biwheelStyleClassic")}</option>
+          <option value="hamburg">{t("settings.biwheelStyleHamburg")}</option>
+        </Select>
       </Row>
       <Row searchAnchor="settings.multiwheelOpenAtThree" label={t("settings.multiwheelOpenAtThree")}>
         <Toggle
@@ -2581,9 +2596,19 @@ function AppearanceTab({ opts, sendPatch, onBeforeWheelAction }: TabProps & {onB
           onChange={(v) => setQuickChartsPatch({ multiwheel_open_at_three: v })}
         />
       </Row>
-      <div data-settings-search-anchor="wheelPreset.title">
-        <WheelPresetControls profile={wheelTypographyProfileForTheme(d.theme)} surface="settings" beforeAction={onBeforeWheelAction} />
-      </div>
+      <Row searchAnchor="settings.wheelLayout" label={t("settings.wheelLayout")}>
+        <Select
+          ariaLabel={t("settings.wheelLayout")}
+          value={d.theme}
+          onChange={(v) => setNum("theme", Number(v))}
+        >
+          {cat.themeLayouts.map((layout) => (
+            <option key={layout.value} value={layout.value}>
+              {layout.label}
+            </option>
+          ))}
+        </Select>
+      </Row>
       {d.theme === 2 ? (
         <Row searchAnchor="settings.angloDenseLabelLayout" label={t("settings.angloDenseLabelLayout")}>
           <Select
@@ -2739,19 +2764,18 @@ function AppearanceTab({ opts, sendPatch, onBeforeWheelAction }: TabProps & {onB
         <Toggle checked={d.dashboard_aspect_grid} onChange={(v) => setBool("dashboard_aspect_grid", v)} />
       </Row>
       <Row searchAnchor="settings.dashboard.aspectGridLarge" label={t("settings.dashboard.aspectGridLarge")}>
-        <Toggle checked={d.dashboard_grid_large} disabled={!d.dashboard_aspect_grid} onChange={(v) => setBool("dashboard_grid_large", v)} />
+        {/* Grid options also shape the composite and Davison grids (orbs and parallels the biwheel grid too), which the toggle above leaves on. */}
+        <Toggle checked={d.dashboard_grid_large} onChange={(v) => setBool("dashboard_grid_large", v)} />
       </Row>
       <Row searchAnchor="settings.dashboard.aspectGridOrbs" label={t("settings.dashboard.aspectGridOrbs")}>
         <Toggle
           checked={d.dashboard_grid_orbs}
-          disabled={!d.dashboard_aspect_grid}
           onChange={(v) => setBool("dashboard_grid_orbs", v)}
         />
       </Row>
       <Row searchAnchor="settings.dashboard.aspectGridParallels" label={t("settings.dashboard.aspectGridParallels")}>
         <Toggle
           checked={d.dashboard_grid_parallels}
-          disabled={!d.dashboard_aspect_grid}
           onChange={(v) => setBool("dashboard_grid_parallels", v)}
         />
       </Row>
@@ -3693,7 +3717,7 @@ function DefaultLocationMapSheet({
       })
       .then((payload) => {
         if (controller.signal.aborted || iframeRef.current?.contentWindow !== win) return;
-        win.postMessage(createAstrocartStyleMessage(payload, { fontUi: appUiFontStack() }), "*");
+        win.postMessage(createAstrocartStyleMessage(payload, { fontUi: appUiFontStack(), fontSymbols: appSymbolFontStack() }), "*");
       })
       .catch((err) => {
         if (!controller.signal.aborted) console.error("[defloc-map-style]", err);
@@ -3937,6 +3961,23 @@ function DefaultLocationTab({
         <Toggle checked={r.revolutions_planetslocationmode === 1} onChange={(v) => setLocationMode("revolutions_planetslocationmode", v)} />
       </Row>
 
+      <SectionLabel searchAnchor="section:settings.birthTimeUnknown">{t("settings.birthTimeUnknown")}</SectionLabel>
+      <Row searchAnchor="settings.untimedChartTime" label={t("settings.untimedChartTime")}>
+        <SegmentedChoice
+          value={opts.quickCharts.untimedcast}
+          options={[
+            { value: "noon", label: t("settings.untimedNoon") },
+            { value: "sunrise", label: t("settings.untimedSunrise") },
+          ]}
+          onChange={(next) => {
+            sendPatch(
+              { quickCharts: { untimedcast: next } },
+              { ...opts, quickCharts: { ...opts.quickCharts, untimedcast: next } },
+            );
+          }}
+        />
+      </Row>
+
       <SectionLabel searchAnchor="section:settings.manualEntry">{t("settings.manualEntry")}</SectionLabel>
       <div className="grid grid-cols-[repeat(auto-fit,minmax(calc(var(--aries-control-height-small)*6),1fr))] gap-x-[var(--aries-section-gap)]">
         <GridRow searchAnchor="common.latitude" label={t("common.latitude")}>
@@ -4174,7 +4215,64 @@ function ProgressionsTab({ opts, sendPatch }: TabProps) {
 
       <SolarArcTab opts={opts} sendPatch={sendPatch} />
 
-      <SectionLabel searchAnchor="section:settings.harmonicCharts">{t("settings.harmonicCharts")}</SectionLabel>
+      <SectionLabel searchAnchor="section:settings.openingFromSidebar">{t("settings.openingFromSidebar")}</SectionLabel>
+      <Row searchAnchor="settings.progressionsTransitsOpen" label={t("settings.progressionsTransitsOpen")}>
+        <Select
+          value={q.secondary_progression_launch_mode}
+          width={150}
+          onChange={(v) => patch({ secondary_progression_launch_mode: Number(v) })}
+        >
+          {cat.secondaryLaunchModes.map((m) => (
+            <option key={m.value} value={m.value}>{m.label}</option>
+          ))}
+        </Select>
+      </Row>
+      <Row searchAnchor="settings.primaryDirectionsOpen" label={t("settings.primaryDirectionsOpen")}>
+        <Select
+          value={q.primary_directions_launch_mode}
+          width={150}
+          onChange={(v) => patch({ primary_directions_launch_mode: Number(v) })}
+        >
+          {cat.secondaryLaunchModes.map((m) => (
+            <option key={m.value} value={m.value}>{m.label}</option>
+          ))}
+        </Select>
+      </Row>
+
+      <SectionLabel searchAnchor="section:settings.lists">{t("settings.lists")}</SectionLabel>
+      <Row searchAnchor="settings.showTimesIn" label={t("settings.showTimesIn")}>
+        <Select
+          value={q.event_table_time_basis}
+          width={170}
+          onChange={(v) => patch({ event_table_time_basis: v })}
+        >
+          {cat.eventTableTimeModes.map((m) => (
+            <option key={m.value} value={m.value}>{m.label}</option>
+          ))}
+        </Select>
+      </Row>
+      <Row searchAnchor="settings.rowChartsShowRadix" label={t("settings.rowChartsShowRadix")}>
+        <Toggle
+          checked={q.timed_chart_show_radix_default}
+          onChange={(v) => patch({ timed_chart_show_radix_default: v })}
+        />
+      </Row>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Tab — Harmonic charts: the harmonic/varga division default and varga drsti.
+// ---------------------------------------------------------------------------
+
+function HarmonicChartsTab({ opts, sendPatch }: TabProps) {
+  const t = useT();
+  const q = opts.quickCharts;
+  const patch = (fields: Partial<OptionsQuickCharts>) => {
+    sendPatch({ quickCharts: fields }, { ...opts, quickCharts: { ...q, ...fields } });
+  };
+  return (
+    <div className="flex flex-col gap-0">
       <Row searchAnchor="settings.defaultDivisionMethod" label={t("settings.defaultDivisionMethod")}>
         <Select
           value={q.harmonic_chart_mode}
@@ -4201,36 +4299,6 @@ function ProgressionsTab({ opts, sendPatch }: TabProps) {
           checked={q.varga_node_special_drishti}
           disabled={q.varga_drishti_mode !== "parashari"}
           onChange={(v) => patch({ varga_node_special_drishti: v })}
-        />
-      </Row>
-
-      <SectionLabel searchAnchor="section:settings.launcher">{t("settings.launcher")}</SectionLabel>
-      <Row searchAnchor="settings.progressionsTransits" label={t("settings.progressionsTransits")}>
-        <Select
-          value={q.secondary_progression_launch_mode}
-          width={150}
-          onChange={(v) => patch({ secondary_progression_launch_mode: Number(v) })}
-        >
-          {cat.secondaryLaunchModes.map((m) => (
-            <option key={m.value} value={m.value}>{m.label}</option>
-          ))}
-        </Select>
-      </Row>
-      <Row searchAnchor="settings.tableTimes" label={t("settings.tableTimes")}>
-        <Select
-          value={q.event_table_time_basis}
-          width={170}
-          onChange={(v) => patch({ event_table_time_basis: v })}
-        >
-          {cat.eventTableTimeModes.map((m) => (
-            <option key={m.value} value={m.value}>{m.label}</option>
-          ))}
-        </Select>
-      </Row>
-      <Row searchAnchor="settings.timedRowsShowRadix" label={t("settings.timedRowsShowRadix")}>
-        <Toggle
-          checked={q.timed_chart_show_radix_default}
-          onChange={(v) => patch({ timed_chart_show_radix_default: v })}
         />
       </Row>
     </div>
@@ -4332,11 +4400,28 @@ function StepAlertsTab({ opts, sendPatch }: TabProps) {
 // Tab — Lots. The daemon provides the Fortune choices and configured part formulas.
 // ---------------------------------------------------------------------------
 
-function PlanetsPointsTab({ opts, sendPatch }: TabProps) {
+const ARABIC_PART_REMOVE_SLOT = "size-[var(--aries-control-height-micro)] shrink-0";
+const ARABIC_PART_ACTIVE_COL = "flex w-16 shrink-0";
+
+function PlanetsPointsTab({ opts, sendPatch, searchTarget }: TabProps & { searchTarget: SettingsSearchResult | null }) {
   const t = useT();
   const p = opts.planetsPoints;
   const cat = opts.catalog;
   const [removeAllPending, setRemoveAllPending] = React.useState(false);
+  const [partQuery, setPartQuery] = React.useState("");
+  // Active lots first by default, then the daemon order.
+  const [partSort, setPartSort] = React.useState<ArabicPartSortState>({ key: "active", ascending: true });
+  // A settings-search jump to a lot clears the local filter in this render, so
+  // the row is on screen before the dialog's arrival effect looks for it.
+  const [seenSearchTarget, setSeenSearchTarget] = React.useState(searchTarget);
+  if (searchTarget !== seenSearchTarget) {
+    setSeenSearchTarget(searchTarget);
+    if (searchTarget?.anchor?.startsWith("lot:")) setPartQuery("");
+  }
+  const visibleParts = React.useMemo(
+    () => sortArabicParts(filterArabicParts(p.parts, partQuery), partSort),
+    [p.parts, partQuery, partSort],
+  );
 
   const patch = (
     fields: NonNullable<OptionsPatch["planetsPoints"]>,
@@ -4398,6 +4483,9 @@ function PlanetsPointsTab({ opts, sendPatch }: TabProps) {
     | null
   >(null);
 
+  const toggleEditor = (index: number) =>
+    setEditor((current) => (current?.mode === "edit" && current.index === index ? null : { mode: "edit", index }));
+
   const addPart = (spec: ArabicPartSpec) => {
     patch({ addPart: spec });
     setEditor(null);
@@ -4435,8 +4523,7 @@ function PlanetsPointsTab({ opts, sendPatch }: TabProps) {
 
   return (
     <div className="flex flex-col gap-0">
-      <SectionLabel searchAnchor="section:settings.lotOfFortune">{t("settings.lotOfFortune")}</SectionLabel>
-      <Row searchAnchor="settings.reverseByNight" label={t("settings.reverseByNight")}>
+      <Row searchAnchor="settings.reverseByNight" label={<ObjectLabel glyph={FORTUNE_GLYPH}>{t("settings.reverseByNight")}</ObjectLabel>}>
         <Toggle
           checked={p.lotoffortune !== FORTUNE_SAME_DAY_NIGHT}
           onChange={(v) => patch({ lotoffortune: v ? FORTUNE_REVERSED_BY_NIGHT : FORTUNE_SAME_DAY_NIGHT })}
@@ -4446,15 +4533,138 @@ function PlanetsPointsTab({ opts, sendPatch }: TabProps) {
         {t("settings.fortuneReverseHint")}
       </p>
 
-      <SectionLabel searchAnchor="section:settings.arabicParts">{t("settings.arabicParts")}</SectionLabel>
-      {p.parts.map((part) => {
+      <p
+        data-settings-search-anchor="section:settings.arabicParts"
+        className="mb-[var(--aries-form-field-gap)] mt-[var(--aries-section-gap)] text-[length:var(--aries-font-size-small)] text-foreground/60"
+      >
+        {t("settings.lotFormulaHint")}
+      </p>
+      <div className="mb-[var(--aries-form-field-gap)] flex items-center gap-[var(--aries-control-gap)]">
+        {p.parts.length > 0 ? (
+          <div className="relative min-w-0 flex-1">
+            <Search aria-hidden="true" className="pointer-events-none absolute left-[var(--aries-control-gap)] top-1/2 size-[var(--aries-control-icon-size-xs)] -translate-y-1/2 text-muted-foreground" />
+            <input
+              data-aries-control-appearance="local"
+              type="text"
+              value={partQuery}
+              onChange={(e) => setPartQuery(e.target.value)}
+              onKeyDown={(e) => {
+                // Escape clears a filled field first; an empty one lets Escape close the window.
+                if (e.key !== "Escape" || !partQuery || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setPartQuery("");
+              }}
+              placeholder={t("settings.searchLots")}
+              aria-label={t("settings.searchLots")}
+              className={`h-[var(--aries-control-height-small)] w-full rounded-[var(--aries-radius-control-compact)] border border-border/60 bg-transparent pl-[calc(var(--aries-control-icon-size-xs)+2*var(--aries-control-gap))] text-[length:var(--aries-font-size-base)] outline-none focus:border-foreground/40 ${partQuery ? "pr-[var(--aries-control-height-small)]" : "pr-[var(--aries-control-padding-x-compact)]"}`}
+            />
+            {partQuery ? (
+              <button type="button"
+                className="absolute inset-y-0 right-[var(--aries-control-gap-compact)] my-auto flex size-[var(--aries-control-height-micro)] items-center justify-center rounded-[var(--aries-radius-xs)] text-foreground/45 hover:text-foreground"
+                aria-label={t("search.clear")} title={t("search.clear")}
+                onClick={(e) => {
+                  setPartQuery("");
+                  (e.currentTarget.parentElement?.querySelector("input") as HTMLInputElement | null)?.focus();
+                }}>
+                <X className="size-3.5" aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <span className="flex-1" />
+        )}
+        <ActionButton onClick={() => setEditor((current) => (current?.mode === "add" ? null : { mode: "add" }))}>{t("settings.addPart")}</ActionButton>
+        <DropdownMenu>
+          <DropdownMenuTrigger render={<Button type="button" size="icon-xs" variant="ghost"
+            title={t("settings.lotActions")} aria-label={t("settings.lotActions")} />}>
+            <Ellipsis className="h-3.5 w-3.5" aria-hidden="true" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-auto min-w-[var(--aries-menu-dropdown-min-width)]">
+            <DropdownMenuItem disabled={p.parts.length === 0} onClick={() => setAllActive(() => true)}>
+              <ToggleRight />{t("settings.allOn")}
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={p.parts.length === 0} onClick={() => setAllActive(() => false)}>
+              <ToggleLeft />{t("settings.allOff")}
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={p.parts.length === 0} onClick={() => setAllActive((part) => !part.active)}>
+              <ArrowLeftRight />{t("settings.invert")}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem disabled={p.parts.length === 0} onClick={exportParts}>
+              <Download />{t("settings.export")}
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => fileInputRef.current?.click()}>
+              <Upload />{t("settings.import")}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem disabled={p.parts.length === 0} onClick={removeAll}>
+              <Trash2 />{t("settings.removeAll")}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".json,application/json"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) onImportFile(file);
+            e.target.value = "";
+          }}
+        />
+      </div>
+      {importStatus ? (
+        <div className="pb-[var(--aries-form-field-gap)] text-[length:var(--aries-font-size-small)] text-foreground/55">{importStatus}</div>
+      ) : null}
+      {editor?.mode === "add" ? (
+        <ArabicPartEditor
+          key="add"
+          mode="add"
+          part={null}
+          parts={p.parts}
+          terms={cat.arabicPartTerms}
+          signs={cat.zodiacSigns}
+          lofName={cat.lotOfFortuneName}
+          onSave={addPart}
+          onCancel={() => setEditor(null)}
+        />
+      ) : null}
+
+      {p.parts.length > 0 ? (
+        <div className="flex h-[var(--aries-control-height-compact)] items-center gap-[var(--aries-form-row-gap)] border-b border-border/60 text-[length:var(--aries-font-size-section)] font-medium text-foreground/45">
+          <FixedStarSortHeader sortKey="name" sort={partSort} onSort={setPartSort} className="min-w-0 flex-1" label={t("settings.name")} />
+          <FixedStarSortHeader sortKey="formula" sort={partSort} onSort={setPartSort} className="min-w-0 flex-1" label={t("settings.formula")} />
+          <span className="flex shrink-0 items-center gap-[var(--aries-form-field-gap)]">
+            <FixedStarSortHeader sortKey="active" sort={partSort} onSort={setPartSort} className={`${ARABIC_PART_ACTIVE_COL} justify-center`} label={t("settings.lotActive")} />
+            <span aria-hidden="true" className={ARABIC_PART_REMOVE_SLOT} />
+          </span>
+        </div>
+      ) : null}
+      {visibleParts.map((part) => {
         const isEditing = editor?.mode === "edit" && editor.index === part.index;
         return (
           <React.Fragment key={part.index}>
-            <div className="flex h-[var(--aries-control-height-small)] items-center justify-between gap-[var(--aries-form-row-gap)] border-b border-border/40 text-[length:var(--aries-font-size-base)]">
-              <span className="min-w-0 flex-1 truncate text-foreground/80">
-                #{part.index + 2} {part.name}
-                <span className="ml-2 text-foreground/45">{part.formula}</span>
+            <div
+              data-settings-search-anchor={arabicPartSearchAnchor(part.index)}
+              onClick={(e) => {
+                // The whole row unfolds its editor; the toggle and bin keep their own action.
+                if ((e.target as HTMLElement).closest("button")) return;
+                toggleEditor(part.index);
+              }}
+              className="group/lot flex h-[var(--aries-control-height-small)] cursor-default items-center justify-between gap-[var(--aries-form-row-gap)] border-b border-border/40 text-[length:var(--aries-font-size-base)]"
+            >
+              <button
+                type="button"
+                aria-expanded={isEditing}
+                onClick={() => toggleEditor(part.index)}
+                className="min-w-0 flex-1 truncate text-left text-foreground/80 outline-none focus-visible:underline"
+              >
+                {part.name}
+              </button>
+              <span className="min-w-0 flex-1 truncate text-foreground/45">
+                {part.formula}
                 {part.hasNocturnalFormula ? (
                   <span className="ml-1 text-foreground/45">{t("settings.badgeDayNight")}</span>
                 ) : part.diurnal ? (
@@ -4465,29 +4675,20 @@ function PlanetsPointsTab({ opts, sendPatch }: TabProps) {
                 ) : null}
               </span>
               <span className="flex shrink-0 items-center gap-[var(--aries-form-field-gap)]">
-                <Toggle
-                  checked={part.active}
-                  onChange={(v) => setPartActive(part.index, v)}
-                />
+                <span className={`${ARABIC_PART_ACTIVE_COL} justify-center`}>
+                  <Toggle
+                    checked={part.active}
+                    onChange={(v) => setPartActive(part.index, v)}
+                  />
+                </span>
                 <button
                   type="button"
-                  onClick={() =>
-                    setEditor((current) =>
-                      current?.mode === "edit" && current.index === part.index
-                        ? null
-                        : { mode: "edit", index: part.index },
-                    )
-                  }
-                  className="rounded-[var(--aries-radius-xs)] border border-border/60 px-[var(--aries-control-gap)] py-[var(--aries-segmented-control-padding)] text-[length:var(--aries-font-size-small)] text-foreground/60 hover:text-foreground"
-                >
-                  {isEditing ? t("settings.close") : t("settings.edit")}
-                </button>
-                <button
-                  type="button"
+                  title={t("settings.remove")}
+                  aria-label={t("settings.remove")}
                   onClick={() => removePart(part.index)}
-                  className="rounded-[var(--aries-radius-xs)] border border-border/60 px-[var(--aries-control-gap)] py-[var(--aries-segmented-control-padding)] text-[length:var(--aries-font-size-small)] text-foreground/60 hover:text-foreground"
+                  className={`${ARABIC_PART_REMOVE_SLOT} flex items-center justify-center rounded-[var(--aries-radius-xs)] text-foreground/45 opacity-0 hover:text-foreground focus-visible:opacity-100 group-hover/lot:opacity-100`}
                 >
-                  {t("settings.remove")}
+                  <Trash2 className="size-3.5" aria-hidden="true" />
                 </button>
               </span>
             </div>
@@ -4512,44 +4713,6 @@ function PlanetsPointsTab({ opts, sendPatch }: TabProps) {
         <div className="py-[var(--aries-form-field-gap)] text-[length:var(--aries-font-size-small)] text-foreground/45">{t("settings.noCustomParts")}</div>
       ) : null}
 
-      <div className="mt-[var(--aries-form-field-gap)] flex flex-wrap items-center gap-[var(--aries-control-gap)]">
-        <ActionButton onClick={() => setEditor({ mode: "add" })}>{t("settings.addPart")}</ActionButton>
-        <ActionButton onClick={() => setAllActive(() => true)}>{t("settings.allOn")}</ActionButton>
-        <ActionButton onClick={() => setAllActive(() => false)}>{t("settings.allOff")}</ActionButton>
-        <ActionButton onClick={() => setAllActive((part) => !part.active)}>{t("settings.invert")}</ActionButton>
-        <ActionButton onClick={removeAll}>{t("settings.removeAll")}</ActionButton>
-        <span className="mx-[var(--aries-control-gap-compact)] h-[var(--aries-control-icon-size-default)] w-[var(--aries-sash-rule-size)] bg-border/60" />
-        <ActionButton onClick={exportParts}>{t("settings.export")}</ActionButton>
-        <ActionButton onClick={() => fileInputRef.current?.click()}>{t("settings.import")}</ActionButton>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".json,application/json"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) onImportFile(file);
-            e.target.value = "";
-          }}
-        />
-      </div>
-      {importStatus ? (
-        <div className="pt-1 text-[length:var(--aries-font-size-small)] text-foreground/55">{importStatus}</div>
-      ) : null}
-
-      {editor?.mode === "add" ? (
-        <ArabicPartEditor
-          key="add"
-          mode="add"
-          part={null}
-          parts={p.parts}
-          terms={cat.arabicPartTerms}
-          signs={cat.zodiacSigns}
-          lofName={cat.lotOfFortuneName}
-          onSave={addPart}
-          onCancel={() => setEditor(null)}
-        />
-      ) : null}
       {removeAllPending ? (
         <SettingsConfirmDialog
           title={t("settings.removeArabicParts")}
@@ -4844,11 +5007,21 @@ function ArabicPartEditor({
           ? "flex flex-col gap-[var(--aries-form-field-gap)] border-b border-border/40 bg-muted/20 px-[var(--aries-control-padding-x-compact)] py-[var(--aries-form-field-gap)]"
           : "mt-[var(--aries-form-field-gap)] flex flex-col gap-[var(--aries-form-field-gap)] rounded-[var(--aries-radius-control-compact)] border border-border/60 p-[var(--aries-form-field-gap)]"
       }
+      onKeyDown={(e) => {
+        // Escape closes the editor, not the whole settings window.
+        if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onCancel();
+      }}
     >
       <div className="flex items-center justify-between gap-[var(--aries-form-field-gap)]">
         <span className="text-[length:var(--aries-font-size-small)] font-medium text-foreground/55">
           {mode === "edit" ? t("settings.editPart", { name: part?.name ?? "" }) : t("settings.newPart")}
         </span>
+        <Button type="button" size="icon-xs" variant="ghost" title={t("settings.close")} aria-label={t("settings.close")} onClick={onCancel}>
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </Button>
       </div>
       <div className="flex items-center gap-[var(--aries-form-field-gap)]">
         <span className="w-12 text-[length:var(--aries-font-size-small)] text-foreground/60">{t("settings.name")}</span>
@@ -5156,20 +5329,40 @@ function AlmutensTab({ opts, sendPatch }: TabProps) {
 }
 
 // ---------------------------------------------------------------------------
-// Tab — Time Lords (Options > Time Lords: Profections + Firdaria).
-// Profections flags route through {profections:{…}} (options_service
-// ._apply_profections); Firdaria through {firdaria:{…}} (._apply_firdaria).
+// Tab — Time Lords: every choice of every Time Lord system, the same values
+// the lists, their Graphic Ephemeris lane menus and this tab all write.
+// Profections method/motion route through {profections:{…}}
+// (options_service._apply_profections); the choices the lists share through
+// {timeLords:{…}} (._apply_time_lords); circumambulation through
+// {primaryDirections:{…}}. Choices that belong to one chart (start signs,
+// the profections age page, the circumambulation significator) stay on the
+// lists.
 // ---------------------------------------------------------------------------
 
 function TimeLordsTab({ opts, sendPatch }: TabProps) {
   const t = useT();
   const p = opts.profections;
-  const f = opts.firdaria;
-  const cat = opts.catalog;
+  const tl = opts.timeLords;
+  const pd = opts.primaryDirections;
+  const choices = tl.choices;
 
   const patchProf = (fields: Partial<typeof p>) => {
     sendPatch({ profections: fields }, { ...opts, profections: { ...p, ...fields } });
   };
+  const patchTimeLords = (fields: NonNullable<OptionsPatch["timeLords"]>) => {
+    sendPatch(
+      { timeLords: fields },
+      {
+        ...opts,
+        timeLords: { ...tl, ...fields },
+        ...("firdariaBonatti" in fields ? { firdaria: { isfirbonatti: Boolean(fields.firdariaBonatti) } } : {}),
+      },
+    );
+  };
+  const patchCircum = (fields: Partial<typeof pd>) => {
+    sendPatch({ primaryDirections: fields }, { ...opts, primaryDirections: { ...pd, ...fields } });
+  };
+  const valensApheta = tl.decennialStartToken === "valens_apheta";
 
   return (
     <div className="flex flex-col gap-0">
@@ -5204,22 +5397,179 @@ function TimeLordsTab({ opts, sendPatch }: TabProps) {
       <Row searchAnchor="settings.snapStepsToSr" label={t("settings.snapStepsToSr")}>
         <Toggle checked={p.solarReturnSnap} onChange={(v) => patchProf({ solarReturnSnap: v })} />
       </Row>
+      <Row searchAnchor="timelord.profectFrom" label={t("timelord.profectFrom")}>
+        <Select
+          value={tl.profectionsProfectFrom}
+          width={170}
+          onChange={(v) => patchTimeLords({ profectionsProfectFrom: v })}
+        >
+          {choices.profectFrom.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+        </Select>
+      </Row>
+      <Row searchAnchor="timelord.display" label={t("timelord.display")}>
+        <Select
+          value={String(tl.profectionsMainsigs)}
+          width={170}
+          onChange={(v) => patchTimeLords({ profectionsMainsigs: v === "true" })}
+        >
+          {choices.profectionsDisplay.map((c) => <option key={String(c.value)} value={String(c.value)}>{c.label}</option>)}
+        </Select>
+      </Row>
+      <Row searchAnchor="timelord.monthly" label={t("timelord.monthly")}>
+        <Select
+          value={String(tl.profectionsMonthlySteps12)}
+          width={170}
+          onChange={(v) => patchTimeLords({ profectionsMonthlySteps12: v === "true" })}
+        >
+          {choices.profectionsMonthly.map((c) => <option key={String(c.value)} value={String(c.value)}>{c.label}</option>)}
+        </Select>
+      </Row>
 
       <SectionLabel searchAnchor="section:settings.firdaria">{t("settings.firdaria")}</SectionLabel>
       <Row searchAnchor="settings.nocturnalOrder" label={t("settings.nocturnalOrder")}>
         <Select
-          value={f.isfirbonatti ? "1" : "0"}
-          width={150}
-          onChange={(v) =>
-            sendPatch(
-              { firdaria: { isfirbonatti: v === "1" } },
-              { ...opts, firdaria: { isfirbonatti: v === "1" } },
-            )
-          }
+          value={tl.firdariaBonatti ? "1" : "0"}
+          width={170}
+          onChange={(v) => patchTimeLords({ firdariaBonatti: v === "1" })}
         >
-          {cat.firdariaModes.map((m) => (
+          {opts.catalog.firdariaModes.map((m) => (
             <option key={String(m.value)} value={m.value ? "1" : "0"}>{m.label}</option>
           ))}
+        </Select>
+      </Row>
+
+      <SectionLabel searchAnchor="section:timelord.vimshottari">{t("timelord.vimshottari")}</SectionLabel>
+      <Row searchAnchor="timelord.anchor" label={t("timelord.anchor")}>
+        <Select
+          value={tl.vimshottariAnchor}
+          width={170}
+          onChange={(v) => patchTimeLords({ vimshottariAnchor: v === "ascendant" ? "ascendant" : "moon" })}
+        >
+          <option value="moon">{t("notes.planetMoon")}</option>
+          <option value="ascendant">{t("notes.ascendant")}</option>
+        </Select>
+      </Row>
+      <Row searchAnchor="timelord.tara" label={t("timelord.tara")}>
+        <Select
+          value={tl.vimshottariStartStar}
+          width={170}
+          onChange={(v) => patchTimeLords({ vimshottariStartStar: v as OptionsTimeLords["vimshottariStartStar"] })}
+        >
+          <option value="janma">{t("timelord.startJanma")}</option>
+          <option value="kshema">{t("timelord.startKshema")}</option>
+          <option value="utpanna">{t("timelord.startUtpanna")}</option>
+          <option value="adhana">{t("timelord.startAdhana")}</option>
+        </Select>
+      </Row>
+      <Row searchAnchor="timelord.yearLength" label={t("timelord.yearLength")}>
+        <Select
+          value={String(tl.vimshottariYearDays)}
+          width={170}
+          onChange={(v) => patchTimeLords({ vimshottariYearDays: Number(v) })}
+        >
+          <option value="365.25">{t("timelord.yearJulian")}</option>
+          <option value="360">{t("timelord.yearSavana")}</option>
+        </Select>
+      </Row>
+      <Row searchAnchor="settings.ayanamsha#vimshottari" label={t("settings.ayanamsha")}>
+        <Select
+          value={String(tl.vimshottariAyanamsha)}
+          width={170}
+          onChange={(v) => patchTimeLords({ vimshottariAyanamsha: v === "follow_chart" ? v : Number(v) })}
+        >
+          <option value="follow_chart">{t("timelord.followChart")}</option>
+          {choices.vimshottariAyanamsha.map((c) => <option key={c.value} value={String(c.value)}>{c.label}</option>)}
+        </Select>
+      </Row>
+
+      <SectionLabel searchAnchor="section:timelord.decennials">{t("timelord.decennials")}</SectionLabel>
+      <Row searchAnchor="timelord.start#decennials" label={t("timelord.start")}>
+        <Select
+          value={tl.decennialStartToken}
+          width={170}
+          onChange={(v) => patchTimeLords({ decennialStartToken: v })}
+        >
+          {choices.decennialStart.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+        </Select>
+      </Row>
+      {valensApheta ? (
+        <>
+          <Row searchAnchor="timelord.aphetaHouses" label={t("timelord.aphetaHouses")}>
+            <Select
+              value={tl.decennialAphetaHouseSystem}
+              width={170}
+              onChange={(v) => patchTimeLords({ decennialAphetaHouseSystem: v })}
+            >
+              {choices.decennialAphetaHouseSystem.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+            </Select>
+          </Row>
+          <Row searchAnchor="timelord.overlapRule" label={t("timelord.overlapRule")}>
+            <Select
+              value={tl.decennialOverlapResolution}
+              width={170}
+              onChange={(v) => patchTimeLords({ decennialOverlapResolution: v })}
+            >
+              {choices.decennialOverlapResolution.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+            </Select>
+          </Row>
+        </>
+      ) : null}
+      <Row searchAnchor="timelord.lowerLevels" label={t("timelord.lowerLevels")}>
+        <Select
+          value={tl.decennialLowerLevelMethod}
+          width={170}
+          onChange={(v) => patchTimeLords({ decennialLowerLevelMethod: v })}
+        >
+          {choices.decennialLowerLevelMethod.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+        </Select>
+      </Row>
+
+      <SectionLabel searchAnchor="section:timelord.triplicityDirections">{t("timelord.triplicityDirections")}</SectionLabel>
+      <Row searchAnchor="timelord.plus6Layers" label={t("timelord.plus6Layers")}>
+        <Toggle
+          checked={tl.triplicityExtendedDepth}
+          onChange={(v) => patchTimeLords({ triplicityExtendedDepth: v })}
+        />
+      </Row>
+
+      <SectionLabel searchAnchor="section:timelord.zodiacalReleasing">{t("timelord.zodiacalReleasing")}</SectionLabel>
+      <Row searchAnchor="timelord.releaser" label={t("timelord.releaser")}>
+        <Select
+          value={tl.zrReleaser}
+          width={170}
+          onChange={(v) => patchTimeLords({ zrReleaser: v })}
+        >
+          {choices.zrReleaser.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+        </Select>
+      </Row>
+      {tl.zrReleaser === "spirit" ? (
+        <Row searchAnchor="timelord.shift" label={tl.labels.zrSpiritShift}>
+          <Toggle
+            checked={tl.zrApplySpiritShift}
+            onChange={(v) => patchTimeLords({ zrApplySpiritShift: v })}
+          />
+        </Row>
+      ) : null}
+
+      <SectionLabel searchAnchor="section:dirview.circumambulations">{t("dirview.circumambulations")}</SectionLabel>
+      <Row searchAnchor="dirview.method#circumambulation" label={t("dirview.method")}>
+        <Select
+          value={pd.pdcircumoa}
+          width={170}
+          onChange={(v) => patchCircum({ pdcircumoa: Number(v) })}
+        >
+          <option value={0}>{t("primdir.ascensionalTimes")}</option>
+          <option value={1}>{t("primdir.usePdSettings")}</option>
+        </Select>
+      </Row>
+      <Row searchAnchor="primdir.promissors#circumambulation" label={t("primdir.promissors")}>
+        <Select
+          value={pd.pdcircumprommode}
+          width={170}
+          onChange={(v) => patchCircum({ pdcircumprommode: Number(v) })}
+        >
+          <option value={0}>{t("dirview.followPd")}</option>
+          <option value={1}>{t("dirview.traditional")}</option>
         </Select>
       </Row>
     </div>
@@ -5466,7 +5816,7 @@ function FixedStarsTab({ opts, sendPatch }: TabProps) {
   );
 }
 
-function FixedStarSortHeader({
+function FixedStarSortHeader<K extends string>({
   sortKey,
   sort,
   onSort,
@@ -5474,9 +5824,9 @@ function FixedStarSortHeader({
   label,
   ariaLabel,
 }: {
-  sortKey: FixedStarSortKey;
-  sort: FixedStarSortState;
-  onSort: React.Dispatch<React.SetStateAction<FixedStarSortState>>;
+  sortKey: K;
+  sort: { key: K; ascending: boolean } | null;
+  onSort: React.Dispatch<React.SetStateAction<{ key: K; ascending: boolean } | null>>;
   className?: string;
   label?: string;
   ariaLabel?: string;
@@ -5903,6 +6253,19 @@ function RelationshipChartsTab({ opts, sendPatch }: TabProps) {
           {cat.relationshipLauncherModes.map((m) => (
             <option key={String(m.value)} value={m.value ? "1" : "0"}>{m.label}</option>
           ))}
+        </Select>
+      </Row>
+      <Row searchAnchor="settings.sideBySideShows" label={t("settings.sideBySideShows")}>
+        <Select
+          value={r.side_by_side_relationship_counterpart}
+          width={180}
+          onChange={(v) => patch({
+            side_by_side_relationship_counterpart: v as (typeof r)["side_by_side_relationship_counterpart"],
+          })}
+        >
+          <option value="composite">{t("settings.sideBySideCounterpart.composite")}</option>
+          <option value="inverted">{t("settings.sideBySideCounterpart.inverted")}</option>
+          <option value="mundo">{t("settings.sideBySideCounterpart.mundo")}</option>
         </Select>
       </Row>
     </div>

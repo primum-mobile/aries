@@ -469,10 +469,7 @@ def record_to_v1_dict(record: dict[str, Any]) -> dict[str, Any]:
 
     date_prefix = "-" if record.get("bc") else ""
     notes = str(record.get("notes", "") or "")
-    if record.get("time_unknown"):
-        unknown_note = "AAF time was unknown; imported as 12:00."
-        notes = f"{notes}\n{unknown_note}".strip() if notes else unknown_note
-    return {
+    converted = {
         "v": 1,
         "id": str(uuid.uuid4()),
         "name": record["name"],
@@ -496,6 +493,11 @@ def record_to_v1_dict(record: dict[str, Any]) -> dict[str, Any]:
         "notes": notes,
         "modified_at": "",
     }
+    if record.get("time_unknown"):
+        # Birth time unknown: the "12:00:00" clock is the schema placeholder
+        # and the chart casts at the options.untimedcast moment.
+        converted["time_unknown"] = True
+    return converted
 
 
 def write_jsonl(records: list[dict[str, Any]], filepath: str) -> None:

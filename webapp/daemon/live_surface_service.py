@@ -30,6 +30,11 @@ LIVE_SURFACE_KINDS = ("table", "inspector", "inspector-flag")
 Builder = Callable[[Mapping[str, Any]], Any]
 
 
+class Deferred(Exception):
+    """Raised by a builder whose surface never rides on a step: it comes back
+    ``deferred`` and keeps its settle refresh, without spending the budget."""
+
+
 def resolve(
     requests: Iterable[Mapping[str, Any]],
     builders: Mapping[str, Builder],
@@ -55,6 +60,9 @@ def resolve(
         surface_started = clock()
         try:
             payload = builder(request)
+        except Deferred:
+            results[key] = {"status": "deferred"}
+            continue
         # Inspector lookups signal "no such region" with SystemExit; either
         # way the step must still paint and the surface falls back.
         except (Exception, SystemExit) as exc:

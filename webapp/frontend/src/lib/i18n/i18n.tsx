@@ -53,9 +53,64 @@ const I18nContext = createContext<I18nValue>({
   syncLangId: () => undefined,
 });
 
-function interpolate(message: string, params?: TParams): string {
+const pluralRules = new Map<string, Intl.PluralRules>();
+
+function pluralCategory(value: number, lang: string): string {
+  let rules = pluralRules.get(lang);
+  if (!rules) {
+    rules = new Intl.PluralRules(lang === "la" ? "en" : lang);
+    pluralRules.set(lang, rules);
+  }
+  return rules.select(value);
+}
+
+/** ICU plural selection, the catalog format's subset the app uses:
+ * `{count, plural, one {# day} other {# days}}` picks the form for `count`
+ * under the message language's CLDR rules (`=N`, then the category, then
+ * `other`) and writes the number for `#`. */
+function selectPlurals(message: string, params: TParams, lang: string): string {
+  const head = /\{(\w+), plural,/g;
+  let out = "";
+  let from = 0;
+  for (let match = head.exec(message); match; match = head.exec(message)) {
+    const forms: Record<string, string> = {};
+    let at = match.index + match[0].length;
+    for (;;) {
+      const selector = /^\s*(=?\w+)\s*\{/.exec(message.slice(at));
+      if (!selector) break;
+      let depth = 1;
+      let end = at + selector[0].length;
+      const textStart = end;
+      for (; end < message.length && depth > 0; end += 1) {
+        if (message[end] === "{") depth += 1;
+        else if (message[end] === "}") depth -= 1;
+      }
+      forms[selector[1]] = message.slice(textStart, end - 1);
+      at = end;
+    }
+    const close = message.indexOf("}", at);
+    if (close < 0) break;
+    const value = Number(params[match[1]]);
+    const form = Number.isFinite(value)
+      ? forms[`=${value}`] ?? forms[pluralCategory(value, lang)] ?? forms.other
+      : forms.other;
+    out += message.slice(from, match.index) + (form ?? "").replace(/#/g, String(params[match[1]]));
+    from = close + 1;
+    head.lastIndex = from;
+  }
+  return out + message.slice(from);
+}
+
+/** A catalog message with its parameters filled in, plural forms chosen
+ * under `lang`'s rules (what `t` renders). */
+export function formatMessage(message: string, params?: TParams, lang: string = DEFAULT_LOCALE): string {
+  return interpolate(message, params, lang);
+}
+
+function interpolate(message: string, params?: TParams, lang: string = DEFAULT_LOCALE): string {
   if (!params) return message;
-  return message.replace(/\{(\w+)\}/g, (_, name: string) =>
+  const selected = message.includes(", plural,") ? selectPlurals(message, params, lang) : message;
+  return selected.replace(/\{(\w+)\}/g, (_, name: string) =>
     name in params ? String(params[name]) : `{${name}}`,
   );
 }
@@ -180,14 +235,24 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
       // plain ASCII; a missing key (raw key returned) is left alone.
       if (pseudo) {
         const source = fallback?.[key];
-        return interpolate(source === undefined ? key : pseudoize(source), params);
+        // Plural forms are chosen before mangling, so the ICU syntax survives.
+        const chosen = source !== undefined && params && source.includes(", plural,")
+          ? selectPlurals(source, params, DEFAULT_LOCALE)
+          : source;
+        return interpolate(chosen === undefined ? key : pseudoize(chosen), params);
       }
-      if (!COPY_EDITOR_ENABLED) return interpolate(active?.[key] ?? fallback?.[key] ?? key, params);
+      // Plural forms follow the language the message is written in.
+      if (!COPY_EDITOR_ENABLED) {
+        const message = active?.[key];
+        return message !== undefined
+          ? interpolate(message, params, lang)
+          : interpolate(fallback?.[key] ?? key, params);
+      }
       // Dev: a copy edit saved this session shows wherever English shows, and
       // every rendered string is indexed so a click can find its key.
       const translated = lang === DEFAULT_LOCALE ? undefined : active?.[key];
       const message = translated ?? copyOverride(key) ?? fallback?.[key] ?? key;
-      const text = interpolate(message, params);
+      const text = interpolate(message, params, translated !== undefined ? lang : DEFAULT_LOCALE);
       recordRendered(text, key);
       return text;
     },
@@ -237,7 +302,7 @@ export function useStartupT(): TFunc {
     if (locale === DEFAULT_LOCALE) return t;
     return (key, params) => {
       const message = BUNDLES[locale]?.[key];
-      return message === undefined ? t(key, params) : interpolate(message, params);
+      return message === undefined ? t(key, params) : interpolate(message, params, locale);
     };
   }, [lang, t]);
 }

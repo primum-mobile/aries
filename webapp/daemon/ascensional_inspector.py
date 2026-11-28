@@ -279,6 +279,9 @@ def transits_section(document_id, view_side=None):
         if not scene:
             workspace_service.document_snapshot(document_id, view_side=view_side, include_split_peer=False)
             scene = workspace_service.ascensional_scene_for_view(document_id, session, view_side)
+        if not scene:
+            # No scene for an untimed ring ('mundane_view'): no section.
+            return None
         precession = _precession_block(session, scene)
         if scene['contactMethod'] != 'ascensional-transits':
             return _mdo_section(document_id, scene, precession)

@@ -1124,6 +1124,8 @@ class TemporalMapService:
             rows=rows,
             evidence_spans=coverage,
             concurrence_spans=coverage,
+            # An untimed radix: primary directions are off as a whole.
+            unsupported_reason=(payload.get("meta") or {}).get("unavailable") or None,
         )
 
     @staticmethod
@@ -1201,6 +1203,7 @@ class TemporalMapService:
             evidence_spans=coverage,
             concurrence_spans=coverage if participants_complete else [],
             provisional_spans=coverage if not participants_complete else [],
+            unsupported_reason=(payload.get("meta") or {}).get("unavailable") or None,
         )
 
     @staticmethod

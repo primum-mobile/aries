@@ -112,7 +112,7 @@ export function StripView({ payload }: Props) {
     <div
       ref={hostRef}
       data-aries-true-color=""
-      className="min-h-0 flex-1 overflow-auto"
+      className="min-h-0 min-w-0 flex-1 overflow-y-auto"
       style={{
         backgroundColor: palette.background,
         padding: layout.containerPadding,
@@ -122,7 +122,8 @@ export function StripView({ payload }: Props) {
         width={layout.stripWidth}
         height={layout.stripHeight}
         viewBox={`0 0 ${layout.stripWidth} ${layout.stripHeight}`}
-        className="block max-w-none shrink-0"
+        className="block"
+        style={{ width: "100%", maxWidth: layout.stripWidth, height: "auto" }}
         role="img"
         aria-label={t("strip.ariaLabel")}
       >

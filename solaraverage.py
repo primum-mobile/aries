@@ -11,6 +11,7 @@ import houses
 import mtexts
 import planets
 import revolutions
+import untimed_chart
 import util
 
 
@@ -374,7 +375,11 @@ def build_average_return_chart(
 	avg_chart.solar_average_footer_label = mtexts.txts.get('Average', 'Average')
 	avg_chart.solar_average_hide_overlay_info = True
 
-	_apply_average_houses(avg_chart.houses, return_charts, avg_chart.obl[0], avg_chart.ayanamsha_offset)
+	# The average includes the radix: an untimed radix makes it untimed (None
+	# wheel, no averaged angles). Marked before the averaged bodies are applied.
+	untimed_chart.mark_derived(avg_chart, radix)
+	if not untimed_chart.is_untimed(avg_chart):
+		_apply_average_houses(avg_chart.houses, return_charts, avg_chart.obl[0], avg_chart.ayanamsha_offset)
 	avg_chart.raequasc, declequasc, dist = astrology.swe_cotrans(util.to_tropical_lon(avg_chart.houses.ascmc[houses.Houses.EQUASC], avg_chart.ayanamsha_offset), 0.0, 1.0, -avg_chart.obl[0])
 
 	for idx in range(planets.Planets.PLANETS_NUM):

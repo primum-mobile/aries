@@ -63,10 +63,29 @@ _PHASIS_GLYPH_MARKERS = {
 }
 
 
-_CACHE = {}
-_STATION_CACHE = {}
+# Keys carry the chart moment, so every time step adds entries. Both caches are
+# LRU-bounded: a step reuses only same-moment results (station roots depend on
+# the moment's sampling grid, so a neighbouring moment's roots are not exact).
+SIGNAL_CACHE_MAX = 256
+STATION_CACHE_MAX = 1024
+_CACHE = OrderedDict()
+_STATION_CACHE = OrderedDict()
 _ECLIPSE_CACHE = OrderedDict()
 _NO_MARKER = object()
+
+
+def _lru_get(cache, key, default=None):
+	if key not in cache:
+		return default
+	cache.move_to_end(key)
+	return cache[key]
+
+
+def _lru_put(cache, key, value, limit):
+	cache[key] = value
+	cache.move_to_end(key)
+	while len(cache) > limit:
+		cache.popitem(last=False)
 
 
 def _extended_station_planets_enabled(options):
@@ -603,13 +622,15 @@ def get_radix_overlay_signals(radix, phasis_window=PHASIS_WINDOW_DAYS, station_w
 	cazimi_mode = _normalize_cazimi_mode(cazimi_mode)
 	show_cazimi = bool(getattr(options, 'showcazimi', True)) if options is not None else True
 	key = (_chart_signature(radix), int(phasis_window), float(station_window), int(phasis_mode), int(cazimi_mode), float(cazimi_window), bool(show_cazimi), station_planets, cazimi_planets)
-	if key not in _CACHE:
-		_CACHE[key] = {
+	signals = _lru_get(_CACHE, key)
+	if signals is None:
+		signals = {
 			'phasis': _get_phasis_signals(radix, int(phasis_window), int(phasis_mode)),
 			'stations': _get_station_signals(radix, float(station_window), station_planets=station_planets),
 			'cazimi': _get_cazimi_signals(radix, cazimi_mode, options=options, days_window=float(cazimi_window)) if show_cazimi else [],
 		}
-	return _CACHE[key]
+		_lru_put(_CACHE, key, signals, SIGNAL_CACHE_MAX)
+	return signals
 
 
 def get_radix_overlay_rows(radix, phasis_window=PHASIS_WINDOW_DAYS, station_window=STATION_WINDOW_DAYS, phasis_mode=PHASIS_MODE_ASTRONOMICAL, cazimi_mode=CAZIMI_MODE_HELLENISTIC, options=None, include_extended_stations=None, cazimi_window=CAZIMI_WINDOW_DAYS, eclipse_window=ECLIPSE_WINDOW_DAYS):
@@ -701,10 +722,10 @@ def get_radix_overlay_display_rows(radix, phasis_window=PHASIS_WINDOW_DAYS, stat
 def get_radix_station_display_rows(radix, station_window=STATION_WINDOW_DAYS, options=None, include_extended_stations=None):
 	station_planets = _station_planets(options=options, include_extended=include_extended_stations)
 	key = (_chart_signature(radix), float(station_window), station_planets)
-	signals = _STATION_CACHE.get(key)
+	signals = _lru_get(_STATION_CACHE, key)
 	if signals is None or not isinstance(signals, list):
 		signals = _get_station_signals(radix, float(station_window), station_planets=station_planets)
-		_STATION_CACHE[key] = list(signals)
+		_lru_put(_STATION_CACHE, key, list(signals), STATION_CACHE_MAX)
 	rows = []
 	for item in signals:
 		rows.append((item['planet'], format_signal_label(item['code']), format_signal_offset(item.get('offset_days', item['offset']))))
@@ -725,15 +746,15 @@ def get_station_marker(radix, planet_idx, within_days=2.0, options=None, include
 	if planet_idx not in station_planets:
 		return None
 	key = (_chart_signature(radix), int(planet_idx), float(within_days), station_planets, station_codes)
-	marker = _STATION_CACHE.get(key, _NO_MARKER)
+	marker = _lru_get(_STATION_CACHE, key, _NO_MARKER)
 	if marker is _NO_MARKER:
 		# Glyph drawing asks about one body at a time; do not make that path
 		# pay for all enabled extended station planets on first paint.
 		signals_key = ('stations', _chart_signature(radix), float(within_days), (planet_idx,))
-		signals = _STATION_CACHE.get(signals_key)
+		signals = _lru_get(_STATION_CACHE, signals_key)
 		if signals is None or not isinstance(signals, list):
 			signals = _get_station_signals(radix, float(within_days), station_planets=(planet_idx,))
-			_STATION_CACHE[signals_key] = list(signals)
+			_lru_put(_STATION_CACHE, signals_key, list(signals), STATION_CACHE_MAX)
 		marker = None
 		for item in signals:
 			if item.get('planet') != planet_idx:
@@ -744,7 +765,7 @@ def get_station_marker(radix, planet_idx, within_days=2.0, options=None, include
 			if abs(offset_days) <= float(within_days):
 				marker = item.get('code')
 				break
-		_STATION_CACHE[key] = marker
+		_lru_put(_STATION_CACHE, key, marker, STATION_CACHE_MAX)
 	if marker is None:
 		return None
 	return marker

@@ -19,12 +19,29 @@ export type StyleLabScalarValue = string | number | readonly number[];
 export type StyleLabTokenValue = StyleLabScalarValue | boolean | ChartStyleFontRef;
 export const APP_AUTHORING_OVERRIDE_PREFIX = "authoring.app." as const;
 
+/** One wheel type of a theme: geometry, its own paint and its own rings. */
+export type StyleLabWheelDesign = {
+  overrides: Record<string, StyleLabTokenValue>;
+  appearance?: Record<string, StyleLabTokenValue>;
+  composition: WheelComposition;
+};
+export type StyleLabWheelDesigns = Partial<Record<WheelTypographyProfile, StyleLabWheelDesign>>;
+/** A theme's complete wheel, all five wheel types (the draft's document). */
+export type StyleLabWheelGeometry = {schemaVersion: 1; layout: WheelTypographyProfile | null;
+  ringsOwnOnOff?: boolean; designs: StyleLabWheelDesigns};
+
 export type StyleLabWheelBaseline = {
-  geometry?: {schemaVersion: 1; layout: WheelTypographyProfile | null;
-    designs: Partial<Record<WheelTypographyProfile, {overrides: Record<string, StyleLabTokenValue>;
-      appearance?: Record<string, StyleLabTokenValue>; composition: WheelComposition}>>};
+  geometry?: StyleLabWheelGeometry;
   visibility?: Partial<Record<WheelTypographyProfile, Record<string, boolean>>>;
 };
+
+/**
+ * This window's editor identity. The daemon echoes it on the draft push, so
+ * the editor recognises its own writes exactly instead of by revision.
+ */
+export const STYLE_DRAFT_CLIENT_ID: string = typeof crypto !== "undefined" && "randomUUID" in crypto
+  ? crypto.randomUUID().replace(/-/g, "").slice(0, 32)
+  : `client-${Math.random().toString(36).slice(2, 14)}`;
 
 export type StyleLabDraft = {
   kind?: "aries.style-draft";
@@ -41,6 +58,11 @@ export type StyleLabDraft = {
   sourceThemeName?: string | null;
   modifiedFromBaseline?: boolean;
   wheelBaseline?: StyleLabWheelBaseline;
+  /** The theme's complete wheel; absent only on an application theme. */
+  wheelGeometry?: StyleLabWheelGeometry;
+  /** Published wheel revision after a write (snapshots carry the same number). */
+  wheelRevision?: number;
+  changedWheelLayouts?: WheelTypographyProfile[];
   wheelPresets?: WheelPresetsState;
   overrides: Record<string, StyleLabTokenValue>;
   authoringOverrides?: Record<string, StyleLabTokenValue>;
@@ -91,6 +113,10 @@ export type StyleLabPatch = {
   draftId?: string;
   /** Combined editor delta; the client routes profile-v2 keys separately. */
   overrides: Record<string, StyleLabTokenValue | null>;
+  /** Per wheel type: geometry key -> value (null clears). */
+  wheelGeometry?: Partial<Record<WheelTypographyProfile, Record<string, StyleLabTokenValue | null>>>;
+  /** Per wheel type: the theme's own rings, replaced whole. */
+  wheelCompositions?: Partial<Record<WheelTypographyProfile, WheelComposition>>;
 };
 
 let styleDraftWrites: Promise<unknown> = Promise.resolve();
@@ -148,12 +174,16 @@ export class StyleLabApiError extends Error {
   readonly status: number;
   /** Every edit the daemon refused by id; nothing else in the request applied. */
   readonly rejectedIds: readonly string[];
+  /** On a stale revision (412): the draft as it is now. */
+  readonly current: StyleLabDraft | null;
 
-  constructor(message: string, status: number, rejectedIds: readonly string[] = []) {
+  constructor(message: string, status: number, rejectedIds: readonly string[] = [],
+    current: StyleLabDraft | null = null) {
     super(message);
     this.name = "StyleLabApiError";
     this.status = status;
     this.rejectedIds = rejectedIds;
+    this.current = current;
   }
 }
 
@@ -164,10 +194,11 @@ async function readJson<T>(response: Response): Promise<T> {
     const rawDetail = (await response.text()).trim();
     let detail = rawDetail;
     let rejectedIds: readonly string[] = [];
+    let current: StyleLabDraft | null = null;
     if (rawDetail) {
       try {
         const payload = JSON.parse(rawDetail) as {
-          detail?: string | { message?: string; rejectedIds?: unknown } | readonly { msg?: string }[];
+          detail?: string | { message?: string; rejectedIds?: unknown; current?: unknown } | readonly { msg?: string }[];
         };
         if (typeof payload.detail === "string") {
           detail = payload.detail;
@@ -180,6 +211,9 @@ async function readJson<T>(response: Response): Promise<T> {
           detail = payload.detail.message;
           const ids = payload.detail.rejectedIds;
           if (Array.isArray(ids)) rejectedIds = ids.filter((id): id is string => typeof id === "string");
+          const reported = payload.detail.current;
+          if (reported && typeof reported === "object" && typeof (reported as StyleLabDraft).id === "string"
+            && typeof (reported as StyleLabDraft).revision === "number") current = reported as StyleLabDraft;
         }
       } catch {
         // Preserve a non-JSON daemon error verbatim.
@@ -189,6 +223,7 @@ async function readJson<T>(response: Response): Promise<T> {
       detail || `Style Lab request failed (${response.status})`,
       response.status,
       rejectedIds,
+      current,
     );
   }
   return (await response.json()) as T;
@@ -308,9 +343,51 @@ export async function createStyleLabDraftFromTheme(
   return readJson<StyleLabDraft>(response);
 }
 
+/** Choose a wheel style for the theme being edited: the draft copies it (a
+ * wheel type's factory original resumes the theme's own wheel). The reply is
+ * the draft plus the wheel-style labels. */
+export async function applyStyleLabWheelTemplate(choice: {
+  draftId: string;
+  baseRevision: number;
+  presetId: string;
+  layout: WheelTypographyProfile;
+}): Promise<StyleLabDraft & {changed?: boolean; wheelPresets: WheelPresetsState}> {
+  return enqueueStyleDraftWrite(async () => {
+    const response = await daemonFetch(
+      `${daemonBaseUrl()}/api/style-lab/drafts/${encodeURIComponent(choice.draftId)}/wheel-template`, {
+        method: "POST",
+        headers: {Accept: "application/json", "Content-Type": "application/json"},
+        body: JSON.stringify({baseRevision: choice.baseRevision, presetId: choice.presetId,
+          layout: choice.layout, clientId: STYLE_DRAFT_CLIENT_ID}),
+      });
+    return readJson<StyleLabDraft & {changed?: boolean; wheelPresets: WheelPresetsState}>(response);
+  });
+}
+
+/** One wheel type's Revert for the theme being edited: back to what its
+ * wheel was built from (its origin, the shipped theme's wheel, or the
+ * factory wheel). The reply is the draft plus the wheel-style labels. */
+export async function applyStyleLabWheelRevert(revert: {
+  draftId: string;
+  baseRevision: number;
+  layout: WheelTypographyProfile;
+}): Promise<StyleLabDraft & {changed?: boolean; wheelPresets: WheelPresetsState}> {
+  return enqueueStyleDraftWrite(async () => {
+    const response = await daemonFetch(
+      `${daemonBaseUrl()}/api/style-lab/drafts/${encodeURIComponent(revert.draftId)}/wheel-revert`, {
+        method: "POST",
+        headers: {Accept: "application/json", "Content-Type": "application/json"},
+        body: JSON.stringify({baseRevision: revert.baseRevision, layout: revert.layout,
+          clientId: STYLE_DRAFT_CLIENT_ID}),
+      });
+    return readJson<StyleLabDraft & {changed?: boolean; wheelPresets: WheelPresetsState}>(response);
+  });
+}
+
+/** One write: appearance and wheel edits under one revision, tagged with
+ * this window's id so its own push is recognised. */
 export async function patchCurrentStyleLabDraft(
   patch: StyleLabPatch,
-  etag?: string | null,
   signal?: AbortSignal,
 ): Promise<StyleLabDraft> {
   const channels = splitStyleLabEditorPatch(patch.overrides);
@@ -320,9 +397,15 @@ export async function patchCurrentStyleLabDraft(
     headers: {
       Accept: "application/json",
       "Content-Type": "application/json",
-      ...(etag ? { "If-Match": etag } : {}),
     },
-    body: JSON.stringify({ baseRevision: patch.baseRevision, ...channels }),
+    body: JSON.stringify({
+      baseRevision: patch.baseRevision,
+      ...channels,
+      ...(patch.wheelGeometry && Object.keys(patch.wheelGeometry).length ? { wheelGeometry: patch.wheelGeometry } : {}),
+      ...(patch.wheelCompositions && Object.keys(patch.wheelCompositions).length
+        ? { wheelCompositions: patch.wheelCompositions } : {}),
+      clientId: STYLE_DRAFT_CLIENT_ID,
+    }),
     signal,
   });
     return readJson<StyleLabDraft>(response);

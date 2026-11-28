@@ -23,6 +23,8 @@ import note_storage
 import platform_compat
 import searchcatalog
 import app_paths
+from webapp.daemon import collection_tree
+from webapp.daemon import tag_registry
 from webapp.daemon.chart_picker_workbench import ChartPickerWorkbenchStore
 from webapp.daemon.chart_service import chart_snapshot_service
 from webapp.daemon.display_palette import effective_display_options, sign_color_role
@@ -62,7 +64,77 @@ class ChartPickerService:
             "columns": self.columns,
             "defaultSort": {"column": "lastOpened", "ascending": False},
             "rows": rows,
+            **self._tag_metadata(rows),
         }
+
+    @staticmethod
+    def _tag_metadata(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        registry = tag_registry.shared()
+        counts: dict[str, int] = {}
+        refs = []
+        for row in rows:
+            for tag in row.get("tags") or ():
+                counts[tag["id"]] = counts.get(tag["id"], 0) + 1
+                refs.append(tag)
+        return {"tagCatalog": registry.catalog(refs), "catalogVersion": registry.catalog_version,
+                "tagCounts": counts}
+
+    def set_tags(
+        self,
+        charts: list[dict[str, Any]],
+        *,
+        add: list[str] | None = None,
+        remove: list[str] | None = None,
+        name: str | None = None,
+    ) -> dict[str, Any]:
+        """Add/remove (or create and add) registry tags on library charts.
+
+        Charts are addressed by stable chart ID, one atomic write per changed
+        collection. Tagging is not a chart edit: ``modified_at`` is unchanged.
+        """
+        registry = tag_registry.shared()
+        wanted: dict[Path, set[str]] = {}
+        for item in charts or []:
+            chart_id = str((item or {}).get("chartId") or "")
+            if chart_id:
+                wanted.setdefault(self._safe_collection_path(str(item.get("source") or "")), set()).add(chart_id)
+        if not wanted:
+            raise ValueError("no library charts selected")
+        with self._lock:
+            loaded = {path: chartfile.read_jsonl(str(path)) for path in wanted}
+            present = {(path, str(record.get("id") or "")) for path, records in loaded.items() for record in records}
+            if any((path, chart_id) not in present for path, ids in wanted.items() for chart_id in ids):
+                raise ValueError("The chart is no longer in the library")
+            seed = [ref for records in loaded.values() for record in records
+                    for ref in record.get("tags") or () if isinstance(ref, dict) and ref.get("id") and ref.get("name")]
+            add_ids = list(dict.fromkeys(str(tag_id) for tag_id in add or ()))
+            remove_ids = [str(tag_id) for tag_id in remove or ()]
+            if name is not None:
+                tag = registry.change(name=name, refs=seed)
+                if tag["id"] not in add_ids:
+                    add_ids.append(tag["id"])
+                remove_ids = [tag_id for tag_id in remove_ids if tag_id != tag["id"]]
+            changed: dict[str, list[dict[str, str]]] = {}
+            added: set[str] = set()
+            for path, records in loaded.items():
+                dirty = False
+                for record in records:
+                    chart_id = str(record.get("id") or "")
+                    if chart_id not in wanted[path]:
+                        continue
+                    tags, new_ids = registry.edit(record.get("tags"), add=add_ids, remove=remove_ids, refs=seed)
+                    added.update(new_ids)
+                    if tags != (record.get("tags") or []):
+                        if tags:
+                            record["tags"] = tags
+                        else:
+                            record.pop("tags", None)
+                        dirty = True
+                    changed[chart_id] = tags
+                if dirty:
+                    self._write_collection_atomic(path, records)
+            registry.touch(sorted(added), refs=registry.catalog(seed))
+        return {"tags": changed, "tagCatalog": registry.catalog(seed), "catalogVersion": registry.catalog_version}
 
     def search_catalog(self, objects: list[searchcatalog.SearchObject] | None = None) -> dict[str, Any]:
         # Option labels resolve through mtexts at serve time, so the catalog
@@ -157,6 +229,7 @@ class ChartPickerService:
         rows: list[dict[str, Any]] = []
         infos: list[dict[str, Any]] = []
         recent = self._recent_opened_map()
+        registry = tag_registry.shared()
         for path in self._collection_paths():
             collection_name = path.stem
             try:
@@ -189,6 +262,9 @@ class ChartPickerService:
                         recent, str(path), chart_id=chart_id, record=record
                     ),
                 }
+                tags = registry.resolve(record.get("tags"))
+                if tags:
+                    row["tags"] = tags
                 rows.append(row)
                 infos.append({
                     "name": row["name"],
@@ -229,6 +305,8 @@ class ChartPickerService:
             raise ValueError("no deletable chart records selected")
 
         deleted = 0
+        collections_changed = False
+        hors_dir = self._hors_dir().resolve()
         for path, indices in grouped.items():
             records = chartfile.read_jsonl(str(path))
             for record_index in sorted(indices, reverse=True):
@@ -237,9 +315,22 @@ class ChartPickerService:
                     deleted += 1
             if records:
                 chartfile.write_jsonl(records, str(path))
+            elif path.parent == hors_dir and collection_tree.has_children(hors_dir, path.name):
+                # A collection holding sub-collections stays as an empty file.
+                chartfile.write_jsonl(records, str(path))
+                collections_changed = True
             else:
-                path.unlink(missing_ok=True)
-        return {"ok": True, "deleted": deleted, "rows": self.rows()["rows"]}
+                if path.parent == hors_dir:
+                    collection_tree.remove_file(hors_dir, path)
+                else:
+                    path.unlink(missing_ok=True)
+                collections_changed = True
+        return {
+            "ok": True,
+            "deleted": deleted,
+            "rows": self.rows()["rows"],
+            "_collectionsChanged": collections_changed,
+        }
 
     def move(self, selections: list[dict[str, Any]], destination: str) -> dict[str, Any]:
         """Move selected records between collections without changing identity.
@@ -356,12 +447,15 @@ class ChartPickerService:
             result["collection"] = self._collection_payload(destination_path)
             return result
 
-    def create_collection(self, name: str) -> dict[str, Any]:
-        """Create an empty named collection for picker-side management."""
+    def create_collection(self, name: str, parent: str | None = None) -> dict[str, Any]:
+        """Create an empty named collection, optionally under ``parent``."""
 
         with self._lock:
+            parent_path = self._safe_tree_collection_path(parent) if parent else None
             path = self._new_collection_path(name)
             self._write_collection_atomic(path, [])
+            if parent_path is not None:
+                collection_tree.set_parent(path.parent, path.name, parent_path.name)
             return {
                 "ok": True,
                 "collection": self._collection_payload(path),
@@ -388,13 +482,19 @@ class ChartPickerService:
                 }
 
             records = chartfile.read_jsonl(str(source_path))
-            os.replace(source_path, destination_path)
-            if renaming_default:
-                # Aries always keeps a canonical save target. Renaming the
-                # default extracts its charts into the requested collection
-                # and leaves a valid empty default slot instead of allowing the
-                # factory seed to be recreated implicitly on the next listing.
-                self._write_collection_atomic(source_path, [])
+            tree_root = destination_path.parent
+            with collection_tree.tree_lock(tree_root):
+                raw = collection_tree.raw_parents(tree_root)
+                os.replace(source_path, destination_path)
+                if renaming_default:
+                    # Aries always keeps a canonical save target. Renaming the
+                    # default extracts its charts into the requested collection
+                    # and leaves a valid empty default slot instead of allowing the
+                    # factory seed to be recreated implicitly on the next listing.
+                    self._write_collection_atomic(source_path, [])
+                # The renamed file keeps the tree place (parent and children).
+                collection_tree.write_renamed(tree_root, raw, source_path.name, destination_path.name)
+            self._rewrite_workbench_paths(str(source_path), str(destination_path))
             moves = [
                 {
                     "source": str(source_path),
@@ -416,6 +516,49 @@ class ChartPickerService:
                 "rows": self.rows()["rows"],
                 "_moves": moves,
             }
+
+    def nest_collection(self, *, source: str, parent: str | None) -> dict[str, Any]:
+        """Place ``source`` under ``parent`` (None = top level); files never move."""
+
+        with self._lock:
+            source_path = self._safe_tree_collection_path(source)
+            parent_path = self._safe_tree_collection_path(parent) if parent else None
+            collection_tree.set_parent(
+                source_path.parent,
+                source_path.name,
+                parent_path.name if parent_path is not None else None,
+            )
+            return {"ok": True}
+
+    def _safe_tree_collection_path(self, source: str | None) -> Path:
+        path = self._safe_collection_path(str(source or ""))
+        if path.parent != self._hors_dir().resolve():
+            raise ValueError("chart collection is outside the charts folder")
+        return path
+
+    def _rewrite_workbench_paths(self, old: str, new: str) -> None:
+        state = self.workbench.get()
+        patch: dict[str, Any] = {}
+        for key in ("collectionPaths", "expandedCollectionPaths"):
+            values = state.get(key)
+            if not isinstance(values, list):
+                continue
+            rewritten: list[str] = []
+            for value in values:
+                value = new if self._same_path(value, old) else value
+                if value not in rewritten:
+                    rewritten.append(value)
+            if rewritten != values:
+                patch[key] = rewritten
+        if patch:
+            self.workbench.update(patch)
+
+    @staticmethod
+    def _same_path(a: Any, b: str) -> bool:
+        try:
+            return Path(str(a)).expanduser().resolve() == Path(b).expanduser().resolve()
+        except Exception:
+            return str(a) == b
 
     def _new_collection_path(self, name: str, *, current: Path | None = None) -> Path:
         clean_name = str(name or "").strip()
@@ -457,6 +600,9 @@ class ChartPickerService:
             "name": path.stem,
             "count": count,
             "isDefault": path.resolve() == default,
+            "parentPath": collection_tree.parent_path_for(
+                path, collection_tree.read_parents(path.parent)
+            ),
         }
 
     @staticmethod

@@ -17,6 +17,11 @@ if [ -f "$PID_FILE" ]; then
   rm -f "$PID_FILE"
 fi
 rm -f "$SOURCE_STAMP_FILE"
+GUARD_PID_FILE="$LOG_DIR/css-guard.pid"
+if [ -f "$GUARD_PID_FILE" ]; then
+  kill "$(cat "$GUARD_PID_FILE" 2>/dev/null)" >/dev/null 2>&1 || true
+  rm -f "$GUARD_PID_FILE"
+fi
 
 stopped=0
 if [ -n "${PID:-}" ] && kill -0 "$PID" >/dev/null 2>&1; then

@@ -231,6 +231,8 @@ def circumambulation_binding_payload(table_state=None, key=1.0, max_age=150, inc
 
 
 def build_primary_directions(chart_obj, options, pdrange, direction, abort):
+	# The one PD builder: an untimed radix has no primary directions at all.
+	primdirs.require_supported(chart_obj)
 	pd_options = primdirs.PrimDirs.get_effective_revolution_options(chart_obj, options)
 	if pd_options.primarydir == primdirs.PrimDirs.PLACIDIANSEMIARC:
 		pds = placidiansapd.PlacidianSAPD(chart_obj, pd_options, pdrange, direction, abort)

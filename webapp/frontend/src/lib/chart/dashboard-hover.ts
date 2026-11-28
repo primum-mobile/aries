@@ -4,6 +4,7 @@
 import type { ChartHitRegion } from "./draw-chart";
 import { aspectGridBodies, moonListRowCount } from "./dashboard-canvas";
 import { cellBox, dashboardModuleBoxes, moonRowBand, type DashboardLayout, type DashRect } from "./dashboard-layout";
+import { crossGridHitRegions } from "./dashboard-cross-grid";
 import { declinationGlyphs, type ScaleMetrics } from "./dashboard-paint";
 import type { ChartDashboard } from "./types";
 
@@ -108,6 +109,8 @@ export function dashboardHitRegions(
       }
     });
   }
+
+  if (layout.cross) out.push(...crossGridHitRegions(layout, dashboard, wheel, planetIds, onBox));
 
   if (layout.scale && dashboard.declination) {
     const g = layout.glyph;

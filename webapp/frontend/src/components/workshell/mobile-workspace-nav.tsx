@@ -19,6 +19,7 @@ import { useT, useTFallback } from "@/lib/i18n/i18n";
 import {
   getServerShellMenuStateSnapshot,
   getShellMenuStateSnapshot,
+  shellMenuItemEnabled,
   subscribeShellMenuState,
   type ShellMenuStateSnapshot,
 } from "@/lib/shell-host";
@@ -237,7 +238,8 @@ function MobileMenuNodes({
     if (item.type === "separator") {
       return <hr key={`separator-${index}`} className="aries-mobile-menu-separator" />;
     }
-    const label = item.labelKey ? tf(item.labelKey, item.label) : item.label;
+    if (menuState.hidden?.[item.id]) return null;
+    const label = menuState.labels?.[item.id] ?? (item.labelKey ? tf(item.labelKey, item.label) : item.label);
     if (item.type === "submenu") {
       return (
         <details key={item.id} className="aries-mobile-menu-group">
@@ -257,7 +259,7 @@ function MobileMenuNodes({
         </details>
       );
     }
-    const enabled = menuState.enabled[item.id] ?? isCommandEnabled(item.id);
+    const enabled = shellMenuItemEnabled(item, menuState, isCommandEnabled);
     const checked = item.type === "check"
       ? (menuState.checked[item.id] ?? Boolean(item.checked))
       : undefined;

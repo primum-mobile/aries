@@ -34,7 +34,9 @@ import {
 import { useDaemonWorkspaceStore } from "@/stores/daemon-workspace-store";
 import { useThemeStore } from "@/stores/theme-store";
 import { useT } from "@/lib/i18n/i18n";
+import { isUntimedUnavailable, UntimedUnavailableNotice } from "@/lib/untimed-unavailable";
 import { wheelPinchScale } from "@/lib/wheel-pinch";
+import { resolveSymbolFont } from "@/lib/chart/symbol-font";
 
 type Layers = {
   houses: boolean;
@@ -481,7 +483,10 @@ export function AstrologSphereView({
 }) {
   const wrapRef = React.useRef<HTMLDivElement | null>(null);
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
-  const [geo, setGeo] = React.useState<AstrologSphereGeometry | null>(null);
+  const [fetchedGeo, setGeo] = React.useState<AstrologSphereGeometry | null>(null);
+  // Untimed chart: the daemon sends the unavailable payload, never a sphere.
+  const unavailable = isUntimedUnavailable(fetchedGeo);
+  const geo = unavailable ? null : fetchedGeo;
   const [error, setError] = React.useState<string | null>(null);
   const [layers, setLayers] = React.useState<Layers>(DEFAULT_LAYERS);
   const [view, setView] = React.useState<SphereView>(DEFAULT_VIEW);
@@ -503,8 +508,7 @@ export function AstrologSphereView({
       : 0;
   });
   const chartTextFont = morinusTextFontFromTokens(theme?.appTokens);
-  const chartSymbolFont =
-    theme?.appTokens?.["--aries-font-symbols"]?.trim() || '"AriesMorinus"';
+  const chartSymbolFont = resolveSymbolFont(theme?.appTokens);
   const chartFontKey = `${chartTextFont}\u0000${chartSymbolFont}`;
   const fontsReady = fontsReadyFor === chartFontKey;
   const chartProfileOverrides =
@@ -671,6 +675,8 @@ export function AstrologSphereView({
           <div className="absolute inset-0 flex items-center justify-center text-[length:var(--aries-font-size-base)] text-destructive">
             {t("sphere.failed", { error })}
           </div>
+        ) : unavailable ? (
+          <UntimedUnavailableNotice className="absolute inset-0" />
         ) : !geo ? (
           <div className="absolute inset-0 flex items-center justify-center text-[length:var(--aries-font-size-base)] text-muted-foreground">
             {t("sphere.loading")}

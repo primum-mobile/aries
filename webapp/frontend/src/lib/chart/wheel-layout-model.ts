@@ -182,6 +182,21 @@ function isCuspBandProfile(profile: WheelTypographyProfile): boolean {
   return profile === "houses" || profile === "cusps";
 }
 
+/** Internal trial flag, off by default: Classic and Compact keep the hidden
+ * house band's depth (a small Morinus-style hub) when H hides houses. Off,
+ * only Traditional Morinus on Compact does; other hubs take the freed depth.
+ * Opt in with NEXT_PUBLIC_ARIES_FIXED_WHEEL_HUB=1 while the design is open. */
+function fixedHubWhenHousesHidden(): boolean {
+  // Guarded: the website bundles this renderer without a process shim.
+  return typeof process !== "undefined" && process.env.NEXT_PUBLIC_ARIES_FIXED_WHEEL_HUB === "1";
+}
+
+/** Whether a hidden house band keeps its depth instead of inflating the hub. */
+function retainsHiddenHouseDepth(style: WheelRenderStyle, profile: WheelTypographyProfile): boolean {
+  if (fixedHubWhenHousesHidden()) return !isAngloFamilyProfile(profile);
+  return style.presentation === "traditional-morinus" && profile === "compact";
+}
+
 const CLASSIC_ANCHOR_SPANS: Readonly<Record<string, WheelAnchorSpan>> =
   Object.freeze({
     rOuterLine: ["margin", "outerHouses", "outerBodies"],
@@ -2072,9 +2087,8 @@ function resizeWheelBandStack(style: WheelRenderStyle, input: WheelGeometryInput
   const desired = stack.map(band => {
     const old = preferredWidths[band.id] ?? band.outer - band.inner;
     const requested = band.instanceId ? widths[band.instanceId] : undefined;
-    // Traditional Morinus keeps its central field fixed when H hides houses.
-    if (!band.visible && band.id === "houses" && style.presentation === "traditional-morinus"
-      && input.profile === "compact") return old;
+    // A retained hidden house band keeps the hub fixed when H hides houses.
+    if (!band.visible && band.id === "houses" && retainsHiddenHouseDepth(style, input.profile)) return old;
     if (!band.visible && (style.authoringOverrides.recipeRadii?.[input.profile] !== undefined
       || band.id === "terms" || band.id === "decans"
       || band.id === "cuspRuler" || band.id === "cuspLabels")) return 0;
@@ -2305,8 +2319,9 @@ export function composeWheelBands(
   const source = resolveWheelBandLayout(style, input, legacy);
   const sourceById = new Map(source.bands.map(b => [b.id, b]));
   const scale = input.maxRadius / style.authoringOverrides.referenceRadius;
-  const retainHiddenHouses = style.presentation === "traditional-morinus" && input.profile === "compact";
-  const active = composition.rings.filter(ring => (ring.enabled || (retainHiddenHouses && ring.archetypeId === "houses"))
+  const retainHiddenHouses = retainsHiddenHouseDepth(style, input.profile);
+  const active = composition.rings.filter(ring => ((ring.enabled && (ring.archetypeId !== "houses" || input.showHouses))
+      || (retainHiddenHouses && ring.archetypeId === "houses"))
     && (ring.chartRole !== "outer" || input.mode === "comparison"
       || (input.hasOuterRing && ring.archetypeId === "outerBodies"))
     && (ring.archetypeId !== "outerHouses" || (input.showOuterHouses ?? input.comparisonWithOuterHouses)));

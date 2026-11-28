@@ -19,41 +19,87 @@ REGIOMONTAN = 1
 REGIO_CAMP_HOUSE_SYSTEMS = frozenset({"R", "C"})
 
 
+# ``label``/``labelKey`` is the full name (Settings, header tooltip, text
+# export). ``short``/``shortKey``, when present, is the table header: the
+# abbreviation attested in the primary-direction literature (Estadella, Marr,
+# Polich/Page, Gansten, Millard): RA, Decl, AD, SA, MD, HD, ADP, OA/OD, Pole.
 PLACIDIAN_COLUMNS = (
     {"id": "lon", "idx": 0, "label": "Longitude", "labelKey": "Longitude"},
     {"id": "lat", "idx": 1, "label": "Latitude", "labelKey": "Latitude"},
-    {"id": "ra", "idx": 2, "label": "Rectascension", "labelKey": "Rectascension"},
-    {"id": "decl", "idx": 3, "label": "Declination", "labelKey": "Declination"},
-    {"id": "adlat", "idx": 4, "label": "AD (Lat)", "labelKey": "AscDiffLat"},
-    {"id": "sa", "idx": 5, "label": "Semiarcus", "labelKey": "Semiarcus"},
-    {"id": "md", "idx": 6, "label": "Meridiandist", "labelKey": "Meridiandist"},
-    {"id": "hd", "idx": 7, "label": "Horizondist", "labelKey": "Horizondist"},
+    {"id": "ra", "idx": 2, "label": "Rectascension", "labelKey": "Rectascension",
+     "short": "RA", "shortKey": "SpeculumHeadRA"},
+    {"id": "decl", "idx": 3, "label": "Declination", "labelKey": "Declination",
+     "short": "Decl", "shortKey": "SpeculumHeadDecl"},
+    {"id": "adlat", "idx": 4, "label": "AD (Lat)", "labelKey": "AscDiffLat",
+     "short": "AD", "shortKey": "SpeculumHeadAD"},
+    {"id": "sa", "idx": 5, "label": "Semiarcus", "labelKey": "Semiarcus",
+     "short": "SA", "shortKey": "SpeculumHeadSA"},
+    {"id": "md", "idx": 6, "label": "Meridiandist", "labelKey": "Meridiandist",
+     "short": "MD", "shortKey": "SpeculumHeadMD"},
+    {"id": "hd", "idx": 7, "label": "Horizondist", "labelKey": "Horizondist",
+     "short": "HD", "shortKey": "SpeculumHeadHD"},
     {"id": "th", "idx": 8, "label": "Temporalhour", "labelKey": "TemporalHour"},
     {"id": "hod", "idx": 9, "label": "Hourlydist", "labelKey": "HourlyDist"},
     {"id": "pmp", "idx": 10, "label": "PMP", "labelKey": "PMP"},
-    {"id": "adph", "idx": 11, "label": "AD (Pole H.)", "labelKey": "AscDiffPole"},
-    {"id": "poh", "idx": 12, "label": "Pole Height", "labelKey": "PoleHeight"},
-    {"id": "aodo", "idx": 13, "label": "AO/DO (PH)", "labelKey": "AscDescObl"},
-    {"id": "azm", "idx": 14, "label": "Astrl. Azimuth", "labelKey": "AZM"},
+    {"id": "adph", "idx": 11, "label": "AD (Pole H.)", "labelKey": "AscDiffPole",
+     "short": "ADP", "shortKey": "SpeculumHeadADP"},
+    {"id": "poh", "idx": 12, "label": "Pole Height", "labelKey": "PoleHeight",
+     "short": "Pole", "shortKey": "Pole"},
+    {"id": "aodo", "idx": 13, "label": "AO/DO (PH)", "labelKey": "AscDescObl",
+     "short": "OA/OD", "shortKey": "SpeculumHeadOAOD"},
+    {"id": "azm", "idx": 14, "label": "Astrl. Azimuth", "labelKey": "AZM",
+     "short": "Azimuth", "shortKey": "SpeculumHeadAzimuth"},
     {"id": "elv", "idx": 15, "label": "Altitude", "labelKey": "ELV"},
 )
 
 REGIOMONTAN_COLUMNS = (
     {"id": "lon", "idx": 0, "label": "Longitude", "labelKey": "Longitude"},
     {"id": "lat", "idx": 1, "label": "Latitude", "labelKey": "Latitude"},
-    {"id": "ra", "idx": 2, "label": "Rectascension", "labelKey": "Rectascension"},
-    {"id": "decl", "idx": 3, "label": "Declination", "labelKey": "Declination"},
-    {"id": "md", "idx": 4, "label": "Meridiandist", "labelKey": "Meridiandist"},
-    {"id": "hd", "idx": 5, "label": "Horizondist", "labelKey": "Horizondist"},
+    {"id": "ra", "idx": 2, "label": "Rectascension", "labelKey": "Rectascension",
+     "short": "RA", "shortKey": "SpeculumHeadRA"},
+    {"id": "decl", "idx": 3, "label": "Declination", "labelKey": "Declination",
+     "short": "Decl", "shortKey": "SpeculumHeadDecl"},
+    {"id": "md", "idx": 4, "label": "Meridiandist", "labelKey": "Meridiandist",
+     "short": "MD", "shortKey": "SpeculumHeadMD"},
+    {"id": "hd", "idx": 5, "label": "Horizondist", "labelKey": "Horizondist",
+     "short": "HD", "shortKey": "SpeculumHeadHD"},
     {"id": "zd", "idx": 6, "label": "ZD", "labelKey": "ZD"},
     {"id": "pole", "idx": 7, "label": "Pole", "labelKey": "Pole"},
     {"id": "q", "idx": 8, "label": "Q", "labelKey": "Q"},
     {"id": "w", "idx": 9, "label": "W", "labelKey": "WReg"},
-    {"id": "cmp", "idx": 10, "label": "CMP Vrt. Azmt.", "labelKey": "CMP"},
+    {"id": "cmp", "idx": 10, "label": "CMP Vrt. Azmt.", "labelKey": "CMP",
+     "short": "CMP", "shortKey": "SpeculumHeadCMP"},
     {"id": "rmp", "idx": 11, "label": "RMP", "labelKey": "RMP"},
-    {"id": "azm", "idx": 12, "label": "Astrl. Azimuth", "labelKey": "AZM"},
+    {"id": "azm", "idx": 12, "label": "Astrl. Azimuth", "labelKey": "AZM",
+     "short": "Azimuth", "shortKey": "SpeculumHeadAzimuth"},
     {"id": "elv", "idx": 13, "label": "Altitude", "labelKey": "ELV"},
 )
+
+
+# Fields measured from the meridian or horizon of the chart's moment (RAMC):
+# the point's mundane (house) position. Longitude, latitude, RA, declination,
+# ascensional difference, semi-arc and temporal hour follow from the date and
+# place alone. An untimed chart omits these columns (family ``house`` of
+# ``untimed_chart.point_unsupported_reason``).
+HOUSE_POSITION_FIELD_IDS = frozenset({
+    "md", "hd", "hod", "pmp", "adph", "poh", "aodo", "azm", "elv",
+    "zd", "pole", "q", "w", "cmp", "rmp",
+})
+
+
+# The coordinate frame of each Speculum column. The table draws a thin line
+# where one frame ends and the next begins without frame labels.
+# Every field not named here belongs to the house-system frame.
+_FIELD_GROUPS = {
+    "lon": "ecliptic", "dodec": "ecliptic", "lat": "ecliptic",
+    "ra": "equator", "decl": "equator", "adlat": "equator",
+    "azm": "horizon", "elv": "horizon",
+    "speed": "motion", "house": "motion",
+}
+
+
+def column_group(field_id: object) -> str:
+    return _FIELD_GROUPS.get(str(field_id), "system")
 
 
 def family_for_house_system(hsys: object) -> str:

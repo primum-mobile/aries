@@ -1337,15 +1337,30 @@ def _event_label(row: searchquery.SearchResult, event_type: str) -> str:
     if event_type == "heliacal":
         return row.event_label or row.notes
     if event_type == "station":
-        code = str(row.metadata.get("station_code") or "").upper()
-        if code == "SR":
-            return mtexts.txts.get("StationRetrograde", "Station (R)")
-        if code == "SD":
-            return mtexts.txts.get("StationDirect", "Station (D)")
-        return mtexts.txts.get("Station", "Station")
+        return _station_label(row.metadata.get("station_code"))
     if event_type == "ingress":
         return "←" if row.metadata.get("sign_change_retrograde") else "→"
     return row.event_label or str(row.aspect or "")
+
+
+def _station_label(station_code: Any) -> str:
+    code = str(station_code or "").upper()
+    if code == "SR":
+        return mtexts.txts.get("StationRetrograde", "Station (R)")
+    if code == "SD":
+        return mtexts.txts.get("StationDirect", "Station (D)")
+    return mtexts.txts.get("Station", "Station")
+
+
+def station_session_label(planet_label: str, station_code: Any) -> str:
+    """Chart name for a planet's station, as a Synodic list row names it."""
+    return _event_session_label("station", _station_label(station_code), planet_label)
+
+
+def lunation_session_label(kind: str) -> str:
+    """Chart name for a New or Full Moon, as a Synodic list row names it."""
+    label = mtexts.txts.get('NewMoon' if kind == 'new' else 'FullMoon', 'New Moon' if kind == 'new' else 'Full Moon')
+    return _event_session_label("lunation", label, "")
 
 
 def _event_session_label(event_type: str, event_label: str, planet_label: str) -> str:

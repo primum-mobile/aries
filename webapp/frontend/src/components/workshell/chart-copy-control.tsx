@@ -59,29 +59,32 @@ export function ChartCopyControl({
     });
   };
 
+  // Only the copy glyph is the button: the title text stays free for its own
+  // gestures (double-click the date to retype it).
   return (
-    <button
-      type="button"
-      aria-label={label ?? t("nativeMenu.copyChartAsPng")}
-      title={label ?? t("nativeMenu.copyChartAsPng")}
+    <div
+      data-tauri-drag-region
       data-aries-titlebar-title=""
       data-chart-copy-feedback={phase}
+      className={cn(
+        "group flex min-w-0 max-w-full items-center justify-center gap-[0.3em] text-[color:var(--aries-titlebar-text)]",
+      )}
       onPointerEnter={() => {
         if (phase === "done" && window.performance.now() >= resetAfterRef.current) {
           setPhase("idle");
         }
       }}
-      onClick={handleCopy}
-      className={cn(
-        "group flex min-w-0 max-w-full items-center justify-center gap-[0.3em] rounded-[0.3em] text-[color:var(--aries-titlebar-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-      )}
     >
       {children}
-      <span
+      <button
+        type="button"
+        aria-label={label ?? t("nativeMenu.copyChartAsPng")}
+        title={label ?? t("nativeMenu.copyChartAsPng")}
+        onClick={handleCopy}
         className={cn(
-          "flex h-[1lh] w-[1lh] shrink-0 items-center justify-center text-[color:var(--aries-titlebar-icon)] transition-[opacity,color] duration-[var(--aries-motion-shell-duration)] ease-[var(--aries-motion-shell-ease)]",
+          "flex h-[1lh] w-[1lh] shrink-0 items-center justify-center rounded-[0.3em] text-[color:var(--aries-titlebar-icon)] transition-[opacity,color] duration-[var(--aries-motion-shell-duration)] ease-[var(--aries-motion-shell-ease)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
           phase === "idle"
-            ? "opacity-0 group-hover:text-[color:var(--aries-titlebar-icon-hover)] group-hover:opacity-100 group-focus-visible:opacity-100"
+            ? "opacity-0 hover:text-[color:var(--aries-titlebar-icon-hover)] group-hover:opacity-100 focus-visible:opacity-100"
             : phase === "confirmed"
               ? "text-[color:var(--aries-titlebar-icon-hover)] opacity-100"
               : "opacity-0",
@@ -92,7 +95,7 @@ export function ChartCopyControl({
         ) : (
           <Check className="size-[0.9em]" strokeWidth={1.5} />
         )}
-      </span>
-    </button>
+      </button>
+    </div>
   );
 }

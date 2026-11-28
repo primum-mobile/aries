@@ -40,6 +40,7 @@ import {
 } from "@/lib/table/payload-cache";
 import { cn } from "@/lib/utils";
 import { useLocale, useT } from "@/lib/i18n/i18n";
+import { intlLocale } from "@/lib/i18n/locale-format";
 import { useDaemonWorkspaceStore } from "@/stores/daemon-workspace-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { beginWorkspaceSnapshotCommand } from "@/stores/workspace-command-snapshot-gate";
@@ -58,12 +59,15 @@ import { useSettledWorkspaceRefreshSeq } from "./step-refresh";
 import { ColumnResizeHandle, useResizableTableColumns } from "./resizable-table-columns";
 import { RetainedPaneShell } from "./retained-pane-shell";
 import { PaneInfoBar, PaneToolbarButton } from "./list-controls";
+import { eclipseSarosBinding, takeEclipseSarosRequest, type EclipseSarosRequest, type EclipseSarosSelection } from "@/lib/eclipse-saros";
 
 type Props = {
   documentId: string;
   parentDocumentId?: string | null;
   sourceName?: string;
   onClose?: () => void;
+  /** A Saros series another surface handed the pane (eclipse-saros-actions). */
+  sarosRequest?: EclipseSarosRequest;
 };
 
 type EclipseCapabilities = {
@@ -115,7 +119,7 @@ type ScrollAnchor = {
   offsetTop: number;
 };
 
-export function EclipsesView({ documentId, parentDocumentId, sourceName, onClose }: Props) {
+export function EclipsesView({ documentId, parentDocumentId, sourceName, onClose, sarosRequest }: Props) {
   const t = useT();
   const locale = useLocale();
   const rowHeight = useListRowHeight("standard");
@@ -585,27 +589,29 @@ export function EclipsesView({ documentId, parentDocumentId, sourceName, onClose
     year: centerYear,
     ...(focusDate ? { focus: focusDate } : {}),
   }), [centerYear, focusDate, from, to]);
-  const showSarosSeries = React.useCallback((selection: {
-    kind: "solar" | "lunar";
-    series: number;
-    member: number;
-    eventJd: number;
-  }) => {
+  const showSarosSeries = React.useCallback((selection: EclipseSarosSelection) => {
     const previousFiniteRequest = finiteSeriesRequestedRef.current;
     const requestId = ++finiteSeriesRequestIdRef.current;
     finiteSeriesRequestedRef.current = true;
-    void updateBinding({
-      ...ordinaryRangeBinding,
-      saros_kind: selection.kind,
-      saros_series: selection.series,
-      saros_member: selection.member,
-      saros_event_jd: selection.eventJd,
-    }, { kind: "focus" }).then((bindingAccepted) => {
+    void updateBinding(eclipseSarosBinding(ordinaryRangeBinding, selection), { kind: "focus" }).then((bindingAccepted) => {
       if (!bindingAccepted && finiteSeriesRequestIdRef.current === requestId) {
         finiteSeriesRequestedRef.current = previousFiniteRequest;
       }
     });
   }, [ordinaryRangeBinding, updateBinding]);
+  // A series handed over by another surface (the Graphic Ephemeris eclipse
+  // menu) takes the row menu's own path, once.
+  React.useEffect(() => {
+    if (!sarosRequest) return;
+    let active = true;
+    // Allow a superseding launch or unmount to cancel before claiming the request.
+    queueMicrotask(() => {
+      if (active && takeEclipseSarosRequest(sarosRequest)) showSarosSeries(sarosRequest);
+    });
+    return () => {
+      active = false;
+    };
+  }, [sarosRequest, showSarosSeries]);
   const backToAllEclipses = React.useCallback(() => {
     finiteSeriesRequestIdRef.current += 1;
     finiteSeriesRequestedRef.current = false;
@@ -667,12 +673,12 @@ export function EclipsesView({ documentId, parentDocumentId, sourceName, onClose
     : rangeLabel;
   const seriesSpanLabel = seriesMode && typeof eclipses.sarosSpanYears === "number" && Number.isFinite(eclipses.sarosSpanYears)
     ? t("eclipsesView.sarosTotalSpan", {
-        years: new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(eclipses.sarosSpanYears),
+        years: new Intl.NumberFormat(intlLocale(locale), { maximumFractionDigits: 1 }).format(eclipses.sarosSpanYears),
       })
     : null;
   const seriesAgeLabel = seriesMode && typeof eclipses.sarosAgeYears === "number" && Number.isFinite(eclipses.sarosAgeYears)
     ? t("eclipsesView.sarosCurrentAge", {
-        years: new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(eclipses.sarosAgeYears),
+        years: new Intl.NumberFormat(intlLocale(locale), { maximumFractionDigits: 1 }).format(eclipses.sarosAgeYears),
       })
     : null;
 
@@ -898,12 +904,7 @@ function EclipseRow({
   columnOrder: readonly number[];
   onChartMomentChange: (mode: EclipseChartMomentMode) => void;
   onFocusDate: (date: [number, number, number]) => void;
-  onShowSarosSeries: (selection: {
-    kind: "solar" | "lunar";
-    series: number;
-    member: number;
-    eventJd: number;
-  }) => void;
+  onShowSarosSeries: (selection: EclipseSarosSelection) => void;
   onActionError: (message: string | null) => void;
   dateConvention: DateConvention;
   rowHeight: number;

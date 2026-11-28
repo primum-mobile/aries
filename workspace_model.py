@@ -79,6 +79,28 @@ DEFAULT_SECTIONS = (
 		),
 	),
 	WorkspaceSection(
+		title='Research',
+		items=(
+			WorkspaceAction('search_module', mtexts.txts.get('CalendarAndSearch', 'Calendar & Search'), shortcut=_action_shortcut('search_module')),
+			WorkspaceAction('aspect_list', 'aspect_list', shortcut=_action_shortcut('aspect_list')),
+			WorkspaceAction('synodic_cycles', 'Synodic Cycles', shortcut=_action_shortcut('synodic_cycles')),
+			WorkspaceAction('eclipses', 'Eclipses', shortcut=_action_shortcut('eclipses', 'TMEclipses')),
+			WorkspaceAction('solar_average', 'Solar Average'),
+			WorkspaceAction('triplicity_directions', 'Triplicity Directions'),
+		),
+	),
+	WorkspaceSection(
+		title='Time Lords',
+		items=(
+			WorkspaceAction('vimshottari', mtexts.txts.get('VimshottariDasha', 'Vimshottari Dasha')),
+			WorkspaceAction('firdaria', 'Firdaria', shortcut=_action_shortcut('firdaria', 'TMFirdaria')),
+			WorkspaceAction('circumambulation', 'Circumambulations', shortcut=_action_shortcut('circumambulation', 'TMCircumambulation')),
+			WorkspaceAction('zodiacal_releasing', 'Zodiacal Releasing', shortcut=_action_shortcut('zodiacal_releasing', 'TMZodiacalReleasing')),
+			WorkspaceAction('decennials', 'Decennials', shortcut=_action_shortcut('decennials', 'TMDecennials')),
+			WorkspaceAction('profections_table', 'Profections', shortcut=_action_shortcut('profections_table', 'TMProfections')),
+		),
+	),
+	WorkspaceSection(
 		title='Tables',
 		items=(
 			WorkspaceAction('calendar', 'calendar'),
@@ -91,7 +113,6 @@ DEFAULT_SECTIONS = (
 			WorkspaceAction('pd_positions', 'pd_positions'),
 			WorkspaceAction('lunar_mansions', mtexts.txts.get('LunarMansions', 'Lunar Mansions...').rstrip('. …')),
 			WorkspaceAction('aspects', 'Aspects', shortcut=_action_shortcut('aspects', 'TMAspects')),
-			WorkspaceAction('aspect_list', 'aspect_list', shortcut=_action_shortcut('aspect_list')),
 			WorkspaceAction('dodecatemoria', 'Dodecatemoria', shortcut=_action_shortcut('dodecatemoria', 'TMDodecatemoria')),
 			WorkspaceAction('midpoints', 'Midpoints', shortcut=_action_shortcut('midpoints', 'TMMidpoints')),
 			WorkspaceAction('asteroids', 'Asteroids'),
@@ -102,11 +123,9 @@ DEFAULT_SECTIONS = (
 			WorkspaceAction('planetary_hours', 'Planetary Hours', shortcut=_action_shortcut('planetary_hours', 'TMPlanetaryHours')),
 			WorkspaceAction('almuten_zodiacal', 'Almuten Zodiacal', shortcut=_action_shortcut('almuten_zodiacal', 'TMAlmutenZodiacal')),
 			WorkspaceAction('almuten_chart', 'Almuten Chart', shortcut=_action_shortcut('almuten_chart', 'TMAlmutenChart')),
-			WorkspaceAction('synodic_cycles', 'Synodic Cycles', shortcut=_action_shortcut('synodic_cycles')),
 			WorkspaceAction('speeds', 'Planetary Speeds', shortcut=_action_shortcut('speeds', 'TMSpeeds')),
 			WorkspaceAction('strip', 'Strip', shortcut=_action_shortcut('strip', 'TMStrip')),
 			WorkspaceAction('exact_transits', 'Monthly Transits', shortcut=_action_shortcut('exact_transits', 'TMExactTransits')),
-			WorkspaceAction('profections_table', 'Profections', shortcut=_action_shortcut('profections_table', 'TMProfections')),
 			WorkspaceAction('rise_set', 'Rise / Set', shortcut=_action_shortcut('rise_set', 'TMRiseSet')),
 			WorkspaceAction('angle_at_birth', 'Angle at Birth', shortcut=_action_shortcut('angle_at_birth', 'TMAngleAtBirth')),
 			WorkspaceAction('phasis', 'Phasis', shortcut=_action_shortcut('phasis', 'TMPhasis')),
@@ -114,25 +133,7 @@ DEFAULT_SECTIONS = (
 			WorkspaceAction('fixed_stars', 'Fixed Stars', shortcut=_action_shortcut('fixed_stars', 'TMFixStars')),
 			WorkspaceAction('fixed_stars_aspects', 'Fixed Stars Aspects', shortcut=_action_shortcut('fixed_stars_aspects', 'TMFixStarsAsps')),
 			WorkspaceAction('fixed_stars_parallels', 'Fixed Stars Parallels', shortcut=_action_shortcut('fixed_stars_parallels', 'TMFixStarsParallels')),
-			WorkspaceAction('eclipses', 'Eclipses', shortcut=_action_shortcut('eclipses', 'TMEclipses')),
 			WorkspaceAction('misc', 'Miscellaneous', shortcut=_action_shortcut('misc', 'TMMisc')),
-		),
-	),
-	WorkspaceSection(
-		title='Time Lords',
-		items=(
-			WorkspaceAction('vimshottari', mtexts.txts.get('VimshottariDasha', 'Vimshottari Dasha')),
-			WorkspaceAction('firdaria', 'Firdaria', shortcut=_action_shortcut('firdaria', 'TMFirdaria')),
-			WorkspaceAction('circumambulation', 'Circumambulations', shortcut=_action_shortcut('circumambulation', 'TMCircumambulation')),
-			WorkspaceAction('zodiacal_releasing', 'Zodiacal Releasing', shortcut=_action_shortcut('zodiacal_releasing', 'TMZodiacalReleasing')),
-			WorkspaceAction('decennials', 'Decennials', shortcut=_action_shortcut('decennials', 'TMDecennials')),
-		),
-	),
-	WorkspaceSection(
-		title='Research',
-		items=(
-			WorkspaceAction('triplicity_directions', 'Triplicity Directions'),
-			WorkspaceAction('solar_average', 'Solar Average'),
 		),
 	),
 )

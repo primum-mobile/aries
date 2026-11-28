@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import gc
 import hashlib
 import json
 import logging
@@ -270,12 +271,6 @@ def _load_secondary_directions_service():
     return service
 
 
-def _load_square_chart_service():
-    from .square_chart_service import square_chart_service as service
-
-    return service
-
-
 def _load_supplementary_service():
     from .supplementary_service import supplementary_service as service
 
@@ -356,7 +351,6 @@ mundane_chart_service = _LazyDaemonService(_load_mundane_chart_service)
 notes_service = _LazyDaemonService(_load_notes_service)
 options_service = _LazyDaemonService(_load_options_service)
 secondary_directions_service = _LazyDaemonService(_load_secondary_directions_service)
-square_chart_service = _LazyDaemonService(_load_square_chart_service)
 supplementary_service = _LazyDaemonService(_load_supplementary_service)
 synodic_service = _LazyDaemonService(_load_synodic_service)
 style_draft_service = _LazyDaemonService(_load_style_draft_service)
@@ -428,6 +422,10 @@ async def _daemon_lifespan(asgi_app: FastAPI):
     from .native_ipc import start_native_ipc_server
 
     native_ipc = await start_native_ipc_server(asgi_app)
+    # Full garbage collections only while idle (gc_policy).
+    from . import gc_policy
+
+    gc_policy.install()
     try:
         yield
     finally:
@@ -498,6 +496,9 @@ def _websocket_token(websocket: WebSocket) -> str:
     return websocket.headers.get("X-Aries-Token", "").strip() or websocket.query_params.get("token", "").strip()
 
 
+from . import gc_policy  # noqa: E402
+
+
 class _RequireDaemonToken:
     """Gate ``/api/`` on the daemon token.
 
@@ -526,7 +527,12 @@ class _RequireDaemonToken:
         if response is not None:
             await response(scope, receive, send)
             return
-        await self.app(scope, receive, send)
+        # The idle garbage collector (gc_policy) waits for requests to finish.
+        gc_policy.request_started()
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            gc_policy.request_finished()
 
 
 app.add_middleware(_RequireDaemonToken)
@@ -765,6 +771,12 @@ class ChartPickerRenameCollectionPayload(BaseModel):
 
 class ChartPickerCreateCollectionPayload(BaseModel):
     name: str
+    parent: str | None = None
+
+
+class ChartPickerNestCollectionPayload(BaseModel):
+    source: str
+    parent: str | None = None
 
 
 class ChartPickerSearchPayload(BaseModel):
@@ -872,6 +884,7 @@ class IoRenderedExportPayload(BaseModel):
     title: str | None = None
     documentId: str | None = None
     pageFormat: str | None = None
+    pageOrientation: str | None = None
     path: str
 
 
@@ -883,6 +896,7 @@ class IoRenderedExportBytesPayload(BaseModel):
     title: str | None = None
     documentId: str | None = None
     pageFormat: str | None = None
+    pageOrientation: str | None = None
     filename: str | None = None
 
 
@@ -948,6 +962,60 @@ def chart_picker_rows() -> dict:
         return chart_picker_service.rows()
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+# --- Gesture rehearsal (make frame-rehearsal)
+# The command-line script asks for a rehearsal; the module on screen plays it
+# and reports its progress here, where the script reads it. Development tool:
+# the frontend ignores the event unless the speed log is on.
+
+class FrameRehearsalRequestPayload(BaseModel):
+    module: str
+    runId: str = Field(min_length=1, max_length=64)
+    plan: dict = Field(default_factory=dict)
+
+
+class FrameRehearsalStatusPayload(BaseModel):
+    state: str
+    phase: str | None = None
+    detail: str | None = None
+
+
+_FRAME_REHEARSAL_RUNS: dict[str, dict] = {}
+_FRAME_REHEARSAL_KEEP = 16
+
+
+@app.post("/api/dev/frame-rehearsal")
+def frame_rehearsal_start(payload: FrameRehearsalRequestPayload) -> dict:
+    _FRAME_REHEARSAL_RUNS[payload.runId] = {"state": "sent", "module": payload.module}
+    while len(_FRAME_REHEARSAL_RUNS) > _FRAME_REHEARSAL_KEEP:
+        _FRAME_REHEARSAL_RUNS.pop(next(iter(_FRAME_REHEARSAL_RUNS)))
+    workspace_service.manager.broadcast_threadsafe({
+        "type": "dev.frame-rehearsal",
+        "module": payload.module,
+        "runId": payload.runId,
+        "plan": payload.plan,
+    })
+    return {"ok": True}
+
+
+@app.post("/api/dev/frame-rehearsal/{run_id}/status")
+def frame_rehearsal_status_report(run_id: str, payload: FrameRehearsalStatusPayload) -> dict:
+    run = _FRAME_REHEARSAL_RUNS.get(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="unknown rehearsal")
+    run.update({key: value for key, value in payload.model_dump().items() if value is not None})
+    if payload.phase:
+        run.setdefault("phases", []).append(payload.phase)
+    return {"ok": True}
+
+
+@app.get("/api/dev/frame-rehearsal/{run_id}")
+def frame_rehearsal_status(run_id: str) -> dict:
+    run = _FRAME_REHEARSAL_RUNS.get(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="unknown rehearsal")
+    return dict(run)
 
 
 @app.post("/api/spotlight/preview")
@@ -1058,6 +1126,7 @@ def io_export_rendered(payload: IoRenderedExportPayload) -> dict:
             title=payload.title,
             document_id=payload.documentId,
             page_format=payload.pageFormat,
+            page_orientation=payload.pageOrientation,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1102,6 +1171,7 @@ def io_export_rendered_bytes(payload: IoRenderedExportBytesPayload) -> dict:
             document_id=payload.documentId,
             filename=payload.filename,
             page_format=payload.pageFormat,
+            page_orientation=payload.pageOrientation,
         )
         data = result.pop("data")
         result["dataBase64"] = base64.b64encode(data).decode("ascii")
@@ -1365,7 +1435,10 @@ def chart_picker_rename(payload: ChartPickerRenamePayload) -> dict:
 @app.post("/api/chart-picker/delete")
 def chart_picker_delete(payload: ChartPickerDeletePayload) -> dict:
     try:
-        return chart_picker_service.delete(payload.rows)
+        result = chart_picker_service.delete(payload.rows)
+        if result.pop("_collectionsChanged", False):
+            _broadcast_collections_changed()
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -1405,11 +1478,32 @@ def chart_picker_move_to_new_collection(
 @app.post("/api/chart-picker/collections/create")
 def chart_picker_create_collection(payload: ChartPickerCreateCollectionPayload) -> dict:
     try:
-        return chart_picker_service.create_collection(payload.name)
+        result = chart_picker_service.create_collection(payload.name, payload.parent)
+        _broadcast_collections_changed()
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/chart-picker/collections/nest")
+def chart_picker_nest_collection(payload: ChartPickerNestCollectionPayload) -> dict:
+    try:
+        chart_picker_service.nest_collection(source=payload.source, parent=payload.parent)
+        _broadcast_collections_changed()
+        return {"ok": True, "collections": editor_service.list_collections()}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+def _broadcast_collections_changed() -> None:
+    try:
+        workspace_service.manager.broadcast_threadsafe({"type": "library.collections.changed"})
+    except Exception:
+        pass
 
 
 @app.post("/api/chart-picker/collections/rename")
@@ -1422,6 +1516,7 @@ def chart_picker_rename_collection(payload: ChartPickerRenameCollectionPayload) 
         moves = result.pop("_moves", [])
         if moves:
             workspace_service.rebind_moved_chart_records(moves)
+        _broadcast_collections_changed()
         return result
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -2231,15 +2326,14 @@ def corpus_packs_reload() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Chart editor (Personal Data) + JSONL collections — canonical chart
-# construction / save via chartfile + geonames. Oracle: personaldatadlg.py.
+# Chart editor + JSONL collections: canonical chart construction and save via
+# chartfile + geonames; editor sessions via chart_editor_service.
 # ---------------------------------------------------------------------------
 
 
 class EditorBuildPayload(BaseModel):
-    # The editor field set (personaldatadlg's apply() values). Accepts DMS +
-    # E/W/N/S radios or signed decimal lat/lon; htype/cal/zt as wx enum index
-    # or canonical string. See editor_service.editor_fields_to_record.
+    # The editor field set: DMS + direction radios or signed decimal lat/lon,
+    # canonical type/cal/zt strings. See editor_service.editor_fields_to_record.
     fields: dict
 
 
@@ -2252,8 +2346,8 @@ class EditorSavePayload(BaseModel):
 @app.get("/api/editor/meta")
 def editor_meta() -> dict:
     """Enum catalogs (chart types / calendars / zone types) + canonical editor
-    defaults (engine `now` + personaldatadlg.initialize() seeds). The skin renders
-    the form from this and never hardcodes enum lists or seeds from the browser
+    defaults (engine `now` + the saved Default Location). The skin renders the
+    form from this and never hardcodes enum lists or seeds from the browser
     clock."""
     try:
         return editor_service.editor_meta()
@@ -2342,40 +2436,23 @@ def editor_save(payload: EditorSavePayload) -> dict:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
-class EditorCursorApplyPayload(BaseModel):
+class EditorApplyPayload(BaseModel):
     docId: str
-    # The editor field set (same shape /api/editor/build accepts).
     fields: dict
+    intent: str = "edit"
+    eventId: Optional[str] = None
 
 
-@app.get("/api/editor/cursor-seed")
-def editor_cursor_seed(
-    doc_id: str = Query(..., alias="docId", description="Document to edit"),
+@app.get("/api/editor/session")
+def editor_session(
+    doc_id: str = Query(..., alias="docId", description="Document whose editor opens"),
+    intent: str = Query(default="edit"),
 ) -> dict:
-    """Seed the editor from a document's session CURSOR when ``onData`` would
-    edit the stepping anchor instead of a stored radix (morin.py:14821). Returns
-    `{usesSessionCursor: false}` for normal radixes — the skin then takes the
-    stored-radix edit path. Otherwise returns the seed fields + `lockChartType`
-    + `timeContextHint`."""
+    """What the editor edits for this document: its lane (radix, cursor,
+    event-create), the target document, the seed fields on the chart's own
+    clock, the locked field groups and an optional caption."""
     try:
-        return workspace_service.editor_cursor_seed(doc_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-
-@app.get("/api/editor/radix-seed")
-def editor_radix_seed(
-    doc_id: str = Query(..., alias="docId", description="Open radix document to edit"),
-) -> dict:
-    """Seed the editor from the live open radix chart instead of the JSONL file.
-
-    This keeps dirty in-memory edits (for example astrocart set_pob) visible in
-    Cmd+E before they have been saved back to the collection.
-    """
-    try:
-        return workspace_service.editor_radix_seed(doc_id)
+        return workspace_service.chart_editor.session(doc_id, intent)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
@@ -2383,28 +2460,14 @@ def editor_radix_seed(
 
 
 @app.post("/api/editor/apply")
-def editor_apply(payload: EditorCursorApplyPayload) -> dict:
-    """Apply edited personal-data fields to an OPEN radix document IN PLACE
-    (wx onData, morin.py:14869) — rebuild the radix from fields keeping the same
-    Record id, swap into the live session (no reopen), auto-save to the bound
-    collection + clear dirty (or mark dirty if unbound). 400 for derived/cursor
-    docs (use /api/editor/apply-cursor)."""
+def editor_apply(payload: EditorApplyPayload) -> dict:
+    """Apply the editor form to the document's editor lane. Locked and
+    unchanged field groups keep the chart's exact values; an unchanged form
+    only writes the notes."""
     try:
-        return workspace_service.apply_chart_edit(payload.docId, payload.fields)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-
-@app.post("/api/editor/apply-cursor")
-def editor_apply_cursor(payload: EditorCursorApplyPayload) -> dict:
-    """Apply edited fields back to a document's session-cursor chart — the
-    daemon twin of _apply_data_dialog_to_session_cursor_chart (morin.py:14855).
-    Re-derives the cursor chart via the canonical Binding -> Deriver -> Chart
-    path and broadcasts session.changed + documents.changed."""
-    try:
-        return workspace_service.editor_apply_cursor(payload.docId, payload.fields)
+        return workspace_service.chart_editor.apply(
+            payload.docId, payload.fields, intent=payload.intent, event_id=payload.eventId,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -2422,6 +2485,19 @@ def workspace_rectify_radix_time(payload: WorkspaceRectifyRadixTimePayload) -> d
         return workspace_service.rectify_radix_time(payload.docId, payload.deltaSeconds)
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/workspace/document/{doc_id}/rectification-offset")
+def workspace_rectification_offset(doc_id: str) -> dict:
+    """The owning radix's shift from its saved birth time, in seconds
+    (the Graphic Ephemeris Rect. readout); ``offsetSeconds`` absent when the
+    radix has no saved anchor."""
+    try:
+        return workspace_service.rectification_offset_for_document(doc_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -3070,36 +3146,78 @@ def graphic_ephemeris_meta() -> dict:
 
 
 @app.get("/api/ephemeris/blocks")
-def graphic_ephemeris_blocks(year: int, month: int = 1, count: int = 1, series: bool = True) -> dict:
+def graphic_ephemeris_blocks(
+    year: int, month: int = 1, count: int = 1, series: bool = True, asteroids: str = "",
+    converse: Optional[str] = None,
+) -> dict:
     """``count`` (1-24) consecutive calendar-month blocks from (year, month):
     daily longitude/declination series (base64 little-endian Float64,
     planet-major) and the sign ingresses, declination turns/equator
     crossings, lunations and out-of-bounds peaks each month owns, at
-    absolute JD. ``series=false`` omits the series (the marks alone)."""
+    absolute JD. ``series=false`` omits the series (the marks alone);
+    ``asteroids`` (comma-separated ids) adds those asteroids' rows.
+    ``converse`` (the radix's natal-payload ``birthJd`` text) serves the
+    converse plate: each date shows the bodies mirrored across the radix."""
     try:
-        return ephemeris_service.blocks(year, month, count, series)
+        return ephemeris_service.blocks(year, month, count, series, asteroids, converse)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @app.get("/api/ephemeris/series")
-def graphic_ephemeris_series(year: int, month: int = 1, count: int = 1) -> dict:
+def graphic_ephemeris_series(
+    year: int, month: int = 1, count: int = 1, asteroids: str = "", planets: bool = True,
+    converse: Optional[str] = None,
+) -> dict:
     """The curves alone: ``count`` (1-24) calendar months of daily
     longitude/declination series from (year, month). The Graphic Ephemeris
-    steps on these and loads each month's marks from the blocks route."""
+    steps on these and loads each month's marks from the blocks route.
+    ``asteroids`` (comma-separated ids) adds those asteroids' rows;
+    ``planets=false`` serves the asteroid rows alone. ``converse`` serves
+    the converse plate's curves, asteroid rows mirrored like the planets'."""
     try:
-        return ephemeris_service.series(year, month, count)
+        return ephemeris_service.series(year, month, count, asteroids, planets, converse)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/ephemeris/eclipses")
+def graphic_ephemeris_eclipses(year: int, count: int = 10, converse: Optional[str] = None) -> dict:
+    """The eclipse index: every eclipse lunation of ``count`` (1-50)
+    calendar years from 1 January ``year``, each exactly the row its month's
+    marks carry. The plate loads it ahead of the curves, so eclipses show
+    before the marks land."""
+    try:
+        return ephemeris_service.eclipses(year, count, converse)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/ephemeris/saros-first")
+def graphic_ephemeris_saros_first(kind: str, series: int, member: int, eventJd: float) -> dict:
+    """The first eclipse of an eclipse disc's Saros series (JD and date
+    label), for the disc menu's "Go to first Saros eclipse". Empty when the
+    series has no resolvable first member."""
+    if kind not in ("solar", "lunar") or series <= 0 or member <= 0:
+        raise HTTPException(status_code=400, detail="invalid Saros identity")
+    try:
+        from webapp.daemon.tables_service import eclipse_saros_first
+
+        return eclipse_saros_first(
+            options_service.options, is_solar=kind == "solar",
+            series=series, member=member, event_jd=eventJd,
+        )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @app.get("/api/ephemeris/stations")
-def graphic_ephemeris_stations(year: int) -> dict:
+def graphic_ephemeris_stations(year: int, converse: Optional[str] = None) -> dict:
     """Longitude SR/SD stations of one calendar year, at absolute JD. wx
     builds snap targets after GraphEphemWnd.STATION_DEBOUNCE_MS; the camera
     view loads this slower layer after the month blocks."""
     try:
-        return ephemeris_service.stations(year)
+        return ephemeris_service.stations(year, converse)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -3122,7 +3240,7 @@ class EphemerisStatePayload(BaseModel):
 @app.get("/api/workspace/document/{doc_id}/ephemeris-state")
 def workspace_ephemeris_state(doc_id: str) -> dict:
     """Per-radix Graphic Ephemeris view state (camera {startJd, spanDays}/
-    display_mode/visible_planets/show_grid/show_event_glyphs/show_lunations —
+    display_mode/visible_planets/show_grid/show_ingresses/show_lunations —
     morin.ephemeris_state_for_radix twin)."""
     try:
         return {"state": workspace_service.ephemeris_state_for_document(doc_id)}
@@ -3157,6 +3275,33 @@ def workspace_ephemeris_natal_crossings(doc_id: str, year: int) -> dict:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+@app.get("/api/workspace/document/{doc_id}/ephemeris-events")
+def workspace_ephemeris_events(doc_id: str) -> dict:
+    """The owning radix's saved events as flags on the plate: id, name,
+    absolute JD, date text, tags and the first paragraph of the note."""
+    try:
+        return workspace_service.chart_events.ephemeris_marks(doc_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/workspace/document/{doc_id}/ephemeris-time-lords")
+def workspace_ephemeris_time_lords(
+    doc_id: str,
+    technique: Literal[
+        "zodiacal_releasing", "profections", "circumambulation", "vimshottari", "decennials", "firdaria",
+    ],
+) -> dict:
+    from .ephemeris_time_lords import time_lord_timeline
+
+    try:
+        return time_lord_timeline(workspace_service, doc_id, technique)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @app.post("/api/workspace/document/{doc_id}/ephemeris-state")
 def workspace_store_ephemeris_state(doc_id: str, payload: EphemerisStatePayload) -> dict:
     """morin.store_ephemeris_state_for_radix twin (morin.py:5421-5426)."""
@@ -3169,6 +3314,27 @@ def workspace_store_ephemeris_state(doc_id: str, payload: EphemerisStatePayload)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+
+# MEASUREMENT ONLY (speed log): total garbage-collector pause time since start,
+# so a request can report the collections that ran while it was handled.
+_gc_pause = {"total": 0.0, "start": 0.0}
+
+
+def _gc_callback(phase, _info):
+    if phase == "start":
+        _gc_pause["start"] = time.perf_counter()
+    elif _gc_pause["start"]:
+        _gc_pause["total"] += time.perf_counter() - _gc_pause["start"]
+        _gc_pause["start"] = 0.0
+
+
+gc.callbacks.append(_gc_callback)
+
+
+def _gc_pause_ms() -> float:
+    return _gc_pause["total"] * 1000.0
+
+
 @app.get("/api/astrolabe")
 def chart_astrolabe(
     name: str = "Morinus",
@@ -3178,12 +3344,18 @@ def chart_astrolabe(
     projection: str = "stereographic",
     lattice: bool = False,
     fullSphere: bool = False,
+    panorama: bool = False,
     asterisms: bool = False,
     starField: str = "settings",
     marked: Optional[str] = None,
     pdOverlay: bool = False,
     pdFocus: Optional[str] = None,
-) -> dict:
+    reteFacts: bool = False,
+    chartTime: bool = False,
+    baseStarEpoch: Optional[float] = None,
+    epochParts: bool = False,
+    baseRing: Optional[str] = None,
+) -> Response:
     """Planispheric astrolabe geometry for a radix — the fixed tympan (horizon,
     equator, tropics, meridian, Regiomontanus houses, almucantars, azimuths,
     unequal-hour lines), the rotating rete (eccentric ecliptic + sign divisions
@@ -3196,32 +3368,138 @@ def chart_astrolabe(
     equidistant plate (polar_azimuthal_service) instead of the stereographic
     astrolabe, with the same rete arc and direction stepper; ``lattice`` adds
     its altitude/azimuth engraving and ``fullSphere`` keeps the plate out to
-    the south pole instead of fitting it to the horizon and chart objects."""
+    the south pole instead of fitting it to the horizon and chart objects.
+    ``epochParts`` (chart time, with ``reteFacts``): only the moment's star
+    epoch furniture, for a plate whose ``baseStarEpoch`` is behind
+    (astrolabe_rete_facts.epoch_parts); steps never carry it. ``baseRing``
+    (a chart-time step): comma-separated ids of the client base's polar ring
+    objects, which then ship only their moving fields (rete_facts)."""
     if projection not in ("stereographic", "polarEquidistant"):
         raise HTTPException(status_code=400, detail=f"unknown projection: {projection}")
     try:
-        return astrolabe_service.geometry(
-            source=source,
-            source_name=name,
-            document_id=documentId,
-            delta_deg=max(0.0, float(delta)),
-            projection=projection,
-            lattice=lattice,
-            full_sphere=fullSphere,
-            asterisms=asterisms,
-            # Star layer field (settings / bright / catalogue) and the
-            # comma-separated catalogue codes the user marked on the rim.
-            star_field=starField,
-            marked=[c for c in (marked or "").split(",") if c],
-            # PD reprojection overlay layer (off until tuned); while off the
-            # daemon builds none of it. A focused significator joins it.
-            pd_overlay=pdOverlay,
-            pd_focus=pdFocus or None,
-        )
+        return _encoded_json_response(_astrolabe_payload(
+            name=name, source=source, documentId=documentId, delta=delta, projection=projection,
+            lattice=lattice, fullSphere=fullSphere, panorama=panorama, asterisms=asterisms,
+            starField=starField, marked=marked, pdOverlay=pdOverlay, pdFocus=pdFocus,
+            reteFacts=reteFacts, chartTime=chartTime, baseStarEpoch=baseStarEpoch, epochParts=epochParts,
+            baseRing=baseRing,
+        ))
     except SystemExit as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+def _astrolabe_payload(
+    *, name: str, source: Optional[str], documentId: Optional[str], delta: float, projection: str,
+    lattice: bool, fullSphere: bool, panorama: bool, asterisms: bool, starField: str,
+    marked: Optional[str], pdOverlay: bool, pdFocus: Optional[str], reteFacts: bool, chartTime: bool,
+    baseStarEpoch: Optional[float] = None, epochParts: bool = False, baseRing=None,
+) -> dict:
+    """The ``/api/astrolabe`` answer as a dict (also a chart-time key step's).
+    ``baseStarEpoch``: the star epoch of the client plate's furniture; a step
+    ships none of it, whatever its epoch. ``epochParts`` (chart time, with
+    ``reteFacts``): the moment's epoch furniture alone, when it is not
+    ``baseStarEpoch`` (astrolabe_rete_facts.epoch_parts). ``baseRing``: the
+    client base's ring object ids (a list or comma-separated), None unknown."""
+    epochParts = bool(epochParts and reteFacts and chartTime)
+    if projection not in ("stereographic", "polarEquidistant"):
+        raise ValueError(f"unknown projection: {projection}")
+    started = time.perf_counter()
+    cpu_started = time.thread_time()
+    gc_before = _gc_pause_ms()
+    # Encoded once (a rete drag asks for this every frame): FastAPI's own
+    # jsonable_encoder walk of the ~150 KB payload took ~10 ms per step.
+    payload = astrolabe_service.geometry(
+        source=source,
+        source_name=name,
+        document_id=documentId,
+        delta_deg=max(0.0, float(delta)),
+        projection=projection,
+        lattice=lattice,
+        full_sphere=fullSphere,
+        panorama=panorama,
+        asterisms=asterisms,
+        # Star layer field (settings / bright / catalogue) and the
+        # comma-separated catalogue codes the user marked on the rim.
+        star_field=starField,
+        marked=[c for c in (marked or "").split(",") if c],
+        # PD reprojection overlay layer (off until tuned); while off the
+        # daemon builds none of it. A focused significator joins it.
+        pd_overlay=pdOverlay,
+        pd_focus=pdFocus or None,
+        # Chart time: the Astrolabe's own chart at its own cursor (no rete arc);
+        # the astrolabe's time preference, sent like the projection.
+        rete_step=reteFacts,
+        chart_time=chartTime,
+        epoch_parts=epochParts,
+        base_star_epoch=baseStarEpoch,
+    )
+    # A rete step ships only what the arc changes; the frontend turns the
+    # rest of its last full payload (astrolabe_rete_facts.py).
+    geometry_at = time.perf_counter()
+    if reteFacts:
+        from .astrolabe_rete_facts import epoch_parts, rete_facts
+
+        if isinstance(baseRing, str):
+            baseRing = [member for member in baseRing.split(",") if member]
+        members = None if baseRing is None else frozenset(baseRing)
+        payload = (epoch_parts(payload, baseStarEpoch) if epochParts
+                   else rete_facts(payload, chart_time=chartTime, base_members=members))
+    # Always-on and cheap: the speed log splits a rete step's daemon time
+    # into this handler and the transport around it.
+    payload["handlerMs"] = (time.perf_counter() - started) * 1000.0
+    # MEASUREMENT ONLY: where the handler's time went, and the garbage
+    # collector's pauses (any thread's) while it ran.
+    parts = dict(getattr(astrolabe_service.step_timing, "parts", None) or {})
+    parts["gcMs"] = _gc_pause_ms() - gc_before
+    parts["geometryMs"] = (geometry_at - started) * 1000.0
+    parts["factsMs"] = (time.perf_counter() - geometry_at) * 1000.0
+    parts["cpuMs"] = (time.thread_time() - cpu_started) * 1000.0
+    payload["handlerParts"] = parts
+    return payload
+
+
+class AstrolabeTimeDragPayload(BaseModel):
+    documentId: str
+    # The Astrolabe's own civil cursor when the drag began, and the minutes
+    # the rete has turned since (one sidereal day per turn).
+    anchor: list[int]
+    minutes: int
+    name: str = "Morinus"
+    source: Optional[str] = None
+    projection: str = "stereographic"
+    lattice: bool = False
+    fullSphere: bool = False
+    panorama: bool = False
+    asterisms: bool = False
+    starField: str = "settings"
+    marked: Optional[str] = None
+    reteFacts: bool = True
+    # The star epoch of the client's whole plate (astrolabe_rete_facts.py).
+    baseStarEpoch: Optional[float] = None
+    # The ids of the client base's polar ring objects (astrolabe_rete_facts.py).
+    baseRing: Optional[list[str]] = None
+
+
+@app.post("/api/astrolabe/time-drag")
+def chart_astrolabe_time_drag(payload: AstrolabeTimeDragPayload) -> Response:
+    """A chart-time rete drag frame: move the Astrolabe's own cursor to the
+    drag's minute (its source chart is untouched), then answer with the plate at that moment (its facts, as a
+    chart-time step of ``/api/astrolabe``), so the frame needs one round trip."""
+    with user_initiated():
+        try:
+            workspace_service.astrolabe_time_drag(payload.documentId, payload.anchor, payload.minutes)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return chart_astrolabe(
+        name=payload.name, source=payload.source, documentId=payload.documentId, delta=0.0,
+        projection=payload.projection, lattice=payload.lattice, fullSphere=payload.fullSphere,
+        panorama=payload.panorama, asterisms=payload.asterisms, starField=payload.starField,
+        marked=payload.marked, pdOverlay=False, pdFocus=None, reteFacts=payload.reteFacts, chartTime=True,
+        baseStarEpoch=payload.baseStarEpoch,
+        baseRing=",".join(payload.baseRing) if payload.baseRing is not None else None,
+    )
 
 
 @app.get("/api/astrolabe/earth")
@@ -3272,23 +3550,6 @@ def workspace_store_astrolabe_view_state(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-
-@app.get("/api/square-chart")
-def chart_square(name: str = "Morinus", source: Optional[str] = None, documentId: Optional[str] = None) -> dict:
-    """Square Chart (medieval square diagram) data for a radix: the 12 house
-    cusps, the visible bodies grouped by house (with sign/deg/min, dignity
-    colour and retrograde marker), and the header info lines. House membership
-    and intra-house ordering are the engine's (houses.getHousePos + the wx
-    ordering, squarechart.py:320-376). documentId resolves live workspace charts
-    such as unsaved Here-and-Now children instead of falling back to the default
-    source file."""
-    try:
-        return square_chart_service.data(source=source, source_name=name, document_id=documentId)
-    except SystemExit as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -3572,6 +3833,19 @@ class StyleDraftPatchPayload(BaseModel):
     # Non-chart application materials use a separate closed class/property
     # grammar and never accept arbitrary CSS.
     appAuthoringOverrides: dict[str, Any] = Field(default_factory=dict)
+    # The theme's wheel, per layout: geometry key -> value (null clears), and
+    # whole ring compositions. One revision covers appearance and wheel.
+    wheelGeometry: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    wheelCompositions: dict[str, Any] = Field(default_factory=dict)
+    # The writing editor instance, echoed on the push so it recognises itself.
+    clientId: str | None = Field(default=None, max_length=64)
+    baseRevision: int | None = None
+
+
+class StyleDraftWheelTemplatePayload(BaseModel):
+    layout: str
+    presetId: str = Field(max_length=128)
+    clientId: str | None = Field(default=None, max_length=64)
     baseRevision: int | None = None
 
 
@@ -3677,6 +3951,27 @@ def options_wheel_presets_mutate(payload: dict[str, Any]) -> dict:
         workspace_service.broadcast_options_changed(
             result.get('refreshedDocumentIds'), result.get('refreshMode') or 'display-overlay',
             style_only=not bool(result.get('refreshMode')), list_data_changed=False,
+        )
+    return result
+
+
+class WheelRingChoiceClearPayload(BaseModel):
+    layout: str
+    ring: str
+
+
+@app.post("/api/options/wheel-ring-choices/clear")
+def options_wheel_ring_choice_clear(payload: WheelRingChoiceClearPayload) -> dict:
+    """Clear the user's houses/terms/decans choice for one wheel type, so the
+    theme's own ring shows again (an options change, not a theme edit)."""
+    try:
+        result = options_service.clear_wheel_ring_choice(payload.layout, payload.ring)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if result.get("changed"):
+        workspace_service.broadcast_options_changed(
+            result.get("refreshedDocumentIds"), "display-overlay",
+            style_only=False, list_data_changed=False,
         )
     return result
 
@@ -3894,7 +4189,20 @@ def _raise_style_draft_error(exc: Exception) -> None:
     raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def _publish_style_draft(action: str, result: dict) -> None:
+def _with_wheel_revision(result: dict) -> dict:
+    """The published wheel revision after this write's republish.
+
+    Snapshots carry the same number, so the editor keeps painting its own
+    acknowledged wheel until a snapshot that includes the write arrives.
+    """
+    try:
+        result["wheelRevision"] = int(getattr(options_service.options, "wheel_preset_revision", 0) or 0)
+    except Exception:
+        logging.getLogger(__name__).exception("wheel revision read failed")
+    return result
+
+
+def _publish_style_draft(action: str, result: dict, client_id: str | None = None) -> None:
     draft = result.get("draft") if isinstance(result.get("draft"), dict) else None
     if draft is None and isinstance(result.get("overrides"), dict):
         draft = result
@@ -3916,6 +4224,8 @@ def _publish_style_draft(action: str, result: dict) -> None:
             "removedAppAuthoringIds": list(
                 result.get("removedAppAuthoringIds") or []
             ),
+            "changedWheelLayouts": list(result.get("changedWheelLayouts") or []),
+            "clientId": client_id,
             "refreshMode": "display-overlay",
             "styleOnly": True,
         })
@@ -3923,6 +4233,19 @@ def _publish_style_draft(action: str, result: dict) -> None:
         # Publication is advisory. The checked mutation already succeeded and
         # must not be reported as failed merely because a browser disconnected.
         logging.getLogger(__name__).exception("style draft event publication failed")
+    if action == "patched" and not result.get("changedWheelLayouts"):
+        return  # Appearance-only edits never move the wheel.
+    # The theme's wheel lives in its draft: republish it for the chart. Runs
+    # after the draft mutation returned, so the draft lock is not held.
+    try:
+        wheel = options_service.refresh_theme_wheel()
+        if wheel.get("changed"):
+            workspace_service.broadcast_options_changed(
+                wheel.get("refreshedDocumentIds"), "display-overlay",
+                style_only=False, list_data_changed=False,
+            )
+    except Exception:
+        logging.getLogger(__name__).exception("theme wheel republication failed")
 
 
 async def _read_limited_request_body(request: Request, maximum: int) -> bytes:
@@ -4278,19 +4601,117 @@ def style_lab_draft_patch(
     expected = _style_draft_expected(request, payload.baseRevision)
     try:
         _require_theme_appearance_patch(payload.overrides, payload.authoringOverrides)
+        if payload.wheelGeometry or payload.wheelCompositions:
+            # A draft parked before wheels joined the theme starts from its
+            # saved wheel, so "modified" compares against that wheel.
+            before = style_draft_service.get_draft(draft_id)
+            seeded = style_draft_service.ensure_wheel_baseline(
+                draft_id, options_service.capture_style_lab_wheel_baseline)
+            # Seeding is not an edit: a write based on the revision before it
+            # still applies.
+            if seeded["revision"] != before["revision"] and expected in (before["revision"], before["etag"]):
+                expected = seeded["revision"]
         result = style_draft_service.patch_draft(
             draft_id,
             payload.overrides,
             authoring_overrides=payload.authoringOverrides,
             app_authoring_overrides=payload.appAuthoringOverrides,
+            wheel_geometry=payload.wheelGeometry,
+            wheel_compositions=payload.wheelCompositions,
             expected=expected,
         )
     except ValueError as exc:
         _raise_style_draft_error(exc)
     _set_style_draft_etag(response, result)
     if result.get("changed"):
-        _publish_style_draft("patched", result)
-    return result
+        _publish_style_draft("patched", result, payload.clientId)
+    return _with_wheel_revision(result)
+
+
+def _write_theme_wheel_choice(draft_id: str, choose, request: Request, response: Response,
+                              base_revision: int | None, client_id: str | None) -> dict:
+    """One wheel write to the theme being edited: ``choose()`` computes the
+    design under the options lock (``None``: nothing to write), the draft is
+    written outside it, then the wheel is republished. The window must hold
+    the active theme's document (409 names the active theme otherwise)."""
+    from .wheel_preset_service import WheelPresetError
+    expected = _style_draft_expected(request, base_revision)
+    try:
+        choice = choose()
+        current = style_draft_service.get_draft(draft_id)
+        if current.get("sourceThemeName") != choice["sourceThemeName"]:
+            # The window holds another theme's document; it loads the active one.
+            raise HTTPException(status_code=409, detail={
+                "message": "wheel-style-theme-changed",
+                "sourceThemeName": choice["sourceThemeName"],
+            })
+        if choice["design"] is not None:
+            # A copy records which style the wheel now comes from; Revert keeps it.
+            result = style_draft_service.apply_wheel_design(
+                draft_id, choice["layout"], choice["design"], expected=expected,
+                **({"origin": choice["origin"]} if "origin" in choice else {}))
+        else:
+            result = {**current, "draft": current, "changedWheelLayouts": [],
+                      "changed": False, "refreshMode": None}
+        selected = options_service.select_wheel_style(
+            choice["layout"], choice["selection"], copied=bool(result.get("changed")))
+    except HTTPException:
+        raise
+    except WheelPresetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        _raise_style_draft_error(exc)
+    _set_style_draft_etag(response, result)
+    if selected.get("changed"):
+        workspace_service.broadcast_options_changed(
+            selected.get("refreshedDocumentIds"), selected.get("refreshMode") or "display-overlay",
+            style_only=not bool(selected.get("refreshMode")), list_data_changed=False,
+        )
+    if result.get("changed"):
+        # The wheel was already republished above.
+        _publish_style_draft("patched", {**result, "changedWheelLayouts": []}, client_id)
+    return {**_with_wheel_revision(result), "wheelPresets": selected["wheelPresets"]}
+
+
+@app.post("/api/style-lab/drafts/{draft_id}/wheel-template")
+def style_lab_draft_wheel_template(
+    draft_id: str,
+    payload: StyleDraftWheelTemplatePayload,
+    request: Request,
+    response: Response,
+) -> dict:
+    """Choose a wheel style for the theme being edited (one undoable edit).
+
+    Named styles are templates: the theme's draft receives its own copy. A
+    wheel type's factory original resumes the theme's own wheel, so choosing
+    it copies nothing and leaves the theme unedited. The reply is the draft
+    plus ``wheelPresets`` (the labels). Switching the wheel type on screen is
+    a separate options write.
+    """
+    return _write_theme_wheel_choice(
+        draft_id, lambda: options_service.wheel_style_choice(payload.presetId, payload.layout),
+        request, response, payload.baseRevision, payload.clientId)
+
+
+class StyleDraftWheelRevertPayload(BaseModel):
+    layout: str
+    clientId: str | None = Field(default=None, max_length=64)
+    baseRevision: int | None = None
+
+
+@app.post("/api/style-lab/drafts/{draft_id}/wheel-revert")
+def style_lab_draft_wheel_revert(
+    draft_id: str,
+    payload: StyleDraftWheelRevertPayload,
+    request: Request,
+    response: Response,
+) -> dict:
+    """One wheel type's Revert: the theme's wheel returns to what it was
+    built from (its recorded origin, the shipped theme's wheel, or the
+    factory wheel). The origin record stays."""
+    return _write_theme_wheel_choice(
+        draft_id, lambda: options_service.wheel_revert_choice(payload.layout),
+        request, response, payload.baseRevision, payload.clientId)
 
 
 @app.post("/api/style-lab/drafts/{draft_id}/validate")
@@ -4463,6 +4884,7 @@ def style_lab_draft_revert(
     _set_style_draft_etag(response, result)
     if result.get("changed"):
         _publish_style_draft("reverted", result)
+        result['wheelPresets'] = options_service.get_wheel_presets()
     return result
 
 
@@ -4529,6 +4951,15 @@ def options_progression_launch_predicate() -> dict:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+@app.get("/api/options/primary-directions-launch-predicate")
+def options_primary_directions_launch_predicate() -> dict:
+    """Saved Primary Directions launcher mode (Chart/Table/Both)."""
+    try:
+        return options_service.get_primary_directions_launch_predicate()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 @app.get("/api/options/revolution-location-predicate")
 def options_revolution_location_predicate(kind: str, planetType: Optional[int] = None) -> dict:
     """Saved Revolution location-mode predicate.
@@ -4559,6 +4990,11 @@ def options_set(payload: OptionsPatchPayload, origin: Optional[str] = None) -> d
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+    theme_draft = result.pop("styleDraft", None)
+    if theme_draft is not None and theme_draft.get("changed"):
+        # A Settings font choice edited the active theme's working copy: tell
+        # every window holding it (the main window paints it).
+        _publish_style_draft("patched", theme_draft, None)
     if result.get("refreshMode") or result.get("inspectorDataChanged"):
         workspace_service.broadcast_options_changed(
             result.get("refreshedDocumentIds"),
@@ -4787,6 +5223,10 @@ class SidebarActionsHiddenPayload(BaseModel):
     hidden: bool
 
 
+class BottomPaneDocumentPayload(BaseModel):
+    tables: list[str]
+
+
 class WorkspaceActivatePayload(BaseModel):
     docId: str
 
@@ -4841,12 +5281,7 @@ class WorkspaceOpenAstrologSpherePayload(BaseModel):
     parentRadixId: str
 
 
-class WorkspaceOpenSquareChartPayload(BaseModel):
-    parentRadixId: str
 
-
-class WorkspaceOpenMundaneChartPayload(BaseModel):
-    parentRadixId: str
 
 
 class WorkspaceOpenEphemerisPayload(BaseModel):
@@ -4899,12 +5334,38 @@ class WorkspaceNavigateKeyPayload(BaseModel):
     key: str  # 'left' | 'right' | 'up' | 'down' | 'space'
     shift: bool = False
     alt: bool = False
-    repeat: int = Field(default=1, ge=1, le=64)
+    # workspace_service.NAVIGATE_MAX_REPEAT: the bar's largest step size.
+    repeat: int = Field(default=1, ge=1, le=999)
     includeSnapshot: bool = True
     # False while the dashboard view is hidden: the step skips its module data.
     dashboardVisible: bool = True
     # Visible surfaces that follow the step (live_surface_service), in priority order.
     liveSurfaces: list["LiveSurfaceRequest"] = Field(default_factory=list, max_length=8)
+    # A chart-time Astrolabe stepping its own cursor (docId is the Astrolabe):
+    # the response carries the plate at the new moment instead of a wheel snapshot.
+    astrolabe: Optional["AstrolabeStepQuery"] = None
+
+
+class AstrolabeStepQuery(BaseModel):
+    """The plate query of ``/api/astrolabe`` for a chart-time step."""
+    documentId: str
+    name: str = "Morinus"
+    source: Optional[str] = None
+    projection: str = "stereographic"
+    lattice: bool = False
+    fullSphere: bool = False
+    panorama: bool = False
+    asterisms: bool = False
+    starField: str = "settings"
+    marked: Optional[str] = None
+    pdOverlay: bool = False
+    pdFocus: Optional[str] = None
+    reteFacts: bool = True
+    # The star epoch of the client's whole plate (astrolabe_rete_facts.py).
+    baseStarEpoch: Optional[float] = None
+    # The ids of the client base's polar ring objects: those staying ship
+    # their moving fields only (astrolabe_rete_facts.py); None ships them whole.
+    baseRing: Optional[list[str]] = Field(default=None, max_length=512)
 
 
 class LiveSurfaceRequest(BaseModel):
@@ -5182,6 +5643,15 @@ def workspace_sidebar_actions_hidden_reset() -> dict:
     """Show every sidebar launcher again."""
     try:
         return manifest_service.reset_hidden_actions()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/workspace/bottom-pane-document")
+def workspace_bottom_pane_document(payload: BottomPaneDocumentPayload) -> dict:
+    """The bottom-pane document's open tiles, in order (display-only)."""
+    try:
+        return manifest_service.set_bottom_pane_document(payload.tables)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -5475,6 +5945,7 @@ def transit_search_catalog(documentId: str) -> dict:
                 if context.get("initial_significator_id")
                 else None
             ),
+            point_options=context.get("point_options"),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -5540,6 +6011,7 @@ def transit_search_context_catalog(payload: TransitSearchContextPayload) -> dict
                 if context.get("initial_significator_id")
                 else None
             ),
+            point_options=context.get("point_options"),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -6025,34 +6497,6 @@ def workspace_open_astrolog_sphere(payload: WorkspaceOpenAstrologSpherePayload) 
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
-@app.post("/api/workspace/open-square-chart")
-def workspace_open_square_chart(payload: WorkspaceOpenSquareChartPayload) -> dict:
-    """Open the Square Chart as a lightweight view-only child under the radix
-    (no chart session; data is fetched from /api/square-chart). Owns only the
-    document lifecycle; house membership is the engine's (square_chart_service).
-    wx twin: SquareChartWnd (squarechartwnd.py)."""
-    try:
-        return workspace_service.open_square_chart(payload.parentRadixId)
-    except (ValueError, RuntimeError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-
-@app.post("/api/workspace/open-mundane-chart")
-def workspace_open_mundane_chart(payload: WorkspaceOpenMundaneChartPayload) -> dict:
-    """Open the Mundane Chart as a lightweight view-only child under the radix
-    (no chart session; data is fetched from /api/mundane-chart). Owns only the
-    document lifecycle; the mundane positions are the engine's
-    (mundane_chart_service). wx twin: MundaneWnd (mundanewnd.py)."""
-    try:
-        return workspace_service.open_mundane_chart(payload.parentRadixId)
-    except (ValueError, RuntimeError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-
 @app.post("/api/workspace/open-ephemeris")
 def workspace_open_ephemeris(payload: WorkspaceOpenEphemerisPayload) -> dict:
     """Open the Graphic Ephemeris as a lightweight view-only child under the
@@ -6429,6 +6873,20 @@ def workspace_ascensional_event_place_from_map(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+class WorkspaceCircumambulationSignificatorPayload(BaseModel):
+    documentId: str
+    significator: dict | None = None
+
+
+@app.post("/api/workspace/circumambulation-significator")
+def workspace_circumambulation_significator(payload: WorkspaceCircumambulationSignificatorPayload) -> dict:
+    """Set the circumambulation significator on the radix owning the document."""
+    try:
+        return workspace_service.set_circumambulation_significator(payload.documentId, payload.significator)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/workspace/table-binding")
 def workspace_table_binding(payload: WorkspaceTableBindingPayload) -> dict:
     """Update a workspace table document binding and keep chart files clean."""
@@ -6545,6 +7003,22 @@ def workspace_pd_speculum_moment(payload: PdSpeculumMomentPayload) -> dict:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+class PdInChartLaunchPayload(BaseModel):
+    docId: str
+
+
+@app.post("/api/workspace/pd-in-chart/launch")
+def workspace_pd_in_chart_launch(payload: PdInChartLaunchPayload) -> dict:
+    """Primary Directions launcher's chart: recall the radix's PDs-in-Chart
+    chart, or open one at the radix branch's PD time."""
+    try:
+        return workspace_service.launch_pd_in_chart(payload.docId)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 def _step_consistent_live_surfaces(
     document_id: str,
     step_display_datetime: Optional[str],
@@ -6572,9 +7046,12 @@ def _step_consistent_live_surfaces(
 
 def _live_surfaces(requests: list[LiveSurfaceRequest], *, defer_signals: bool) -> dict:
     """Build the step's live surfaces through the same paths as their routes."""
-    from .live_surface_service import resolve
+    from .live_surface_service import Deferred, resolve
+    from .table_catalog import step_live_table
 
     def table(request) -> dict:
+        if not step_live_table(str(request["tableId"] or "")):
+            raise Deferred()
         payload = _document_table_payload(str(request["tableId"] or ""), request["documentId"])
         if request["view"] == "speculum-inspector" and payload.get("speculumInspector"):
             # The full table rows (sent twice, as rows and sections) are about
@@ -6604,6 +7081,28 @@ def _live_surfaces(requests: list[LiveSurfaceRequest], *, defer_signals: bool) -
     )
 
 
+def _attach_next_atmospheric(plate: dict, step: "WorkspaceNavigateKeyPayload", view_id: str) -> None:
+    """``nextAtmospheric``: the plate's ``atmospheric`` at the moment one
+    further identical key step reaches (workspace_service.peek_step_jd), for
+    the view to prepare its next sky during a burst. Left out where the next
+    step is no plain calendar step, or the plate has no sky."""
+    if "projection" not in plate or plate.get("unavailable"):
+        return
+    try:
+        from .astrolabe_service import predicted_atmospheric, workspace_chart_for_document
+
+        jd = workspace_service.peek_step_jd(
+            step.docId, step.key, shift=step.shift, alt=step.alt, repeat=step.repeat,
+        )
+        if jd is None:
+            return
+        chrt = workspace_chart_for_document(view_id, launcher_kinds=("astrolabe",), chart_time=True)
+        if chrt is not None:
+            plate["nextAtmospheric"] = predicted_atmospheric(chrt, jd)
+    except Exception as exc:  # noqa: BLE001 - an optional prediction
+        logging.getLogger(__name__).warning("astrolabe next sky failed: %s", exc)
+
+
 @app.post("/api/workspace/navigate-key")
 def workspace_navigate_key(
     payload: WorkspaceNavigateKeyPayload,
@@ -6617,6 +7116,7 @@ def workspace_navigate_key(
     with user_initiated():
         try:
             handler_started_at = time.perf_counter()
+            astrolabe = payload.astrolabe
             result = workspace_service.navigate_key(
                 payload.docId,
                 payload.key,
@@ -6624,7 +7124,9 @@ def workspace_navigate_key(
                 alt=payload.alt,
                 repeat=payload.repeat,
                 include_perf=perf,
-                attach_snapshot=payload.includeSnapshot,
+                # A chart-time Astrolabe steps its own cursor and paints no
+                # wheel: none is built.
+                attach_snapshot=payload.includeSnapshot and astrolabe is None,
                 include_dashboard=payload.dashboardVisible,
             )
             live_started_at = time.perf_counter()
@@ -6636,10 +7138,36 @@ def workspace_navigate_key(
                     payload.liveSurfaces,
                     defer_signals=snapshot.get("overlayRenderMode") == "step_fast",
                 )
-                if perf:
-                    result.setdefault("debugTiming", {})["liveSurfacesMs"] = (
-                        (time.perf_counter() - live_started_at) * 1000.0
+            elif payload.liveSurfaces and astrolabe is not None and result.get("stepped"):
+                # No snapshot to carry them: the step's live surfaces ride beside it.
+                result["liveSurfaces"] = _step_consistent_live_surfaces(
+                    payload.docId,
+                    result.get("displayDatetime"),
+                    payload.liveSurfaces,
+                    defer_signals=workspace_service._step_render_mode(payload.docId) == "step_fast",
+                )
+            if perf and payload.liveSurfaces:
+                result.setdefault("debugTiming", {})["liveSurfacesMs"] = (
+                    (time.perf_counter() - live_started_at) * 1000.0
+                )
+            if astrolabe is not None and result.get("stepped"):
+                # The plate at the stepped moment, exactly as the Astrolabe's
+                # own GET would answer it, in this same round trip. Should it
+                # fail, the step stands and the Astrolabe asks on the echo.
+                try:
+                    result["astrolabe"] = _astrolabe_payload(
+                        name=astrolabe.name, source=astrolabe.source, documentId=astrolabe.documentId,
+                        delta=0.0, projection=astrolabe.projection, lattice=astrolabe.lattice,
+                        fullSphere=astrolabe.fullSphere, panorama=astrolabe.panorama,
+                        asterisms=astrolabe.asterisms, starField=astrolabe.starField,
+                        marked=astrolabe.marked, pdOverlay=astrolabe.pdOverlay, pdFocus=astrolabe.pdFocus,
+                        reteFacts=astrolabe.reteFacts, chartTime=True,
+                        baseStarEpoch=astrolabe.baseStarEpoch, baseRing=astrolabe.baseRing,
                     )
+                except Exception as exc:  # noqa: BLE001 - the step itself succeeded
+                    logging.getLogger(__name__).warning("astrolabe step plate failed: %s", exc)
+                else:
+                    _attach_next_atmospheric(result["astrolabe"], payload, astrolabe.documentId)
             handler_finished_at = time.perf_counter()
             # Always-on and cheap: lets the native speed log split the step command
             # into daemon work and everything outside this handler (transport).

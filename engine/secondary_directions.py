@@ -232,10 +232,17 @@ def _secondary_radix_target_ids(catalog, available_only=True):
     return ids
 
 
+def _computable(catalog, object_id):
+    """The catalog point exists and its chart can compute it (an untimed
+    radix's angles, Fortune and Vertex are unsupported, never progressed)."""
+    obj = catalog.get(object_id)
+    return obj is not None and getattr(obj, 'unsupported_reason', None) is None
+
+
 def secondary_acting_angle_ids(catalog):
     return [
         object_id for object_id in SECONDARY_ACTING_ANGLE_IDS
-        if catalog.get(object_id) is not None
+        if _computable(catalog, object_id)
         and catalog.get(object_id).family == searchcatalog.SearchObject.FAMILY_ANGLE
     ]
 
@@ -272,9 +279,9 @@ def _secondary_quotidian_angles(radix):
 def secondary_acting_point_ids(catalog, radix):
     """Non-planet progressed movers: the four angles, both nodes, Fortune and Vertex."""
     ids = secondary_acting_angle_ids(catalog) + secondary_node_ids(catalog)
-    if catalog.get('point:lof') is not None and secondary_fortune_acting_supported(radix):
+    if _computable(catalog, 'point:lof') and secondary_fortune_acting_supported(radix):
         ids.append('point:lof')
-    if catalog.get('point:vertex') is not None and secondary_vertex_acting_supported(radix):
+    if _computable(catalog, 'point:vertex') and secondary_vertex_acting_supported(radix):
         ids.append('point:vertex')
     return ids
 
@@ -538,10 +545,10 @@ def _converse_target_specs(catalog):
 def _converse_mover_ids(catalog, radix):
     """Every converse mover: planets/asteroids, the four angles, Vertex, nodes, Fortune."""
     ids = list(_secondary_progressed_promittor_ids(catalog)) + secondary_acting_angle_ids(catalog)
-    if catalog.get('point:vertex') is not None and secondary_vertex_acting_supported(radix):
+    if _computable(catalog, 'point:vertex') and secondary_vertex_acting_supported(radix):
         ids.append('point:vertex')
     ids.extend(secondary_node_ids(catalog))
-    if catalog.get('point:lof') is not None and secondary_fortune_acting_supported(radix):
+    if _computable(catalog, 'point:lof') and secondary_fortune_acting_supported(radix):
         ids.append('point:lof')
     return ids
 

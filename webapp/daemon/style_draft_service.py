@@ -66,6 +66,82 @@ DRAFT_PERSIST_DELAY_SECONDS = 0.45
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 
+_KEEP_VISIBILITY = object()
+
+
+def _document_wheel(profile: Mapping[str, Any]) -> dict:
+    """The theme's complete wheel: all five layouts, factory where unsaved."""
+    from webapp.daemon.wheel_preset_service import complete_theme_geometry, factory_theme_geometry
+    if profile.get("scope") == "app":
+        raise StyleDraftError("an application theme has no wheel")
+    saved = profile.get("wheelGeometry")
+    return deepcopy(complete_theme_geometry(saved) if saved else factory_theme_geometry())
+
+
+def _patched_wheel(
+    profile: Mapping[str, Any],
+    geometry: Mapping[str, Any],
+    compositions: Mapping[str, Any],
+) -> tuple[Optional[dict], list[str]]:
+    """Apply a wheel delta: per layout, geometry key -> value (null clears)
+    and whole-composition replacement. Returns the new wheel and the layouts
+    that actually changed."""
+    if not geometry and not compositions:
+        return None, []
+    from webapp.daemon.wheel_preset_service import validate_theme_geometry
+    from webapp.daemon.wheel_geometry_ownership import is_geometry_key
+    if not isinstance(geometry, Mapping) or not isinstance(compositions, Mapping):
+        raise StyleDraftError("wheel patch must be an object")
+    wheel = _document_wheel(profile)
+    designs = wheel["designs"]
+    for layout in (*geometry, *compositions):
+        if layout not in designs:
+            raise StyleDraftError("unknown wheel layout")
+    for layout, delta in geometry.items():
+        if not isinstance(delta, Mapping):
+            raise StyleDraftError("wheel geometry patch must be an object")
+        overrides = dict(designs[layout]["overrides"])
+        for key, value in delta.items():
+            if not isinstance(key, str) or not is_geometry_key(key):
+                raise StyleDraftError("wheel patch accepts geometry only")
+            if value is None:
+                overrides.pop(key, None)
+            else:
+                overrides[key] = value
+        designs[layout] = {**designs[layout], "overrides": overrides}
+    for layout, composition in compositions.items():
+        designs[layout] = {**designs[layout], "composition": composition}
+    # Revalidates every value through the same rules a saved theme obeys.
+    try:
+        patched = validate_theme_geometry(wheel)
+    except StyleDraftError:
+        raise
+    except ValueError as exc:
+        raise StyleDraftError(str(exc)) from exc
+    before = _document_wheel(profile)["designs"]
+    changed = [layout for layout in patched["designs"]
+               if patched["designs"][layout] != before[layout]]
+    return (patched if changed else None), changed
+
+
+def _flagged_design(layout: str, design: Mapping[str, Any], flags: Optional[Mapping[str, Any]]) -> dict:
+    """A copied wheel design with ring on/off ``flags`` written into its rings.
+
+    ``flags`` are archetype -> enabled laid over the factory flags (``None``:
+    the factory flags), as a copied style's switches always were; a ring
+    shows only where its projection allows it.
+    """
+    from webapp.daemon.wheel_composition import ARCHETYPES
+    from webapp.daemon.wheel_preset_service import WheelPresetStore, factory_theme_visibility
+    if flags is not None and (not isinstance(flags, Mapping) or any(
+            kind not in ARCHETYPES or type(enabled) is not bool or (kind == "hub" and not enabled)
+            for kind, enabled in flags.items())):
+        raise StyleDraftError("invalid wheel visibility")
+    resolved = {**factory_theme_visibility()[layout], **dict(flags or {})}
+    return {**design, "composition": WheelPresetStore._visible_composition(
+        {"visibility": {layout: resolved}}, layout, design["composition"])}
+
+
 class StyleDraftError(ValueError):
     """A draft request was malformed or could not be completed."""
 
@@ -178,8 +254,52 @@ class StyleDraftService:
         self._store_path: Optional[Path] = None
         self._persist_timer: Optional[threading.Timer] = None
         self._pending_persist_keys: set[str] = set()
+        # Copy-on-write, read without the lock: the options service renders the
+        # active theme's wheel from it while holding its own lock, and this
+        # service calls into the options service while holding this lock.
+        self._wheel_index: dict[str, dict[str, Any]] = {}
+        # Same copy-on-write rule: each theme draft's interface typeface, for
+        # the options service's Settings font readers.
+        self._typeface_index: dict[str, dict[str, Any]] = {}
         if directory is not None:
             self.configure_directory(directory)
+
+    def _reindex_locked(self) -> None:
+        index: dict[str, dict[str, Any]] = {}
+        typefaces: dict[str, dict[str, Any]] = {}
+        for record in sorted(self._drafts.values(), key=lambda item: float(item["updatedAt"])):
+            source = record.get("sourceThemeName")
+            profile = record["profile"]
+            if source and profile.get("scope") in ("app", "combined"):
+                value = (profile.get("overrides") or {}).get("app.type.familyUi")
+                typefaces[str(source)] = {
+                    "draftId": str(record["draftId"]),
+                    "uiTypeface": value.strip() if isinstance(value, str) and value.strip() else None,
+                }
+            if not source or profile.get("scope") == "app":
+                continue
+            baseline = record.get("baselineProfile") or profile
+            index[str(source)] = {
+                "draftId": str(record["draftId"]),
+                "revision": int(record["revision"]),
+                "wheelGeometry": deepcopy(profile.get("wheelGeometry")),
+                "baselineWheelGeometry": deepcopy(baseline.get("wheelGeometry")),
+                "wheelVisibility": deepcopy(profile.get("wheelVisibility")),
+                "baselineWheelVisibility": deepcopy(baseline.get("wheelVisibility")),
+            }
+        self._wheel_index = index
+        self._typeface_index = typefaces
+
+    def ui_typeface_for_source(self, source_theme_name: Optional[str]) -> Optional[dict]:
+        """The theme draft's interface typeface (``uiTypeface``, None when it
+        sets none), or None without a draft. Lock-free; never blocks."""
+        entry = self._typeface_index.get(str(source_theme_name or ""))
+        return dict(entry) if entry else None
+
+    def wheel_for_source(self, source_theme_name: Optional[str]) -> Optional[dict]:
+        """The theme draft's wheel, or None. Lock-free; never blocks."""
+        entry = self._wheel_index.get(str(source_theme_name or ""))
+        return deepcopy(entry) if entry else None
 
     @staticmethod
     def _record_key(record: Mapping[str, Any]) -> str:
@@ -304,6 +424,10 @@ class StyleDraftService:
         continue to use a purely in-memory service by omitting ``directory``.
         """
         path = self.recovery_store_path(directory)
+        # Unlocked fast path: the options service checks this while holding its
+        # own lock, and must never wait on this one.
+        if self._store_path == path:
+            return
         with self._lock:
             if self._store_path == path:
                 return
@@ -313,6 +437,7 @@ class StyleDraftService:
                 if len(self._drafts) >= MAX_OPEN_DRAFTS:
                     break
                 self._drafts.setdefault(str(record["draftId"]), record)
+            self._reindex_locked()
             if current_id in self._drafts:
                 self._current_id = current_id
             elif stored:
@@ -351,6 +476,7 @@ class StyleDraftService:
                 self._schedule_persist_locked(candidate)
 
     def _schedule_persist_locked(self, *records: Mapping[str, Any]) -> None:
+        self._reindex_locked()
         if self._store_path is None:
             return
         self._pending_persist_keys.update(self._record_key(record) for record in records)
@@ -477,7 +603,10 @@ class StyleDraftService:
             "chartStyleProfileV2": deepcopy(chart_style_profile),
             **({"wheelCompositions": deepcopy(profile["wheelCompositions"])} if "wheelCompositions" in profile else {}),
             **({"wheelLayout": profile["wheelLayout"]} if "wheelLayout" in profile else {}),
-            **({key: deepcopy(profile[key]) for key in ('wheelPresetRefs', 'wheelVisibility', 'wheelGeometry') if key in profile}),
+            **({key: deepcopy(profile[key]) for key in ('wheelPresetRefs', 'wheelVisibility') if key in profile}),
+            # The theme's complete wheel (factory where unsaved): the editor's
+            # document, so it never reads a second store to fill a layout.
+            **({"wheelGeometry": _document_wheel(profile)} if profile.get("scope") != "app" else {}),
             "wheelBaseline": {
                 **({'geometry': deepcopy(baseline_profile['wheelGeometry'])} if 'wheelGeometry' in baseline_profile else {}),
                 **({'visibility': deepcopy(baseline_profile['wheelVisibility'])} if 'wheelVisibility' in baseline_profile else {}),
@@ -632,7 +761,20 @@ class StyleDraftService:
             }
             self._drafts[resolved_id] = record
             self._current_id = resolved_id
+            self._reindex_locked()
             return self._public(record)
+
+    def find_draft_for_source(self, source_theme_name: str) -> Optional[dict]:
+        """The open or parked draft of a theme, modified or not; None if absent."""
+        source = str(source_theme_name or "").strip()
+        with self._lock:
+            candidates = [record for record in self._drafts.values()
+                          if source and record.get("sourceThemeName") == source]
+            if not candidates:
+                return None
+            current = next((record for record in candidates
+                            if record["draftId"] == self._current_id), None)
+            return self._public(current or max(candidates, key=lambda item: float(item["updatedAt"])))
 
     def get_draft_for_source(self, source_theme_name: str) -> dict:
         """Return a parked dirty draft without changing the current selection."""
@@ -769,11 +911,15 @@ class StyleDraftService:
         *,
         authoring_overrides: Optional[Mapping[str, Any]] = None,
         app_authoring_overrides: Optional[Mapping[str, Any]] = None,
+        wheel_geometry: Optional[Mapping[str, Any]] = None,
+        wheel_compositions: Optional[Mapping[str, Any]] = None,
         expected: str | int,
     ) -> dict:
         with self._lock:
             record = self._record(draft_id)
             self._assert_expected(record, expected)
+            wheel, wheel_changed = _patched_wheel(
+                record["profile"], wheel_geometry or {}, wheel_compositions or {})
             (
                 candidate,
                 changed,
@@ -788,6 +934,8 @@ class StyleDraftService:
                 authoring_overrides,
                 app_authoring_overrides,
             )
+            if wheel_changed:
+                candidate = validate_style_profile({**candidate, "wheelGeometry": wheel})
             any_change = bool(
                 changed
                 or removed
@@ -795,6 +943,7 @@ class StyleDraftService:
                 or authoring_removed
                 or app_authoring_changed
                 or app_authoring_removed
+                or wheel_changed
             )
             if any_change:
                 record["profile"] = candidate
@@ -811,9 +960,148 @@ class StyleDraftService:
                 "removedAuthoringIds": authoring_removed,
                 "changedAppAuthoringIds": app_authoring_changed,
                 "removedAppAuthoringIds": app_authoring_removed,
+                "changedWheelLayouts": wheel_changed,
                 "changed": any_change,
                 "refreshMode": "display-overlay" if any_change else None,
             }
+
+    def apply_wheel_design(
+        self,
+        draft_id: str,
+        layout: str,
+        design: Mapping[str, Any],
+        *,
+        visibility: Any = _KEEP_VISIBILITY,
+        origin: Any = None,
+        expected: str | int,
+    ) -> dict:
+        """Copy a wheel style into this theme's wheel for one layout.
+
+        Named wheel styles are templates: the theme receives its own copy, so
+        later edits to the style never reach the theme and vice versa.
+        ``visibility`` sets the copy's ring on/off (``None``: the factory
+        flags), written into its rings: a theme's rings own their on/off.
+        ``origin`` ({styleId, design}) records which style the wheel now
+        comes from, in the same write; ``REMOVE_WHEEL_ORIGIN`` removes the
+        record; left out, the record is kept (a Revert returns to the origin
+        it has).
+        """
+        from webapp.daemon.wheel_preset_service import (KEEP_WHEEL_ORIGIN, REMOVE_WHEEL_ORIGIN, validate_theme_geometry,
+                                                        wheel_origin, with_wheel_origin)
+        if origin is None:
+            origin = KEEP_WHEEL_ORIGIN
+        with self._lock:
+            record = self._record(draft_id)
+            self._assert_expected(record, expected)
+            wheel = _document_wheel(record["profile"])
+            if layout not in wheel["designs"]:
+                raise StyleDraftError("unknown wheel layout")
+            try:
+                copied = validate_theme_geometry({"schemaVersion": 1, "layout": None,
+                                                  "designs": {layout: design}})["designs"][layout]
+            except ValueError as exc:
+                raise StyleDraftError(str(exc)) from exc
+            if visibility is not _KEEP_VISIBILITY:
+                copied = validate_theme_geometry({"schemaVersion": 1, "layout": None, "designs": {
+                    layout: _flagged_design(layout, copied, visibility)}})["designs"][layout]
+            changed = wheel["designs"][layout] != copied
+            origin = None if origin is REMOVE_WHEEL_ORIGIN else origin
+            # A style whose wheel equals the theme's still becomes its origin
+            # (a record-only write: nothing drawn changes).
+            recorded = origin is not KEEP_WHEEL_ORIGIN and wheel_origin(wheel, layout) != origin
+            if changed or recorded:
+                wheel["designs"][layout] = copied
+                if recorded:
+                    wheel = with_wheel_origin(wheel, layout, origin)
+                record["profile"] = validate_style_profile({
+                    **record["profile"], "wheelGeometry": wheel})
+                record["revision"] = int(record["revision"]) + 1
+                record["updatedAt"] = time.time()
+                self._schedule_persist_locked(record)
+            draft = self._public(record)
+            return {
+                **draft,
+                "draft": deepcopy(draft),
+                "changedWheelLayouts": [layout] if changed else [],
+                "changed": changed or recorded,
+                "refreshMode": "display-overlay" if changed else None,
+            }
+
+    def reset_wheels_to_baseline(self, saved_wheel: Callable[[Optional[str]], dict]) -> list[str]:
+        """One-time move: every theme draft's wheel becomes its baseline's.
+
+        Wheels parked in drafts before the chart drew them were captured at
+        arbitrary times; the move discards them so each theme shows exactly
+        its saved wheel. A baseline without a wheel is seeded from
+        ``saved_wheel(sourceThemeName)``. Appearance edits stay. Returns the
+        ids of drafts whose wheel changed; only those get a new revision.
+        """
+        wheel_fields = ("wheelGeometry", "wheelVisibility")
+        changed_ids = []
+        with self._lock:
+            for record in self._drafts.values():
+                if record["profile"].get("scope") == "app":
+                    continue
+                baseline = record.get("baselineProfile") or record["profile"]
+                if "wheelGeometry" not in baseline:
+                    seed = saved_wheel(record.get("sourceThemeName"))
+                    baseline = validate_style_profile({**baseline, **{
+                        field: deepcopy(seed[field]) for field in wheel_fields if field in seed}})
+                    record["capturedWheelBaseline"] = True
+                wheel = {field: deepcopy(baseline[field]) for field in wheel_fields if field in baseline}
+                profile = {key: value for key, value in record["profile"].items() if key not in wheel_fields}
+                profile = validate_style_profile({**profile, **wheel})
+                previous = record.get("baselineProfile") or record["profile"]
+                if (profile["contentHash"] == record["profile"]["contentHash"]
+                        and baseline["contentHash"] == previous["contentHash"]):
+                    continue
+                # updatedAt stays: a move is not an edit and must not reorder drafts.
+                record["profile"], record["baselineProfile"] = profile, baseline
+                record["revision"] = int(record["revision"]) + 1
+                changed_ids.append(str(record["draftId"]))
+                self._schedule_persist_locked(record)
+            return changed_ids
+
+    def persist_theme_wheels(self) -> list[str]:
+        """Wheel document move version 4: write every theme draft as loaded.
+
+        Loading already folded each draft's legacy ``wheelVisibility`` into its
+        rings (profile and baseline alike, so no modified star appears); this
+        writes that form. Revisions and updatedAt stay: a move is not an edit.
+        """
+        with self._lock:
+            records = [record for record in self._drafts.values() if record["profile"].get("scope") != "app"]
+            if records:
+                self._schedule_persist_locked(*records)
+            return [str(record["draftId"]) for record in records]
+
+    def migrate_theme_wheels(self, migrate: Callable[[dict], dict]) -> list[str]:
+        """One-time move step: rewrite every theme draft's wheel with ``migrate``.
+
+        ``migrate`` is a pure profile transform; it is applied to the working
+        profile and the baseline alike, so a draft's dirty state (its modified
+        star) is what it was. Returns the ids of drafts that changed; only
+        those get a new revision. updatedAt stays: a move is not an edit.
+        """
+        changed_ids = []
+        with self._lock:
+            for record in self._drafts.values():
+                if record["profile"].get("scope") == "app":
+                    continue
+                touched = False
+                for field in ("profile", "baselineProfile"):
+                    profile = record.get(field)
+                    if not profile:
+                        continue
+                    migrated = validate_style_profile(migrate(deepcopy(profile)))
+                    if migrated["contentHash"] != profile.get("contentHash"):
+                        record[field] = migrated
+                        touched = True
+                if touched:
+                    record["revision"] = int(record["revision"]) + 1
+                    changed_ids.append(str(record["draftId"]))
+                    self._schedule_persist_locked(record)
+        return changed_ids
 
     def validate_draft(
         self,
@@ -1076,6 +1364,7 @@ class StyleDraftService:
             }
             self._drafts[new_draft_id] = new_record
             self._current_id = new_draft_id
+            self._reindex_locked()
             if clear_source:
                 del self._drafts[str(source_record["draftId"])]
                 self._schedule_persist_locked(source_record)
@@ -1119,6 +1408,7 @@ class StyleDraftService:
             }
             self._drafts[draft_id] = record
             self._current_id = draft_id
+            self._reindex_locked()
             draft = self._public(record)
             return {
                 **draft,
@@ -1186,6 +1476,8 @@ class StyleDraftService:
             self._drafts.clear()
             self._current_id = None
             self._pending_persist_keys.clear()
+            self._wheel_index = {}
+            self._typeface_index = {}
 
 
 style_draft_service = StyleDraftService()

@@ -20,15 +20,22 @@ export type AstrolabeSkyTune = {
    * dithered on the GPU where WebGPU allows (design tuner). Absent or 0: one
    * picture magnified at every zoom, shaded with WebGL, dithered on the CPU. */
   finerZoom?: number;
+  /** 1 (default): the GPU dithers the 1× picture in independent
+   * plate-anchored tiles, as it always does the finer ones (made only where
+   * the view is). 0: the 1× picture as one whole Atkinson (design tuner). */
+  tiledDither?: number;
+  /** 1 (default): the GPU cuts the palette itself, so a picture never waits on
+   * a round trip through JavaScript. 0: the palette is cut in JavaScript. */
+  gpuPalette?: number;
 };
 
 /** The look picked in the design tuner: 2.0× haze, 2.35×
  * ozone, +0.6 EV, full diffusion, the dither at full strength over the flat
  * colour, with finer pictures under zoom shaded and dithered on the GPU
- * where WebGPU allows. The tuner moves them in development builds; shipped
+ * where WebGPU allows, in plate-anchored tiles. The tuner moves them in development builds; shipped
  * builds use these. */
 export const ASTROLABE_SKY_DEFAULT: AstrolabeSkyTune = {
-  haze: 0.66, ozone: 2.35, exposure: 0.6, diffusion: 1, strength: 1, finerZoom: 1,
+  haze: 0.66, ozone: 2.35, exposure: 0.6, diffusion: 1, strength: 1, finerZoom: 1, tiledDither: 1, gpuPalette: 1,
 };
 
 export type AstrolabeSkyLayer = {
@@ -88,6 +95,7 @@ export type Tier = "base" | "fine" | "finest";
  * (`finerZoom` while the GPU dither comes up or without it), or the GPU's
  * three. */
 export type SkyTiers = "single" | "cpu" | "gpu";
+export type AstrolabeSkyProjection = AstrolabeProjection | "miller";
 
 /** Dots across the base picture (the palette's source) and across the
  * picture drawn at `magnification`, the zoom times any device pixels beyond
@@ -110,7 +118,7 @@ export function skyPictureSizes(fittedRadiusPx: number, magnification: number, t
  * WebGPU alike, and what a coherent frame's picture must match: plate, Sun
  * and look, not its dots across. */
 export function skyShading(
-  projection: AstrolabeProjection,
+  projection: AstrolabeSkyProjection,
   frame: Pick<CityFrame, "lat" | "pole">,
   rEdge: number,
   layer: AstrolabeSkyLayer,
@@ -128,6 +136,7 @@ export function skyShading(
   return {
     shading: {
       polar: projection === "polarEquidistant",
+      miller: projection === "miller",
       lat: [Math.sin(frame.lat * D), Math.cos(frame.lat * D)],
       sunDir,
       haze,
@@ -145,10 +154,12 @@ export function skyShading(
       bloomFalloff: BLOOM_FALLOFF,
       platePx: PLATE_PX,
       bloomLevels: BLOOM_LEVELS,
+      tiledDither: (tune.tiledDither ?? 0) > 0,
+      gpuPalette: (tune.gpuPalette ?? 1) > 0,
       atmosKey: `${haze}|${tune.ozone}`,
       skyKey: `${sunDir[2]}`,
       plateKey,
     },
-    content: `${plateKey}|${tune.diffusion}`,
+    content: `${plateKey}|${tune.diffusion}|${(tune.tiledDither ?? 0) > 0 ? "tiled" : "whole"}|${(tune.gpuPalette ?? 1) > 0 ? "gpu" : "js"}`,
   };
 }

@@ -15,6 +15,7 @@ import localcities
 import mtexts
 import munfortune
 import planets
+import untimed_chart
 import util
 import zodpars
 from engine import calendar_policy
@@ -538,6 +539,17 @@ def _apply_short_arc_houses(target, first, second, geolat, ayanamsha_offset=0.0)
 	target.cusps2 = tuple((entry[0], entry[1]) for entry in cuspstmp)
 
 
+def _mark_untimed_partners(comp, chrt1, chrt2):
+	"""Mark *comp* untimed when either partner is (untimed_chart.mark_derived).
+
+	Called right after construction, before the midpoint planets are applied:
+	the mark rebuilds the houses as the "None" (Z) wheel.
+	"""
+	untimed_chart.mark_derived(comp, chrt1)
+	untimed_chart.mark_derived(comp, chrt2)
+	return untimed_chart.is_untimed(comp)
+
+
 def _get_reference_place(opts):
 	"""Get reference place from options default location."""
 	return default_location_model.place_from_options(opts)
@@ -585,6 +597,8 @@ def build_symbolic_midpoint_composite(chrt1, chrt2, opts, name=None, method=None
 	opts_copy = copy.deepcopy(opts)
 	
 	comp = chart.Chart(composite_name, chrt1.male, time, place, chart.Chart.COMPOSITE, mtexts.txts.get('CompositeChart', 'Composite chart'), opts_copy, full=False)
+	# An untimed partner makes the composite untimed: None wheel, no angles.
+	untimed = _mark_untimed_partners(comp, chrt1, chrt2)
 
 	# MC is ALWAYS short-arc midpoint (this never changes)
 	mc_lon = _short_arc_midpoint(
@@ -609,8 +623,9 @@ def build_symbolic_midpoint_composite(chrt1, chrt2, opts, name=None, method=None
 		)
 	
 	# Apply the calculated angles to the composite
-	_apply_composite_angles(comp.houses, chrt1.houses, chrt2.houses, asc_lon, mc_lon, comp.place.lat, comp.obl[0], comp.ayanamsha_offset)
-	_apply_midpoint_vertex(comp, chrt1, chrt2)
+	if not untimed:
+		_apply_composite_angles(comp.houses, chrt1.houses, chrt2.houses, asc_lon, mc_lon, comp.place.lat, comp.obl[0], comp.ayanamsha_offset)
+		_apply_midpoint_vertex(comp, chrt1, chrt2)
 	
 	comp.raequasc, declequasc, dist = astrology.swe_cotrans(_lon_for_cotrans(comp.houses.ascmc[houses.Houses.EQUASC], comp.ayanamsha_offset), 0.0, 1.0, -comp.obl[0])
 
@@ -683,6 +698,8 @@ def build_davison_chart(chrt1, chrt2, opts, name=None):
 		copy.deepcopy(opts),
 		full=False,
 	)
+	# The Davison moment is the partners' mean moment: untimed if either is.
+	_mark_untimed_partners(comp, chrt1, chrt2)
 	comp.full = True
 	if comp.full:
 		_materialize_full_chart_state(comp)

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type { EphemerisDignity } from "./ephemeris-scene";
+import { NO_UI_TEXT_SPACING, readUiTextSpacing, type UiTextSpacing } from "./canvas-typography";
+import { DEFAULT_SYMBOL_FONT } from "./symbol-font";
 
 export const EPHEMERIS_RENDER_STYLE_SCHEMA_VERSION = 2 as const;
 
@@ -154,6 +156,12 @@ export type EphemerisRenderTokens = {
   lunationDiscMax: number;
   lunationDiscOutlineWidth: number;
   eclipseLetterScale: number;
+  lunationVanishScale: number;
+  stationTurnWindowScale: number;
+  stationTurnFlatScale: number;
+  stationTurnClearScale: number;
+  stationMinZoom: number;
+  stationFullZoom: number;
   radixColumnScale: number;
   radixLineWidth: number;
   radixMidpointLineWidth: number;
@@ -268,6 +276,19 @@ export const EPHEMERIS_RENDER_TOKEN_SPECS = freezeTokenSpecs({
   lunationDiscMax: ["--aries-ephem-lunation-disc-max", 9],
   lunationDiscOutlineWidth: ["--aries-ephem-lunation-disc-outline-width", 1],
   eclipseLetterScale: ["--aries-ephem-eclipse-letter-scale", 0.72],
+  // Zoom laws: below the zoom where neighbouring lunations would touch, a
+  // disc shrinks with the gap and fades, gone at this share of its size.
+  lunationVanishScale: ["--aries-ephem-lunation-vanish-scale", 0.4],
+  // A station letter shows while its turn reads flat: across the window
+  // (station-letter sizes either side) the curve departs from the turn by
+  // no more than the flat scale (whole) to the clear scale (gone).
+  stationTurnWindowScale: ["--aries-ephem-station-turn-window-scale", 3],
+  stationTurnFlatScale: ["--aries-ephem-station-turn-flat-scale", 0.5],
+  stationTurnClearScale: ["--aries-ephem-station-turn-clear-scale", 1.25],
+  // The station letters' zoom range (ephemerisZoomLevel: 0 ten years, one
+  // level per halving): none below the first, whole from the second.
+  stationMinZoom: ["--aries-ephem-station-min-zoom", 0.75],
+  stationFullZoom: ["--aries-ephem-station-full-zoom", 1.25],
   // Radix layer (Tab): natal reference lines, their labels beyond the degree
   // ruler and the exact-crossing rings.
   radixColumnScale: ["--aries-ephem-radix-column-scale", 3.6],
@@ -408,7 +429,6 @@ export function applyEphemerisPlanetProfileColors<
 }
 
 const DEFAULT_UI_FONT = "'FreeSans', ui-sans-serif, system-ui, sans-serif";
-const DEFAULT_SYMBOL_FONT = '"AriesMorinus"';
 const DEFAULT_REVISION = "ephemeris-render-style-v2";
 
 export interface EphemerisRenderStyle {
@@ -430,6 +450,8 @@ export interface EphemerisRenderStyle {
     edgeSignFontScale: number;
     startSignFontScale: number;
     stationFontScale: number;
+    /** Typography panel values for text in fontUi (lib/chart/canvas-typography.ts). */
+    uiSpacing: UiTextSpacing;
   }>;
   readonly strokes: Readonly<{
     frameSmallMax: number;
@@ -466,6 +488,12 @@ export interface EphemerisRenderStyle {
     lunationDiscMin: number;
     lunationDiscMax: number;
     eclipseLetterScale: number;
+    lunationVanishScale: number;
+    stationTurnWindowScale: number;
+    stationTurnFlatScale: number;
+    stationTurnClearScale: number;
+    stationMinZoom: number;
+    stationFullZoom: number;
   }>;
   readonly labels: Readonly<{
     startSignOffsetScale: number;
@@ -581,7 +609,9 @@ export function createEphemerisRenderStyle({
   fontUi = DEFAULT_UI_FONT,
   fontSymbols = DEFAULT_SYMBOL_FONT,
   tokens = DEFAULT_EPHEMERIS_RENDER_TOKENS,
+  uiSpacing = NO_UI_TEXT_SPACING,
 }: {
+  uiSpacing?: UiTextSpacing;
   revision?: EphemerisStyleRevision;
   palette?: EphemerisRenderPalette;
   colors?: EphemerisInkColors;
@@ -598,6 +628,7 @@ export function createEphemerisRenderStyle({
     typography: Object.freeze({
       fontUi,
       fontSymbols,
+      uiSpacing,
       ...pick(tokens, [
         "planetFontDivisor", "planetFontMin", "planetFontMax", "headerFontScale", "textFontScale",
         "tableFontScale", "signFontScale", "modalityGlyphScale", "edgeSignFontScale", "startSignFontScale",
@@ -614,6 +645,7 @@ export function createEphemerisRenderStyle({
     markers: pick(tokens, [
       "eventGlyphScale", "eventGlyphMin", "eventGlyphMax", "eventCodeOffsetYMin", "stationLetterOffsetScale", "turnDotScale",
       "lunationDiscScale", "lunationDiscMin", "lunationDiscMax", "eclipseLetterScale",
+      "lunationVanishScale", "stationTurnWindowScale", "stationTurnFlatScale", "stationTurnClearScale", "stationMinZoom", "stationFullZoom",
     ]),
     labels: pick(tokens, [
       "startSignOffsetScale", "startLabelGapScale", "edgeLabelGapScale", "edgeLabelMaxShiftScale", "labelYGapSpaces",
@@ -659,5 +691,6 @@ export function resolveEphemerisRenderStyle(
     ...input,
     colors: resolveEphemerisInkColors(palette, readCss, profileOverrides),
     tokens: resolveEphemerisRenderTokens(readCss, profileOverrides),
+    uiSpacing: input.uiSpacing ?? readUiTextSpacing(readCss),
   });
 }

@@ -335,6 +335,20 @@ def _append_natal_radix_promissor_directions(pds, radix) -> None:
     pds.pds.sort(key=lambda pd: pd.time)
 
 
+def shared_circumambulation_significator(document_id: Optional[str]) -> Optional[dict[str, Any]]:
+    """The circumambulation significator chosen for a radix (the list's drawer
+    and the Graphic Ephemeris lane write it on the owning radix document);
+    None keeps the default Asc."""
+    if not document_id:
+        return None
+    try:
+        from webapp.daemon.workspace_service import workspace_service
+
+        return workspace_service.circumambulation_significator(document_id)
+    except Exception:
+        return None
+
+
 def normalize_custom_significator(spec: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
     if not isinstance(spec, dict):
         return None
@@ -594,7 +608,11 @@ def _primary_direction_session_label(pd, prom_label: str, sig_label: str) -> str
 
 
 def _primary_direction_aspect_index(pd) -> int:
-    sig_aspect = int(pd.sigasp)
+    return _primary_aspect_index(int(pd.promasp), int(pd.sigasp))
+
+
+def _primary_aspect_index(prom_aspect: int, sig_aspect: int) -> int:
+    """The one aspect a PD row names (its session label's aspect)."""
     if sig_aspect in {
         chart.Chart.PARALLEL,
         chart.Chart.CONTRAPARALLEL,
@@ -603,7 +621,7 @@ def _primary_direction_aspect_index(pd) -> int:
     }:
         aspect_index = sig_aspect
     else:
-        aspect_index = int(pd.promasp)
+        aspect_index = prom_aspect
     if aspect_index == chart.Chart.CONJUNCTIO and sig_aspect != chart.Chart.CONJUNCTIO:
         aspect_index = sig_aspect
     return aspect_index
@@ -1157,6 +1175,17 @@ def _meta(options, range_mode: int, direction: int, chrt, title: str) -> dict:
     }
 
 
+def _unavailable_meta(meta: dict, reason: str) -> dict:
+    """A PD or Circumambulation header for a radix without primary directions.
+
+    ``unavailable`` carries the rule's machine token
+    (``primdirs.unsupported_reason``); the view shows its unavailable state
+    for it.  No rows are computed and the global PD options stay untouched.
+    """
+    meta["unavailable"] = reason
+    return meta
+
+
 class _CancelAbort:
     """``primdirs.AbortPD`` view of a request-cancel event."""
 
@@ -1190,6 +1219,84 @@ def _project(
     # An aborted engine run returns partial rows; never shape or send them.
     raise_if_cancelled(cancel)
     return projection["content"]
+
+
+_PD_ANGLE_KEYS = {PrimDir.ASC: "asc", PrimDir.DESC: "dsc", PrimDir.MC: "mc", PrimDir.IC: "ic"}
+_PD_CUSP_KEYS = {
+    PrimDir.HC2: "cusp2", PrimDir.HC3: "cusp3", PrimDir.HC5: "cusp5", PrimDir.HC6: "cusp6",
+    PrimDir.HC8: "cusp8", PrimDir.HC9: "cusp9", PrimDir.HC11: "cusp11", PrimDir.HC12: "cusp12",
+}
+
+
+def _pd_point_semantic_key(point: Any, dynamic_key: Any) -> Optional[str]:
+    """The wheel's semantic key for one PD row point.
+
+    Supported: bodies and nodes, the angles, the intermediate cusps, Fortuna,
+    the prenatal syzygy and dynamic points (Chiron, apogee, Vertex...) by
+    their dynamic key.  Unsupported (``None``): antiscia and contra-antiscia
+    (reflected points, not drawn on the terrestrial rings), terms (sign
+    boundaries, not points) and fixed stars (no ring point on this wheel).
+    """
+    point = int(point)
+    if point == PrimDir.CUSTOMERPD:
+        return str(dynamic_key) if isinstance(dynamic_key, str) and dynamic_key else None
+    if 0 <= point < PrimDir.OFFSANGLES:
+        return export_chart_json.planet_id_from_se_id(point)
+    if point == PrimDir.LOF:
+        return "fortune"
+    if point == PrimDir.SYZ:
+        return "syzygy"
+    return _PD_ANGLE_KEYS.get(point) or _PD_CUSP_KEYS.get(point)
+
+
+def _pd_row_aspect(pd: Any) -> Optional[int]:
+    """A conjunction or aspect row's own aspect type, else ``None``."""
+    kind = getattr(pd, "event_kind", None)
+    if kind == "conjunction":
+        return chart.Chart.CONJUNCTIO
+    if kind != "aspect":
+        return None
+    aspects = {int(pd.promasp), int(pd.sigasp)} - {chart.Chart.CONJUNCTIO, PrimDir.NONE}
+    return aspects.pop() if len(aspects) == 1 else None
+
+
+def pd_list_rows(radix, options) -> "pd_in_chart.PdListRowIndex":
+    """The PD list's single-point conjunction and aspect rows.
+
+    The Directions table's own projection (every arc, Direct and Converse,
+    both domains), so the PDs-in-Chart wheel can never disagree with the
+    list.  Runs on a shallow copy of the radix: the radix-timing switch never
+    touches the live chart, and no Directions lock is taken (callers hold
+    the workspace lock).  Callers cache the result per radix/options revision.
+    """
+    if primdirs.unsupported_reason(radix) is not None:
+        # An untimed radix has no PD list, so its PD chart has no row lines.
+        return pd_in_chart.PdListRowIndex([])
+    chrt = copy.copy(radix)
+    with _temporary_radix_direction_chart(chrt):
+        pds = _project(chrt, options, PrimDirs.RANGEALL, PrimDirs.BOTHDC)
+    rows = []
+    for pd in pds.pds:
+        aspect = _pd_row_aspect(pd)
+        if aspect is None:
+            continue
+        if int(pd.prom2) != PrimDir.NONE or int(getattr(pd, "parallelaxis", 0) or 0):
+            continue
+        prom = _pd_point_semantic_key(pd.prom, getattr(pd, "promdyn", None))
+        sig = _pd_point_semantic_key(pd.sig, getattr(pd, "sigdyn", None))
+        if prom is None or sig is None or prom == sig:
+            continue
+        rows.append(pd_in_chart.PdListRow(
+            prom, sig, aspect, abs(float(pd.arc)), bool(pd.direct),
+            getattr(pd, "converse_kind", None) == PrimDirs.TRADITIONAL_CONVERSE,
+            bool(pd.mundane),
+        ))
+    return pd_in_chart.PdListRowIndex(rows)
+
+
+def zodiacal_conjunctions(radix, options) -> "pd_in_chart.ZodiacalConjunctionIndex":
+    """The PD list's zodiacal conjunction rows for this radix and options."""
+    return pd_list_rows(radix, options).zodiacal_conjunctions()
 
 
 @_row_memoized
@@ -1714,13 +1821,153 @@ def _is_circum_fortune_label(label: Any) -> bool:
     return key in aliases
 
 
-def _participating_planet_glyph(label: Any) -> Optional[str]:
+def _participating_planet_glyph(label: Any, *, planet_id: Optional[int] = None) -> Optional[str]:
     if _is_circum_fortune_label(label):
         return common.common.fortune
-    se_id = _participating_planet_id(label)
+    se_id = planet_id if planet_id is not None else _participating_planet_id(label)
     if se_id is None:
         return None
     return _planet_glyph(se_id)
+
+
+def _circum_participant_planet_id(participant: dict) -> Optional[int]:
+    try:
+        return int(participant.get("planet_id"))
+    except (TypeError, ValueError):
+        return _participating_planet_id(participant.get("planet"))
+
+
+def _circum_timeline_contact(participant: dict) -> Optional[dict]:
+    planet_id = _circum_participant_planet_id(participant)
+    if planet_id is None:
+        return None
+    window = _exact_temporal_window(participant.get("jd"))
+    planet_glyph = _participating_planet_glyph(participant.get("planet"), planet_id=planet_id)
+    aspect_glyph = _aspect_glyph_for_degree(participant.get("aspect"))
+    if window is None or not planet_glyph or not aspect_glyph:
+        return None
+    return {
+        "jd": window["startJdUt"],
+        "planetId": planet_id,
+        "planetGlyph": planet_glyph,
+        "aspectGlyph": aspect_glyph,
+    }
+
+
+def _timeline_parts(parts) -> list[dict[str, Any]]:
+    """A PD cell's display parts without their export identities (the
+    timeline paints and hovers them, it never exports them)."""
+    return [
+        {key: part[key] for key in ("text", "glyph", "color", "colorRole", "marker") if part.get(key) is not None}
+        for part in parts or ()
+        if part.get("text") or part.get("marker")
+    ]
+
+
+def _is_aspect_part(part: dict) -> bool:
+    return str(part.get("colorRole") or "").startswith("--morinus-aspect-")
+
+
+def _circum_significator_id(sig_point: Any, sig_dynamic_key: Any, options) -> Optional[str]:
+    """A PD row's significator in the Circumambulation significator drawer's
+    own ids (`_circumambulation_significator_items`), so the lane can match
+    its releaser; None for a significator the drawer does not offer."""
+    try:
+        point = int(sig_point)
+    except (TypeError, ValueError):
+        return None
+    if point == PrimDir.ASC:
+        return "default:asc"
+    angle = {PrimDir.DESC: "dsc", PrimDir.MC: "mc", PrimDir.IC: "ic"}.get(point)
+    if angle:
+        return "custom:primary:angle:%s" % angle
+    if point == PrimDir.LOF:
+        return "custom:primary:fortune:fortune"
+    cusp = _PD_CUSP_KEYS.get(point)
+    if cusp:
+        return "custom:primary:house:%s" % cusp[len("cusp"):]
+    if point == PrimDir.CUSTOMERPD:
+        if sig_dynamic_key == "chiron":
+            return "custom:primary:planet:%s" % astrology.SE_CHIRON
+        if sig_dynamic_key == "apogee":
+            return "custom:primary:planet:%s" % chart_bodies.apogee_id(options)
+        if sig_dynamic_key == "vertex":
+            return "custom:primary:vertex:vertex"
+        return None
+    planet_id = primdir_planet_id(point)
+    return None if planet_id is None else "custom:primary:planet:%s" % planet_id
+
+
+def _primary_timeline_contact(row: dict, display_options=None) -> Optional[dict]:
+    """One PD list row as a Graphic Ephemeris mark: its exact moment, the
+    glyph pair the timeline paints (the row's aspect and its promissor, in the
+    promissor's radix colour), the row's own cells for the hover flag and the
+    timed opens (MZ, Prom, DC, Sig, Arc, Date, session label) and its
+    significator in the Circumambulation drawer's ids."""
+    fields = row.get("fields") or {}
+    try:
+        jd = float(fields.get("jd"))
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(jd):
+        return None
+    prom_parts = _timeline_parts(fields.get("promParts"))
+    prom_aspect = int(fields.get("promasp", 0))
+    sig_aspect = int(fields.get("sigasp", 0))
+    if prom_aspect == chart.Chart.MIDPOINT or sig_aspect in (chart.Chart.RAPTPAR, chart.Chart.RAPTCONTRAPAR):
+        # Two promissors and no aspect, as the list's Prom cell shows them.
+        glyph = "".join(part["text"] for part in prom_parts if part.get("glyph"))
+        aspect_glyph = ""
+    else:
+        glyph = fields.get("promGlyph") or next(
+            (part["text"] for part in reversed(prom_parts) if part.get("glyph")), "",
+        )
+        aspect_glyph = _aspect_glyph(_primary_aspect_index(prom_aspect, sig_aspect))
+    planet_id = primdir_planet_id(fields.get("prom"))
+    sig_parts = _timeline_parts(fields.get("sigParts"))
+    # The hover flag reads the row as one aspect: promissor, aspect,
+    # significator. The aspect is the one the cells carry (a parallel keeps
+    # the list's own form), else the row's named aspect, the conjunction too;
+    # a rapt parallel's significator cell already reads as its aspect.
+    aspect_part = next((part for part in sig_parts + prom_parts if _is_aspect_part(part)), None)
+    if aspect_part is None and sig_aspect not in (chart.Chart.RAPTPAR, chart.Chart.RAPTCONTRAPAR):
+        index = chart.Chart.CONJUNCTIO if prom_aspect == chart.Chart.MIDPOINT else _primary_aspect_index(prom_aspect, sig_aspect)
+        aspect_part = _timeline_parts([_aspect_display_part(display_options, index)])[0] if _aspect_glyph(index) else None
+    contact: dict[str, Any] = {
+        "jd": jd,
+        "planetId": -1 if planet_id is None else int(planet_id),
+        "planetGlyph": glyph or "",
+        "aspectGlyph": aspect_glyph or "",
+        "direct": bool(fields.get("direct", True)),
+        "pd": {
+            "mz": row.get("mz") or "",
+            "dc": row.get("dc") or "",
+            "promParts": prom_parts,
+            "sigParts": sig_parts,
+            "mundane": bool(fields.get("mundane")),
+            "promPointParts": [part for part in prom_parts if not _is_aspect_part(part)],
+            "sigPointParts": [part for part in sig_parts if not _is_aspect_part(part)],
+            **({"aspectPart": aspect_part} if aspect_part else {}),
+            "prom": row.get("prom") or "",
+            "sig": row.get("sig") or "",
+            "arc": float(fields.get("arc", row.get("arc") or 0.0)),
+            "displayDate": row.get("displayDate") or row.get("date") or "",
+            "sessionLabel": row.get("sessionLabel") or "",
+        },
+    }
+    significator_id = _circum_significator_id(fields.get("sigPoint"), fields.get("sigDynamicKey"), display_options)
+    if significator_id:
+        contact["significatorId"] = significator_id
+    if not glyph:
+        # A promissor without a glyph (an antiscion of an angle, a cusp)
+        # paints its list text instead.
+        contact["planetText"] = row.get("prom") or ""
+    if planet_id is None:
+        if fields.get("promColorRole"):
+            contact["colorRole"] = fields["promColorRole"]
+        if fields.get("promColor"):
+            contact["colorHex"] = fields["promColor"]
+    return contact
 
 
 def _circum_semantic_point(planet_id: Any, fallback_label: Any) -> Optional[dict[str, Any]]:
@@ -2604,6 +2851,14 @@ class DirectionsService:
                 document_id=document_id,
                 options_override=preview_options,
             )
+            unavailable = primdirs.unsupported_reason(radix)
+            if unavailable is not None:
+                title = mtexts.txts.get("PrimaryDirections", "Primary Directions")
+                return {
+                    "name": getattr(radix, "name", name),
+                    "meta": _unavailable_meta(_meta(opts, range_mode, direction, radix, title), unavailable),
+                    "directions": [],
+                }
             if custom_significator is None:
                 custom_significator = self._document_custom_significator(effective_document_id)
             opts, normalized_sig = _options_for_custom_significator(opts, custom_significator)
@@ -2682,6 +2937,17 @@ class DirectionsService:
                 "directions": rows,
             }
 
+    def primary_direction_timeline(self, *, document_id: Optional[str]) -> list[dict]:
+        """Every row of the radix's Primary Directions list, direct and
+        converse, as Graphic Ephemeris marks in date order: the list's own
+        producer and options (promissors, significators, aspects, key, range),
+        so the timeline shows exactly the list's rows. The view filters
+        direct / converse for display; it never refetches for it."""
+        payload = self.primary_directions(document_id=document_id, direction=PrimDirs.BOTHDC)
+        display_options = effective_display_options(chart_snapshot_service.options)
+        contacts = (_primary_timeline_contact(row, display_options) for row in payload.get("directions") or ())
+        return sorted((contact for contact in contacts if contact is not None), key=lambda contact: contact["jd"])
+
     def _resolve_revolution_chart(
         self,
         radix,
@@ -2759,6 +3025,16 @@ class DirectionsService:
                 document_id=document_id,
                 options_override=preview_options,
             )
+            unavailable = primdirs.unsupported_reason(radix)
+            if unavailable is not None:
+                # The radix's own PD list in its return mode: off as a whole
+                # with the radix list, before any return is cast.
+                title = (mtexts.txts.get("MonthlyDirections", "Monthly Directions")
+                         if str(return_kind).lower() == "lunar"
+                         else mtexts.txts.get("AnnualDirections", "Annual Directions"))
+                meta = _unavailable_meta(_meta(opts, range_mode, direction, radix, title), unavailable)
+                meta["returnKind"] = "lunar" if str(return_kind).lower() == "lunar" else "solar"
+                return {"name": getattr(radix, "name", name), "meta": meta, "directions": []}
             if custom_significator is None:
                 custom_significator = self._document_custom_significator(effective_document_id)
             opts, normalized_sig = _options_for_custom_significator(opts, custom_significator)
@@ -3730,6 +4006,38 @@ class CircumambulationService:
 
         return items
 
+    @staticmethod
+    def _unavailable_payload(radix, name: str, opts, *, use_exact_oa: bool, max_age: int, mode: str, reason: str) -> dict:
+        """Circumambulations of a radix without primary directions: the
+        header only, flagged unavailable (every mode, before any return is
+        cast)."""
+        normalized_mode = str(mode or "radix").lower()
+        normalized_mode = (
+            "sr" if normalized_mode in {"sr", "solar", "annual", "revolution"}
+            else "lr" if normalized_mode in {"lr", "lunar", "monthly"}
+            else "radix"
+        )
+        title_key = {
+            "sr": "AnnualCircumambulations",
+            "lr": "MonthlyCircumambulations",
+        }.get(normalized_mode, "Circumambulations")
+        meta = {
+            "title": mtexts.txts.get(title_key, title_key),
+            "useExactOa": bool(use_exact_oa),
+            "system": _system_label(opts),
+            "key": _key_label(opts),
+            "maxAge": int(max_age),
+            "mode": normalized_mode,
+            "columns": [mtexts.txts.get("Degree", "Degree"), mtexts.txts.get("TermLord", "Term Lord"),
+                        mtexts.txts.get("Participator", "Participator"), mtexts.txts.get("Age", "Age"),
+                        mtexts.txts.get("Date", "Date")],
+        }
+        return {
+            "name": getattr(radix, "name", name),
+            "meta": _unavailable_meta(meta, reason),
+            "directions": [],
+        }
+
     def circumambulations(
         self,
         *,
@@ -3745,6 +4053,7 @@ class CircumambulationService:
         custom_significator: Optional[dict[str, Any]] = None,
         promissor_profile: Optional[int] = None,
         include_temporal: bool = False,
+        compact_timeline: bool = False,
     ) -> dict:
         with self._lock:
             radix, opts, effective_document_id = directions_service._load_radix_context(
@@ -3752,8 +4061,19 @@ class CircumambulationService:
                 name,
                 document_id=document_id,
             )
+            unavailable = primdirs.unsupported_reason(radix)
+            if unavailable is not None:
+                if compact_timeline:
+                    return {"periods": [], "contacts": []}
+                return self._unavailable_payload(
+                    radix, name, opts,
+                    use_exact_oa=use_exact_oa, max_age=max_age, mode=mode, reason=unavailable,
+                )
             if custom_significator is None:
-                custom_significator = directions_service._document_custom_significator(effective_document_id)
+                custom_significator = (
+                    directions_service._document_custom_significator(effective_document_id)
+                    or shared_circumambulation_significator(effective_document_id)
+                )
             normalized_sig = normalize_custom_significator(custom_significator)
             source_chart = radix
             return_label = None
@@ -3813,6 +4133,23 @@ class CircumambulationService:
                     promissor_profile=normalized_promissor_profile,
                 )
             rows = projection.get("content") or []
+            if compact_timeline:
+                return {
+                    # The significator choices and the current one, as the list's drawer offers them.
+                    "significators": self._circumambulation_significator_items(
+                        pd_in_chart.radix_in_pd_houses(source_chart, opts)
+                    ),
+                    "customSignificator": normalized_sig,
+                    "periods": [
+                        (row.get("jd_start"), row.get("jd_end"), row.get("term_ruler_pid"))
+                        for row in rows
+                    ],
+                    "contacts": sorted(
+                        (contact for row in rows for participant in (row.get("participating") or [])
+                         if (contact := _circum_timeline_contact(participant)) is not None),
+                        key=lambda contact: contact["jd"],
+                    ),
+                }
             display_options = effective_display_options(opts)
             serialized = [
                 self._serialize_row(
@@ -3915,10 +4252,7 @@ class CircumambulationService:
         participating = []
         term_ruler_label = _body_label(row.get("term_ruler_pid"))
         for p in row.get("participating") or []:
-            try:
-                pid = int(p.get("planet_id"))
-            except (TypeError, ValueError):
-                pid = _participating_planet_id(p.get("planet"))
+            pid = _circum_participant_planet_id(p)
             part_age = None
             if p.get("years") is not None:
                 part_age = float(p["years"]) + float(age_offset)
@@ -3941,7 +4275,7 @@ class CircumambulationService:
                 ),
                 "source": p.get("source") or "return",
                 "sourceMarker": p.get("source_marker"),
-                "planetGlyph": _participating_planet_glyph(p.get("planet")),
+                "planetGlyph": _participating_planet_glyph(p.get("planet"), planet_id=pid),
                 "planetColor": _rgb_css(
                     _planet_color(source_chart, opts, pid)
                     if pid is not None

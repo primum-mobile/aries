@@ -54,6 +54,24 @@ def _point_id(prom: int):
     return None
 
 
+def _contact(arc, pd):
+    """The rete contact a PD entry makes, or None: a direct conjunction of a
+    chart point to an angle or house cusp."""
+    if not getattr(pd, "direct", True):
+        return None
+    if int(getattr(pd, "promasp", chart.Chart.CONJUNCTIO)) != chart.Chart.CONJUNCTIO:
+        return None
+    if int(getattr(pd, "sigasp", chart.Chart.CONJUNCTIO)) != chart.Chart.CONJUNCTIO:
+        return None
+    if int(getattr(pd, "prom2", PrimDir.NONE)) != PrimDir.NONE:
+        return None  # midpoint promissors have no single rete point
+    point_id = _point_id(int(pd.prom))
+    target = _target(int(pd.sig))
+    if point_id is None or target is None:
+        return None
+    return {"pointId": point_id, "point": "body" if pd.mundane else "ecliptic", "target": target}
+
+
 def rete_contacts(entries, delta_deg: float, years_per_degree: float) -> list[dict]:
     """Direct conjunction directions to angles and cusps within the orb of
     ``delta_deg``; ``entries`` is the stepper's arc-sorted [(arc, pd), ..]."""
@@ -67,22 +85,20 @@ def rete_contacts(entries, delta_deg: float, years_per_degree: float) -> list[di
             continue
         if offset > orb:
             break
-        if not getattr(pd, "direct", True):
-            continue
-        if int(getattr(pd, "promasp", chart.Chart.CONJUNCTIO)) != chart.Chart.CONJUNCTIO:
-            continue
-        if int(getattr(pd, "sigasp", chart.Chart.CONJUNCTIO)) != chart.Chart.CONJUNCTIO:
-            continue
-        if int(getattr(pd, "prom2", PrimDir.NONE)) != PrimDir.NONE:
-            continue  # midpoint promissors have no single rete point
-        point_id = _point_id(int(pd.prom))
-        target = _target(int(pd.sig))
-        if point_id is None or target is None:
-            continue
-        out.append({
-            "pointId": point_id,
-            "point": "body" if pd.mundane else "ecliptic",
-            "target": target,
-            "arcToExact": round(offset, 8),
-        })
+        contact = _contact(arc, pd)
+        if contact is not None:
+            out.append({**contact, "arcToExact": round(offset, 8)})
+    return out
+
+
+def rete_contact_arcs(entries) -> list[dict]:
+    """Every rete contact of the stepper's PD list with its exact arc: the
+    arc-independent table a turning rete reads its live contacts from (the
+    view previews a drag locally and lights each contact within the orb of
+    the arc it shows)."""
+    out = []
+    for arc, pd in entries or ():
+        contact = _contact(arc, pd)
+        if contact is not None:
+            out.append({**contact, "arc": round(float(arc), 8)})
     return out

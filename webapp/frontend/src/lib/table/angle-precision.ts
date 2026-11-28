@@ -16,9 +16,11 @@ export function formatTableAngleText(
       ? text.replace(/^(\s?\d{1,2}:\d{2}):\d{2}$/, `$1${omission}`)
       : text.replace(/^(\s?\d{1,2}):\d{2}(?::\d{2})?$/, omission ? `$1:${omission}` : "$1");
   }
-  return precision === "minutes"
+  const compact = precision === "minutes"
     ? text.replace(/(°\s*\d{1,2}\s*['′’])\s*\d{1,2}\s*["″]/g, `$1${omission}`)
     : text.replace(/°\s*\d{1,2}\s*['′’](?:\s*\d{1,2}\s*["″])?/g, `°${omission}`);
+  // A negative value that rounds to zero at this precision is zero, not "-00°00′".
+  return compact.replace(/^(\s*)[-−](?=0+°(?:\s*0{1,2}\s*['′’])?(?:\D|$))/, "$1");
 }
 
 export function formatTableDegrees(value: number, precision: InspectorSpeculumPrecision): string {

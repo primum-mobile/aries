@@ -14,12 +14,7 @@ import {
 import type { ListFollowPolicy } from "@/lib/list-follow-policy";
 import { useT, type TFunc } from "@/lib/i18n/i18n";
 import { useDaemonWorkspaceStore } from "@/stores/daemon-workspace-store";
-import {
-  flushSidebarListPreferenceWrites,
-  useWorkspaceStore,
-  type TimeLordTableId,
-  type VimshottariPreferences,
-} from "@/stores/workspace-store";
+import type { TimeLordTableId } from "@/stores/workspace-store";
 import { TimeLordTableView } from "./time-lord-table-view";
 import { buildTableExportDocument } from "./table-pdf-export";
 import { TextExportActions } from "./text-export-actions";
@@ -70,9 +65,6 @@ export function TimeLordPaneView({
   onClose,
 }: Props) {
   const t = useT();
-  const setVimshottariPreferences = useWorkspaceStore(
-    (state) => state.setVimshottariPreferences,
-  );
   const lastSessionChange = useDaemonWorkspaceStore((s) => s.lastSessionChange);
   const lastOptionsChange = useDaemonWorkspaceStore((s) => s.lastRetainedDataOptionsChange);
   const settledFocusDatetime = useStepSettledValue(focusDatetime ?? null);
@@ -90,26 +82,40 @@ export function TimeLordPaneView({
     reportTemporalLens({ binding: temporalTimeLordBinding(capabilities.bindings) });
   }, [payload, reportTemporalLens]);
 
+  const bindingCommandsRef = React.useRef(0);
   const updateBinding = React.useCallback(
     async (binding: Record<string, unknown>) => {
-      await refreshPayload(() => workspaceUpdateTableBinding(documentId, binding, tableId));
+      bindingCommandsRef.current += 1;
+      try {
+        await refreshPayload(() => workspaceUpdateTableBinding(documentId, binding, tableId));
+      } finally {
+        bindingCommandsRef.current -= 1;
+      }
     },
     [documentId, refreshPayload, tableId],
   );
+
+  // The zodiacal releasing start sign is shared with the Graphic Ephemeris
+  // lane menu: a change written there (the daemon's documents event) reloads
+  // this list once, unless its own command is already reloading it. Shared
+  // Time Lord options reach the list through its options refresh.
+  const sharedLaneBinding = useDaemonWorkspaceStore((s) => {
+    if (tableId !== "zodiacal_releasing") return "null";
+    const doc = s.documents.find((item) => item.documentId === documentId);
+    return JSON.stringify(doc?.zodiacalReleasingPeriodBinding ?? null);
+  });
+  const seenLaneBindingRef = React.useRef(sharedLaneBinding);
+  React.useEffect(() => {
+    if (seenLaneBindingRef.current === sharedLaneBinding) return;
+    seenLaneBindingRef.current = sharedLaneBinding;
+    if (bindingCommandsRef.current === 0) void refreshPayload();
+  }, [refreshPayload, sharedLaneBinding]);
 
   const updateOptions = React.useCallback(
     async (patch: OptionsPatch) => {
       await refreshPayload(() => patchOptions(patch));
     },
     [refreshPayload],
-  );
-
-  const updateVimshottariPreferences = React.useCallback(
-    async (patch: Partial<VimshottariPreferences>) => {
-      setVimshottariPreferences(patch);
-      await flushSidebarListPreferenceWrites();
-    },
-    [setVimshottariPreferences],
   );
 
   const label = timeLordLabel(tableId, t);
@@ -186,7 +192,6 @@ export function TimeLordPaneView({
         payload={payload}
         onBindingChange={updateBinding}
         onOptionsChange={updateOptions}
-        onVimshottariPreferencesChange={updateVimshottariPreferences}
       />
     </RetainedPaneShell>
   );

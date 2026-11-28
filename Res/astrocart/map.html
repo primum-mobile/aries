@@ -1854,7 +1854,7 @@
       let opacity = settings.referenceSignOpacity;
       let haloWidth = settings.referenceSignHaloWidth;
       let color = settings.referenceZodiacGridColor;
-      let font = "'Morinus', serif";
+      let font = mapSymbolFont();
       if (isHouseNumber) {
         text = String(properties.label || properties.house || '');
         size = settings.referencePoleHouseSize;
@@ -3128,6 +3128,46 @@
     postToParent({ type: 'perf', reason: reason || 'snapshot', state: getPerfState() });
   }
 
+  // Gesture frame record: while the host's speed log is on (it sends
+  // aries.setFrameRecord), the user's camera gestures go up so the host's
+  // recorder (webapp/frontend/src/lib/graphics/frame-record.ts) times their
+  // frames. Event times travel on the epoch clock (timeOrigin + timeStamp).
+  // var, not let: the render handler can run before this line on reload.
+  var frameRecordOn = false;
+  var frameRecordDragging = false;
+  function frameRecordConfig(kind) {
+    const zoom = map ? Math.max(0, Math.round(map.getZoom())) : 0;
+    return kind + ' ' + (selectedProjection === 'globe' ? 'globe' : 'mercator') + ' z' + zoom;
+  }
+  function wireFrameRecord(target) {
+    target.addEventListener('pointerdown', (event) => {
+      if (!frameRecordOn || event.button !== 0) return;
+      frameRecordDragging = true;
+      postToParent({ type: 'frame-record', op: 'begin', config: frameRecordConfig('pan') });
+    }, true);
+    window.addEventListener('pointermove', (event) => {
+      if (!frameRecordOn || !frameRecordDragging) return;
+      postToParent({ type: 'frame-record', op: 'input', at: performance.timeOrigin + event.timeStamp });
+    }, true);
+    const release = () => {
+      if (!frameRecordDragging) return;
+      frameRecordDragging = false;
+      if (frameRecordOn) postToParent({ type: 'frame-record', op: 'end' });
+    };
+    window.addEventListener('pointerup', release, true);
+    window.addEventListener('pointercancel', release, true);
+    target.addEventListener('wheel', (event) => {
+      if (!frameRecordOn) return;
+      postToParent({
+        type: 'frame-record', op: 'input', config: frameRecordConfig('zoom'),
+        at: performance.timeOrigin + event.timeStamp,
+      });
+    }, { capture: true, passive: true });
+  }
+  function postFrameRecordPaint() {
+    if (frameRecordOn && activeMapMotionPhases.size > 0) postToParent({ type: 'frame-record', op: 'paint' });
+  }
+
   // Calibrated empirically on an M2 MacBook (1920×1080 logical), ~1040 px
   // map panel: at zoom 2.7 the visual sphere ≈ 1040 px, giving the scaling
   // relation  diameter_px ≈ 160 · 2^z  (not 256·2^z — MapLibre's globe
@@ -3473,6 +3513,7 @@
     map.on('render', () => {
       if (ACG_PERF_MODE) recordRenderFrame();
       renderPolarOverlay();
+      postFrameRecordPaint();
     });
     map.on('movestart', () => {
       mapRuler?.setParanHover(false);
@@ -3505,6 +3546,7 @@
       if (motionSettled) postPerfSnapshot('zoomend');
       if (motionSettled) scheduleCurveRefinement();
     });
+    wireFrameRecord(map.getCanvasContainer());
     wireControlsOnce();
     setStatus('map ready');
   }
@@ -3918,7 +3960,7 @@
       print ? PRINT_ATLAS_LABEL_COLOR : t.labelColor,
       print ? PRINT_ATLAS_OVERLAY_HALO : t.labelHalo,
       s.labelHaloOn ? s.labelHaloWidth : 0,
-      acgChipToken('--chrome-font-symbols', "'Morinus', serif"),
+      mapSymbolFont(),
     ].join(ACG_CHIP_SEPARATOR) + ACG_CHIP_SEPARATOR;
   }
 
@@ -3963,11 +4005,7 @@
       const drawn = drawAcgInlineGlyphImage(id, pixelRatio);
       if (drawn) targetMap.addImage(id, drawn.image, drawn.options);
     };
-    if (document.fonts && !document.fonts.check('12px Morinus')) {
-      document.fonts.load('12px Morinus').then(install, install);
-      return;
-    }
-    install();
+    whenMapSymbolFontReady(install);
   }
 
   function acgZenithLabelExpression() {
@@ -3997,6 +4035,35 @@
   // Chips wear the map chrome (the zoom, projection and legend controls):
   // chrome background, chrome hairline, chrome text. Only the glyph carries
   // the point's colour. Tokens live on body, where the style profile sets them.
+  // Glyphs follow the app's glyph stack (host chrome.fontSymbols: glyph sets
+  // first, Morinus last). Sample text covers every planet and zodiac slot so
+  // unicode-range glyph-set faces load too; the default sample matches none.
+  const MAP_SYMBOL_FONT_FALLBACK = "'Morinus', serif";
+  const MAP_SYMBOL_SAMPLE = 'ABCDEFGHIJKL6789}abcdefghijklmnopqrstuvwx';
+  function mapSymbolFont() {
+    return acgChipToken('--chrome-font-symbols', MAP_SYMBOL_FONT_FALLBACK);
+  }
+
+  // Resolves once faces the host has handed over are registered and every
+  // face the stack names for the glyph slots is loaded.
+  function mapSymbolFontLoaded(spec) {
+    const pending = Promise.allSettled(Array.from(pendingUiFontFaceLoads || []));
+    if (!document.fonts || !document.fonts.load) return pending;
+    return pending.then(() => document.fonts.load(spec, MAP_SYMBOL_SAMPLE));
+  }
+
+  // Glyph images are cached by id, so draw only once the real faces are ready;
+  // a fallback font would bake wrong shapes into the cache.
+  function whenMapSymbolFontReady(callback) {
+    const spec = `12px ${mapSymbolFont()}`;
+    if (!(pendingUiFontFaceLoads && pendingUiFontFaceLoads.size)
+      && (!document.fonts || document.fonts.check(spec, MAP_SYMBOL_SAMPLE))) {
+      callback();
+      return;
+    }
+    mapSymbolFontLoaded(spec).then(callback, callback);
+  }
+
   function acgChipToken(name, fallback) {
     try {
       const value = getComputedStyle(document.body).getPropertyValue(name).trim();
@@ -4012,7 +4079,7 @@
       border: print ? 'rgba(0,0,0,0.12)' : acgChipToken('--chrome-border', 'rgba(255,255,255,0.10)'),
       radius: acgChipToken('--chrome-panel-radius', '6px'),
       fontUi: acgChipToken('--chrome-font-ui', 'sans-serif'),
-      fontSymbols: acgChipToken('--chrome-font-symbols', "'Morinus', serif"),
+      fontSymbols: mapSymbolFont(),
     };
   }
 
@@ -4254,11 +4321,7 @@
   // switched on once the Morinus face is ready; a fallback font would bake
   // wrong shapes into the image cache.
   function whenAcgChipFontsReady(callback) {
-    if (!document.fonts || document.fonts.check('12px Morinus')) {
-      callback();
-      return;
-    }
-    document.fonts.load('12px Morinus').then(callback, callback);
+    whenMapSymbolFontReady(callback);
   }
 
   function acgChipOpacity(sourceLayerId, settings) {
@@ -5245,7 +5308,7 @@
   function ensureReferenceSignFont(size) {
     if (referenceSignFontReady) return true;
     if (!referenceSignFontPromise) {
-      referenceSignFontPromise = document.fonts.load(`${Math.max(12, size)}px 'Morinus'`, 'a')
+      referenceSignFontPromise = mapSymbolFontLoaded(`${Math.max(12, size)}px ${mapSymbolFont()}`)
         .then(() => {
           referenceSignFontReady = true;
           syncReferenceLabelMarkers();
@@ -7401,7 +7464,7 @@
       context.globalAlpha = settings.labelOpacity * layerOpacity;
       context.textAlign = 'left';
       if (glyph) {
-        context.font = `${Math.max(10, settings.labelSize * 1.2)}px 'Morinus', serif`;
+        context.font = `${Math.max(10, settings.labelSize * 1.2)}px ${mapSymbolFont()}`;
         context.strokeStyle = tokens.labelHalo;
         context.lineWidth = settings.labelHaloOn ? settings.labelHaloWidth * 2 : 0;
         if (context.lineWidth) context.strokeText(glyph, labelX, labelY);
@@ -7974,6 +8037,7 @@
   // The host app's UI font (chrome.fontUi) may name bundled or user-uploaded
   // faces this page cannot fetch itself; the host sends their bytes.
   var registeredUiFontFaces = new Set();
+  var pendingUiFontFaceLoads = new Set();
   function registerUiFontFaces(faces) {
     if (!Array.isArray(faces) || typeof FontFace !== 'function') return;
     for (const face of faces) {
@@ -7989,12 +8053,14 @@
       registeredUiFontFaces.add(key);
       try {
         const fontFace = new FontFace(face.family, face.data, descriptors);
-        fontFace.load()
+        const loading = fontFace.load()
           .then((loaded) => {
             document.fonts.add(loaded);
             scheduleTopControlsReport();
           })
-          .catch(() => registeredUiFontFaces.delete(key));
+          .catch(() => registeredUiFontFaces.delete(key))
+          .finally(() => pendingUiFontFaceLoads.delete(loading));
+        pendingUiFontFaceLoads.add(loading);
       } catch (_) {
         registeredUiFontFaces.delete(key);
       }
@@ -9378,6 +9444,9 @@
             postToParent({ type: 'navigation-blur' });
           }
           chartKeyboardNavigationEnabled = !!data.enabled;
+          break;
+        case 'aries.setFrameRecord':
+          frameRecordOn = !!data.enabled;
           break;
         case 'aries.setData':
           if (typeof acg.setData === 'function') acg.setData(data.payload);

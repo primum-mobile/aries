@@ -5,6 +5,7 @@
 
 import { WHEEL_RIM_LIMIT_DEFAULT } from "@/lib/chart/outer-glyph-lane";
 import { useT } from "@/lib/i18n/i18n";
+import { DevPanel } from "./dev-panel";
 import { useWheelFrameTuneStore, type WheelFrameTune } from "@/stores/wheel-frame-tune-store";
 
 /**
@@ -13,6 +14,14 @@ import { useWheelFrameTuneStore, type WheelFrameTune } from "@/stores/wheel-fram
  * WHEEL_RIM_LIMIT_DEFAULT; double-click a slider for its default.
  */
 export function WheelFrameTuner() {
+  return (
+    <DevPanel id="wheelFrame" titleKey="chart.frameTuner.title">
+      <WheelFrameTunerBody />
+    </DevPanel>
+  );
+}
+
+function WheelFrameTunerBody() {
   const t = useT();
   const tune = useWheelFrameTuneStore((state) => state.tune);
   const setTune = useWheelFrameTuneStore((state) => state.set);
@@ -34,12 +43,7 @@ export function WheelFrameTuner() {
     </label>
   );
   return (
-    <div
-      className="absolute right-[var(--aries-control-padding-x)] bottom-[var(--aries-control-padding-x)] z-20 flex w-72 flex-col gap-1 rounded-[var(--aries-radius-popover)] bg-[var(--aries-popover-background)] p-2 font-mono text-[length:var(--aries-font-size-small)] text-[color:var(--aries-popover-text)] shadow-md ring-1 ring-foreground/10"
-      onPointerDown={(e) => e.stopPropagation()}
-      onContextMenu={(e) => e.stopPropagation()}
-    >
-      <span>{t("chart.frameTuner.title")}</span>
+    <>
       {slider("height", "chart.frameTuner.height")}
       {slider("width", "chart.frameTuner.width")}
       <button
@@ -49,6 +53,6 @@ export function WheelFrameTuner() {
       >
         {t("chart.frameTuner.reset")}
       </button>
-    </div>
+    </>
   );
 }

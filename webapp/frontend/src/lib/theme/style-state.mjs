@@ -13,6 +13,20 @@ export function replaceThemeTokens(root, tokens) {
   root.dataset.themeTokens = JSON.stringify(Object.keys(tokens));
 }
 
+/** App-wide glyph sets (Application > Glyphs); absent from older cached payloads. */
+function normalizeGlyphSets(value) {
+  if (!value || typeof value !== "object") return null;
+  const { selected, available } = value;
+  if (!selected || typeof selected !== "object" || !Array.isArray(available)) return null;
+  if (typeof selected.planets !== "string" || typeof selected.zodiac !== "string") return null;
+  return {
+    selected: { planets: selected.planets, zodiac: selected.zodiac },
+    available: available.filter((entry) =>
+      entry && typeof entry === "object" && typeof entry.id === "string"
+      && (entry.kind === "planets" || entry.kind === "zodiac")),
+  };
+}
+
 /** Normalize both current ThemeState and the pre-style-schema cached payload. */
 export function normalizeThemeState(value) {
   if (!value || typeof value !== "object") return null;
@@ -37,6 +51,10 @@ export function normalizeThemeState(value) {
       ? candidate.inspectorTextSize : "normal",
     inspectorSpeculumPrecision: ["degrees", "minutes", "seconds"].includes(candidate.inspectorSpeculumPrecision)
       ? candidate.inspectorSpeculumPrecision : "seconds",
+    tableFont: candidate.tableFont === "mono" ? "mono" : "standard",
+    // The shared rectification step (seconds), PD strip and Graphic Ephemeris Rect.
+    ...([1, 5, 10, 60, 300, 600].includes(candidate.rectificationStepSeconds)
+      ? { rectificationStepSeconds: candidate.rectificationStepSeconds } : {}),
     schemaVersion:
       typeof candidate.schemaVersion === "number" ? candidate.schemaVersion : 1,
     version: candidate.version,
@@ -51,6 +69,10 @@ export function normalizeThemeState(value) {
         : candidate.paletteHash,
     appTokens: candidate.appTokens,
     chartPalette: candidate.chartPalette,
+    ...(typeof candidate.uiTypefaceDefault === "string"
+      ? { uiTypefaceDefault: candidate.uiTypefaceDefault } : {}),
+    ...(normalizeGlyphSets(candidate.glyphSets)
+      ? { glyphSets: normalizeGlyphSets(candidate.glyphSets) } : {}),
     activeProfile:
       candidate.activeProfile && typeof candidate.activeProfile === "object"
         ? candidate.activeProfile

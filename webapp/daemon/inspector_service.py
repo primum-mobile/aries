@@ -74,6 +74,7 @@ import interchartaspects
 import mtexts
 import planets
 import radixsignals
+import untimed_chart
 import util
 from webapp.daemon import term_inspector
 from webapp.daemon import decan_inspector
@@ -181,6 +182,9 @@ def _motion_marker(chrt, body_id, speed_lon, options, has_partner):
 
 
 def _house_index(chrt, lon, options):
+    # Birth time unknown: no house position of any point (untimed_chart).
+    if untimed_chart.point_unsupported_reason(chrt, "house"):
+        return None
     try:
         return int(chrt.houses.getHousePos(lon, options, False)) + 1
     except Exception:
@@ -218,22 +222,37 @@ def _planet_region(chrt, partner_chart, options, body_id, chart_role="primary"):
     return {"kind": "planet", "object_id": int(body_id), "chart_role": chart_role, "data": data}
 
 
-def _declination_region(chrt, options, object_id: str):
+def _declination_region(chrt, options, object_id: str, partner_chart=None):
     """Chart dashboard declination hover: ``seId`` lists that body's
     parallels and contraparallels in orb; ``seId:partner`` one pair (a grid
-    cell's parallel mark). Same engine flags as the grid marks."""
+    cell's parallel mark); ``interchart:seId:partner`` a biwheel cross-grid
+    pair, inner body against the outer chart's body. Same engine flags as the
+    grid marks."""
     from . import chart_dashboard, tables_service
 
     parts = str(object_id).split(":")
+    interchart = parts[0] == "interchart"
+    if interchart:
+        parts = parts[1:]
+        if len(parts) != 2:
+            raise SystemExit(f"malformed declination objectId {object_id!r}")
+        if partner_chart is None:
+            raise SystemExit("interchart declination hover requires comparison chart")
     try:
         body_id = int(parts[0])
         partner = int(parts[1]) if len(parts) > 1 else None
     except ValueError as exc:
         raise SystemExit(f"malformed declination objectId {object_id!r}") from exc
-    body_ids = [entry["planet"] for entry in tables_service._aspects(
-        chrt, tables_service.effective_display_options(options), planet_matrix_only=True,
-    )["planets"]]
-    contacts = chart_dashboard.declination_contacts(chrt, body_ids, body_id, partner).get(body_id, [])
+    if interchart:
+        contacts = [
+            {"partner": int(b), "kind": kind, "orb": float(orb)}
+            for _a, b, kind, orb in chart_dashboard.cross_declination_contacts(chrt, partner_chart, [body_id], [partner])
+        ]
+    else:
+        body_ids = [entry["planet"] for entry in tables_service._aspects(
+            chrt, tables_service.effective_display_options(options), planet_matrix_only=True,
+        )["planets"]]
+        contacts = chart_dashboard.declination_contacts(chrt, body_ids, body_id, partner).get(body_id, [])
     colour = _body_colour(chrt, body_id, options)
     from .display_palette import chart_body_color_role
 
@@ -904,6 +923,46 @@ def _aspect_endpoint_orbs(chrt, key, aspect_type):
     return 0.0
 
 
+# Aspect endpoint key -> untimed_chart point family (angles, Lots, Vertex and
+# house cusps of an untimed chart are unsupported endpoints).
+_ASPECT_KEY_FAMILIES = {
+    "asc": "asc", "mc": "mc", "dc": "dsc", "dsc": "dsc", "desc": "dsc", "ic": "ic",
+    "fortune": "fortune", "vertex": "vertex",
+}
+
+
+def _aspect_key_unsupported_reason(chrt, key):
+    """``UNSUPPORTED_REASON`` when aspect endpoint *key* is an unsupported
+    point of *chrt* (birth time unknown), else None."""
+    key = str(key or "")
+    family = _ASPECT_KEY_FAMILIES.get(key.lower())
+    if family is None and _aspect_cusp_lon(chrt, key) is not None:
+        family = "cusp"
+    if family is None:
+        return None
+    return untimed_chart.point_unsupported_reason(chrt, family)
+
+
+def _aspect_unsupported_reason(chrt, partner_chart, object_id):
+    """Untimed reason for an aspect region whose endpoint is an unsupported
+    point: same-chart keys answer for *chrt*; an interchart region's outer key
+    answers for *partner_chart* (a transit's own angles stay supported)."""
+    text = str(object_id)
+    if text.startswith("interchart:"):
+        parts = text.split(":")
+        if len(parts) != 4:
+            return None
+        return (
+            _aspect_key_unsupported_reason(chrt, parts[1])
+            or (_aspect_key_unsupported_reason(partner_chart, parts[2]) if partner_chart is not None else None)
+        )
+    try:
+        p1_key, p2_key, _type = _parse_aspect_object_id(text)
+    except SystemExit:
+        return None
+    return _aspect_key_unsupported_reason(chrt, p1_key) or _aspect_key_unsupported_reason(chrt, p2_key)
+
+
 def _aspect_from_region_type(chrt, p1_key, p2_key, aspect_type):
     try:
         aspect_type = int(aspect_type)
@@ -1198,6 +1257,16 @@ def _apply_multiwheel_payload_title(
     return payload
 
 
+# Region kinds that can sit on the outer ring (resolved against the comparison
+# chart with the radix as partner, see ``_build_region``).
+_OUTER_RING_KINDS = frozenset((
+    "planet", "vertex", "fortune", "syzygy", "eclipse", "angle", "house", "secondary_ring",
+))
+
+# Region kind -> untimed_chart point family (birth time unknown).
+_UNTIMED_REGION_FAMILIES = {"vertex": "vertex", "fortune": "fortune", "house": "cusp"}
+
+
 class InspectorService:
     """Rebuilds the hovered chart and returns chartinspector.build_payload(...)."""
 
@@ -1442,15 +1511,44 @@ class InspectorService:
         payload = _apply_multiwheel_payload_title(payload, region, ring_context)
         return ascensional_inspector.decorate(payload, coordinate_context, compact=True)
 
+    def region_unsupported_reason(
+        self, chrt, partner_chart, kind: str, object_id: str, chart_role: str = "primary",
+    ) -> Optional[str]:
+        """``untimed_chart.UNSUPPORTED_REASON`` when the hovered region is an
+        unsupported point of its own chart (birth time unknown: angles, Vertex,
+        Fortune, Lots, house cusps, or an aspect to one of them), else None.
+        Resolves the ring exactly as ``_build_region`` does, so a transit
+        ring's own angles over an untimed radix stay inspectable."""
+        if chart_role == "outer" and partner_chart is not None and kind in _OUTER_RING_KINDS:
+            chrt, partner_chart = partner_chart, chrt
+        if kind == "aspect":
+            return _aspect_unsupported_reason(chrt, partner_chart, object_id)
+        family = _UNTIMED_REGION_FAMILIES.get(kind)
+        if kind == "planet":
+            try:
+                family = "vertex" if int(object_id) == common.CHART_OBJECT_VERTEX else None
+            except (TypeError, ValueError):
+                family = None
+        elif kind == "angle":
+            family = _ASPECT_KEY_FAMILIES.get(str(object_id).lower(), "asc")
+        elif kind == "secondary_ring":
+            raw_family = str(object_id).split("|", 1)[0]
+            family = "lot" if _RING_FAMILY_MAP.get(raw_family) == "lot" else None
+        if family is None:
+            return None
+        return untimed_chart.point_unsupported_reason(chrt, family)
+
     def _build_region(self, chrt, partner_chart, options, kind: str, object_id: str, chart_role: str = "primary"):
+        reason = self.region_unsupported_reason(chrt, partner_chart, kind, object_id, chart_role)
+        if reason is not None:
+            # Same 404 contract as a point the chart does not carry.
+            raise SystemExit(f"{kind} {object_id} unsupported: {reason}")
         # OUTER-ring body → resolve against the comparison chart, with the radix
         # as the partner. graphchart does this exact swap (partner_chart =
         # self.chart if outer else self.chart2, graphchart.py:2157-2159). Only the
         # body kinds plus role-bearing secondary-ring labels can sit on the
         # outer ring, including cusp targets; sign / aspect stay primary.
-        if chart_role == "outer" and partner_chart is not None and kind in (
-            "planet", "vertex", "fortune", "syzygy", "eclipse", "angle", "house", "secondary_ring",
-        ):
+        if chart_role == "outer" and partner_chart is not None and kind in _OUTER_RING_KINDS:
             chrt, partner_chart = partner_chart, chrt
         if kind == "planet":
             return _planet_region(chrt, partner_chart, options, int(object_id), chart_role)
@@ -1487,7 +1585,7 @@ class InspectorService:
         if kind == "drishti":
             return _drishti_region(chrt, options, str(object_id))
         if kind == "declination":
-            return _declination_region(chrt, options, str(object_id))
+            return _declination_region(chrt, options, str(object_id), partner_chart)
         # Unknown kind → build_payload returns the empty-state payload.
         return {"kind": kind, "object_id": object_id, "chart_role": "primary", "data": {}}
 

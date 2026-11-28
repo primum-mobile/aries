@@ -33,6 +33,7 @@ equatorial frame with no house division in Christen's form.
 """
 from __future__ import annotations
 
+import functools
 import json
 import math
 import os
@@ -330,7 +331,10 @@ def _point_objects(chrt, opts, eramc: float, lat: float) -> list[dict[str, Any]]
             glyph_font="text" if entry.get("glyphFont") == "text" else "symbol",
             label=entry.get("label"),
             color=entry.get("color"),
-            extra=_hover(entry.get("label") or entry.get("glyph"), entry["longitude"]),
+            # The chart-zodiac degree, as the Lot's: a step ships the point's
+            # moving fields only (astrolabe_rete_facts.CHART_TIME_CONTRACT).
+            extra={"longitude": float(entry["longitude"]),
+                   **_hover(entry.get("label") or entry.get("glyph"), entry["longitude"])},
         ))
     return out
 
@@ -339,6 +343,7 @@ def _angle_objects(chrt, eramc: float, lat: float) -> list[dict[str, Any]]:
     obliquity = chrt.obl[0]
     asc = directed_asc_lon(eramc, obliquity, lat)
     mc = directed_mc_lon(eramc, obliquity)
+    ayanamsha = float(getattr(chrt, "ayanamsha_offset", 0.0) or 0.0)
     out = []
     # Christen labels only As and MC; Dsc and IC get the cross on the
     # ecliptic without a rim label (they sit on the horizon / lower meridian).
@@ -352,7 +357,8 @@ def _angle_objects(chrt, eramc: float, lat: float) -> list[dict[str, Any]]:
         out.append(_object(
             id=semantic_id, family="angle", ra=ra, dec=dec, eramc=eramc, lat=lat,
             glyph=str(mtexts.txts.get(key, key)) if key else None, glyph_font="text",
-            extra={"hoverName": str(mtexts.txts.get(name_key, name_key))},
+            # The directed angle's chart-zodiac place, as the stereographic plate's.
+            extra=_hover(mtexts.txts.get(name_key, name_key), (lon - ayanamsha) % 360.0),
         ))
     return out
 
@@ -505,7 +511,14 @@ def _star_pointers(rows, opts, eramc: float) -> list[dict[str, Any]]:
 # Geometry payload
 # ---------------------------------------------------------------------------
 
-def plate_limit_declination(horizon_samples, objects, lat: float) -> float:
+@functools.lru_cache(maxsize=16)
+def horizon_floor(plate_lat: float) -> float:
+    """The horizon's deepest declination on the plate's 2° samples: fixed for
+    a place, so a step never samples the horizon again."""
+    return min(dec for _ha, dec in _almucantar_samples(0.0, plate_lat))
+
+
+def plate_limit_declination(floor: float, objects, lat: float) -> float:
     """Southern declination at which a fitted plate ends.
 
     The full PA spreads the south pole around the whole rim, so the far
@@ -515,7 +528,7 @@ def plate_limit_declination(horizon_samples, objects, lat: float) -> float:
     prime vertical (declination -lat), and every chart object.
     """
     deepest = min(
-        min(dec for _ha, dec in horizon_samples),
+        floor,
         -lat,
         min((float(obj["decl"]) for obj in objects), default=0.0),
     )
@@ -523,25 +536,15 @@ def plate_limit_declination(horizon_samples, objects, lat: float) -> float:
     return max(-90.0, limit)
 
 
-def build_polar_geometry(
-    chrt, opts, eramc: float, *, lattice: bool = False, full_sphere: bool = False,
-    star_rows: Optional[list] = None,
-    marked_rows: Optional[list] = None,
-) -> dict[str, Any]:
-    """Frame, rotating ecliptic and objects for one rete orientation.
-
-    The altitude/azimuth lattice is optional plate engraving; it is only
-    shipped when the view shows it, keeping the per-step payload small.
-    ``full_sphere`` keeps Christen's complete plate out to the south pole;
-    otherwise the plate is fitted (see ``plate_limit_declination``).
-    """
-    obliquity = float(chrt.obl[0])
-    lat = float(chrt.place.lat)
+def _plate_latitude(chrt) -> float:
     # The horizon passes through both poles on the terrestrial equator, where
     # it would fold onto the rim; nudge the plate by a negligible amount.
-    plate_lat = lat if abs(lat) > 1e-3 else math.copysign(1e-3, lat or 1.0)
+    lat = float(chrt.place.lat)
+    return lat if abs(lat) > 1e-3 else math.copysign(1e-3, lat or 1.0)
 
-    horizon_samples = _almucantar_samples(0.0, plate_lat)
+
+def _moment_objects(chrt, opts, eramc: float, plate_lat: float, marked_rows) -> tuple[str, list]:
+    """Every chart object on the plate at this rete orientation."""
     bodies = _body_objects(chrt, opts, eramc, plate_lat)
     points = _point_objects(chrt, opts, eramc, plate_lat)
     angles = _angle_objects(chrt, eramc, plate_lat)
@@ -553,26 +556,14 @@ def build_polar_geometry(
     objects = [
         *bodies, *points, *angles, _aries_point_object(opts, eramc, plate_lat), *ring, *marked,
     ]
-    limit_dec = -90.0 if full_sphere else plate_limit_declination(
-        horizon_samples, objects, plate_lat,
-    )
-    rim = dec_to_radius(limit_dec)
+    return ring_mode, objects
 
-    frame = {
-        "horizon": _paths(horizon_samples, closed=True),
-        "primeVertical": _paths(_vertical_samples(90.0, plate_lat), closed=True),
-        "meridian": {"x1": 0.0, "y1": -rim, "x2": 0.0, "y2": rim},
-        "sixHour": {"x1": -rim, "y1": 0.0, "x2": rim, "y2": 0.0},
-        "almucantars": [
-            {"alt": alt, "paths": _paths(_almucantar_samples(alt, plate_lat, 4.0), closed=True)}
-            for alt in _ALMUCANTAR_ALTS
-        ] if lattice else [],
-        "azimuths": [
-            {"az": az, "paths": _paths(_vertical_samples(az, plate_lat, 4.0), closed=True)}
-            for az in _AZIMUTHS
-        ] if lattice else [],
-        # Where a point's zodiacal degree reaches Asc/Dsc (MC/IC): compare with
-        # the true horizon and meridian to see zodiacal vs in-mundo angularity.
+
+def _moment_frame(eramc: float, obliquity: float, plate_lat: float) -> tuple[dict, dict]:
+    """The frame lines and points that move with the rete orientation."""
+    # Where a point's zodiacal degree reaches Asc/Dsc (MC/IC): compare with
+    # the true horizon and meridian to see zodiacal vs in-mundo angularity.
+    lines = {
         "zodiacalHorizon": _paths(_longitude_circle_samples(
             directed_asc_lon(eramc, obliquity, plate_lat), eramc, obliquity,
         ), closed=True),
@@ -580,7 +571,6 @@ def build_polar_geometry(
             directed_mc_lon(eramc, obliquity), eramc, obliquity,
         ), closed=True),
     }
-
     ecl_ra, ecl_pole_dec = 270.0, 90.0 - obliquity
     frame_points = {
         "zenith": project(0.0, plate_lat),
@@ -590,9 +580,20 @@ def build_polar_geometry(
         "ramc": project(0.0, 0.0),
         "eclipticPole": project(normalize_ha(eramc - ecl_ra), ecl_pole_dec),
     }
+    points = {
+        key: {"x": round(x, _ROUND), "y": round(y, _ROUND)}
+        for key, (x, y) in frame_points.items()
+    }
+    return lines, points
 
+
+def _rim(objects, plate_lat: float, full_sphere: bool, obliquity: float) -> dict[str, Any]:
+    """The plate edge the objects fit (``plate_limit_declination``), the
+    radii and the meridian and six-hour lines cut to it. The plate's scale
+    does not depend on it: the renderer fits ``radii.rim`` to the view."""
+    limit_dec = -90.0 if full_sphere else plate_limit_declination(horizon_floor(plate_lat), objects, plate_lat)
+    rim = dec_to_radius(limit_dec)
     return {
-        "projection": "polarEquidistant",
         "radii": {
             "equator": 1.0,
             "rim": rim,
@@ -601,20 +602,95 @@ def build_polar_geometry(
             "arctic": dec_to_radius(90.0 - obliquity),
             "antarctic": dec_to_radius(obliquity - 90.0),
         },
+        "rimDeclination": limit_dec,
+        "meridian": {"x1": 0.0, "y1": -rim, "x2": 0.0, "y2": rim},
+        "sixHour": {"x1": -rim, "y1": 0.0, "x2": rim, "y2": 0.0},
+    }
+
+
+def ecliptic_paths(eramc: float, obliquity: float, zodiac_offset: float) -> list[list[list[float]]]:
+    """The ecliptic ruler, starting at chart-zodiac zero."""
+    return _paths(_ecliptic_samples(eramc, obliquity, zodiac_offset=zodiac_offset), closed=True)
+
+
+def build_polar_facts(
+    chrt, opts, eramc: float, *, marked_rows: Optional[list] = None, full_sphere: bool = False,
+    plate_obliquity: Optional[float] = None,
+) -> dict[str, Any]:
+    """What a rete step changes in ``build_polar_geometry``, computed the same
+    way: the objects and the frame lines and points that move with the rete.
+    The fixed frame, the rotating ecliptic and the star pointers are left out
+    (the frontend keeps them from the last whole plate). With
+    ``plate_obliquity`` (chart time, where the objects' declinations move)
+    also the rim they fit, with the radii and lines cut to it."""
+    plate_lat = _plate_latitude(chrt)
+    _ring_mode, objects = _moment_objects(chrt, opts, eramc, plate_lat, marked_rows)
+    lines, points = _moment_frame(eramc, float(chrt.obl[0]), plate_lat)
+    out = {"projection": "polarEquidistant", "frame": lines, "framePoints": points, "objects": objects}
+    if plate_obliquity is not None:
+        rim = _rim(objects, plate_lat, full_sphere, plate_obliquity)
+        lines["meridian"], lines["sixHour"] = rim.pop("meridian"), rim.pop("sixHour")
+        out.update(rim)
+    return out
+
+
+def build_polar_geometry(
+    chrt, opts, eramc: float, *, lattice: bool = False, full_sphere: bool = False,
+    star_rows: Optional[list] = None,
+    marked_rows: Optional[list] = None,
+    plate_obliquity: Optional[float] = None,
+    zodiac_offset: Optional[float] = None,
+) -> dict[str, Any]:
+    """Frame, rotating ecliptic and objects for one rete orientation.
+
+    The altitude/azimuth lattice is optional plate engraving; it is only
+    shipped when the view shows it, keeping the per-step payload small.
+    ``full_sphere`` keeps Christen's complete plate out to the south pole;
+    otherwise the plate is fitted (see ``plate_limit_declination``).
+    ``plate_obliquity`` and ``zodiac_offset`` (the chart's own by default)
+    draw the tropics and the ecliptic (astrolabe_service.plate_zodiac); the
+    objects and the lines through the angles keep the chart's obliquity.
+    """
+    obliquity = float(chrt.obl[0])
+    if plate_obliquity is None:
+        plate_obliquity = obliquity
+    if zodiac_offset is None:
+        zodiac_offset = float(getattr(chrt, "ayanamsha_offset", 0.0) or 0.0)
+    plate_lat = _plate_latitude(chrt)
+
+    horizon_samples = _almucantar_samples(0.0, plate_lat)
+    ring_mode, objects = _moment_objects(chrt, opts, eramc, plate_lat, marked_rows)
+    rim = _rim(objects, plate_lat, full_sphere, plate_obliquity)
+    moving_lines, frame_points = _moment_frame(eramc, obliquity, plate_lat)
+
+    frame = {
+        "horizon": _paths(horizon_samples, closed=True),
+        "primeVertical": _paths(_vertical_samples(90.0, plate_lat), closed=True),
+        "meridian": rim["meridian"],
+        "sixHour": rim["sixHour"],
+        "almucantars": [
+            {"alt": alt, "paths": _paths(_almucantar_samples(alt, plate_lat, 4.0), closed=True)}
+            for alt in _ALMUCANTAR_ALTS
+        ] if lattice else [],
+        "azimuths": [
+            {"az": az, "paths": _paths(_vertical_samples(az, plate_lat, 4.0), closed=True)}
+            for az in _AZIMUTHS
+        ] if lattice else [],
+        **moving_lines,
+    }
+
+    return {
+        "projection": "polarEquidistant",
+        "radii": rim["radii"],
         "frame": frame,
-        "framePoints": {
-            key: {"x": round(x, _ROUND), "y": round(y, _ROUND)}
-            for key, (x, y) in frame_points.items()
-        },
+        "framePoints": frame_points,
         # Northern plates keep the NCP in the sky; southern plates keep the
         # south pole (the rim) in the sky instead.
         "skyContainsCenter": plate_lat > 0.0,
-        "ecliptic": _paths(_ecliptic_samples(
-            eramc, obliquity, zodiac_offset=float(getattr(chrt, "ayanamsha_offset", 0.0) or 0.0),
-        ), closed=True),
+        "ecliptic": ecliptic_paths(eramc, plate_obliquity, zodiac_offset),
         "objects": objects,
         # The plate edge: the south pole on a full plate, else the fitted limit.
-        "rimDeclination": limit_dec,
+        "rimDeclination": rim["rimDeclination"],
         "ringMode": ring_mode,
         "stars": _star_pointers(
             getattr(getattr(chrt, "fixstars", None), "data", None) or () if star_rows is None else star_rows,

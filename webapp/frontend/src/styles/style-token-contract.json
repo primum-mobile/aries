@@ -3,10 +3,10 @@
   "inventoryPath": "src/styles/style-token-inventory.generated.json",
   "publicManifestPath": "src/styles/style-token-public.generated.json",
   "expected": {
-    "cssTokens": 1621,
-    "runtimeOnlyTokens": 15,
+    "cssTokens": 1666,
+    "runtimeOnlyTokens": 28,
     "externalTokens": 10,
-    "inventoryTokens": 1646
+    "inventoryTokens": 1701
   },
   "legacyOverlay": {
     "source": "src/styles/style-tokens.ts",
@@ -284,6 +284,110 @@
       "unit": "px"
     },
     {
+      "name": "--bottom-pane-height",
+      "default": "300px",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "measured-bottom-pane-height",
+      "owner": "workspace-bottom-pane",
+      "provider": "react-inline",
+      "providerFile": "src/components/workshell/workspace-content.tsx",
+      "scope": "component",
+      "type": "number",
+      "unit": "px"
+    },
+    {
+      "name": "--pane-doc-h",
+      "default": "0px",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "bottom-pane-document-tile-height",
+      "owner": "workspace-bottom-pane",
+      "provider": "react-inline",
+      "providerFile": "src/components/workshell/bottom-document/placer.ts",
+      "scope": "component",
+      "type": "number",
+      "unit": "px"
+    },
+    {
+      "name": "--pane-doc-n",
+      "default": "1",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "bottom-pane-document-column-count",
+      "owner": "workspace-bottom-pane",
+      "provider": "react-inline",
+      "providerFile": "src/components/workshell/bottom-document/placer.ts",
+      "scope": "component",
+      "type": "number",
+      "unit": ""
+    },
+    {
+      "name": "--pane-doc-col",
+      "default": "0",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "bottom-pane-document-tile-column",
+      "owner": "workspace-bottom-pane",
+      "provider": "react-inline",
+      "providerFile": "src/components/workshell/bottom-document/placer.ts",
+      "scope": "component",
+      "type": "number",
+      "unit": ""
+    },
+    {
+      "name": "--pane-doc-span",
+      "default": "1",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "bottom-pane-document-tile-span",
+      "owner": "workspace-bottom-pane",
+      "provider": "react-inline",
+      "providerFile": "src/components/workshell/bottom-document/placer.ts",
+      "scope": "component",
+      "type": "number",
+      "unit": ""
+    },
+    {
+      "name": "--pane-doc-top",
+      "default": "0px",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "bottom-pane-document-tile-top",
+      "owner": "workspace-bottom-pane",
+      "provider": "react-inline",
+      "providerFile": "src/components/workshell/bottom-document/placer.ts",
+      "scope": "component",
+      "type": "number",
+      "unit": "px"
+    },
+    {
+      "name": "--pane-doc-w",
+      "default": "0px",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "bottom-pane-document-tile-natural-width",
+      "owner": "workspace-bottom-pane",
+      "provider": "react-inline",
+      "providerFile": "src/components/workshell/bottom-document/placer.ts",
+      "scope": "component",
+      "type": "number",
+      "unit": "px"
+    },
+    {
+      "name": "--pane-doc-height",
+      "default": "0px",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "bottom-pane-document-grid-height",
+      "owner": "workspace-bottom-pane",
+      "provider": "react-inline",
+      "providerFile": "src/components/workshell/bottom-document/placer.ts",
+      "scope": "component",
+      "type": "number",
+      "unit": "px"
+    },
+    {
       "name": "--right-pane-min-content-width",
       "default": "240px",
       "family": "runtime.measured-layout",
@@ -412,6 +516,71 @@
       "scope": "component",
       "type": "color",
       "unit": ""
+    },
+    {
+      "name": "--aries-ephemeris-header-font-size",
+      "default": "14px",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "ephemeris-header-font-size",
+      "owner": "graphic-ephemeris",
+      "provider": "react-inline",
+      "providerFile": "src/components/workshell/graph-ephemeris-view.tsx",
+      "scope": "component",
+      "type": "number",
+      "unit": "px"
+    },
+    {
+      "name": "--ephem-header-ink",
+      "default": "currentColor",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "ephemeris-header-ink",
+      "owner": "graphic-ephemeris",
+      "provider": "react-inline",
+      "providerFile": "src/components/workshell/graph-ephemeris-view.tsx",
+      "scope": "component",
+      "type": "color",
+      "unit": ""
+    },
+    {
+      "name": "--ephem-header-muted",
+      "default": "currentColor",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "ephemeris-header-muted-ink",
+      "owner": "graphic-ephemeris",
+      "provider": "react-inline",
+      "providerFile": "src/components/workshell/graph-ephemeris-view.tsx",
+      "scope": "component",
+      "type": "color",
+      "unit": ""
+    },
+    {
+      "name": "--ephem-header-band-px",
+      "default": "2em",
+      "family": "runtime.measured-layout",
+      "class": "runtime",
+      "role": "ephemeris-header-band-height",
+      "owner": "graphic-ephemeris",
+      "provider": "react-inline",
+      "providerFile": "src/components/workshell/graph-ephemeris-view.tsx",
+      "scope": "component",
+      "type": "length",
+      "unit": "px"
+    },
+    {
+      "name": "--aries-table-pane-row-height",
+      "default": "auto",
+      "family": "app.pane",
+      "class": "runtime",
+      "role": "table-row-height",
+      "owner": "retained-panes",
+      "provider": "react-inline",
+      "providerFile": "src/components/workshell/pane-text-flow.tsx",
+      "scope": "component",
+      "type": "number",
+      "unit": "px"
     }
   ],
   "externalTokens": [
@@ -854,6 +1023,27 @@
       }
     },
     {
+      "id": "app.pane-document",
+      "match": [
+        "--pane-doc-gap",
+        "--pane-doc-head",
+        "--pane-doc-inset",
+        "--pane-doc-row",
+        "--pane-doc-track",
+        "--pane-doc-track-fixed",
+        "--pane-doc-wide"
+      ],
+      "defaults": {
+        "class": "runtime",
+        "role": "pane-document-layout",
+        "owner": "workspace-bottom-pane",
+        "provider": "css-declaration",
+        "scope": "component",
+        "type": "infer",
+        "unit": "infer"
+      }
+    },
+    {
       "id": "app.search",
       "match": [
         "--aries-search-*"
@@ -1064,6 +1254,23 @@
       }
     },
     {
+      "id": "platform.tailwind-text",
+      "match": [
+        "--text-*--line-height",
+        "--leading-*",
+        "--tracking-*"
+      ],
+      "defaults": {
+        "class": "derived",
+        "role": "tailwind-text-setting",
+        "owner": "tailwind",
+        "provider": "css-expression",
+        "scope": "platform",
+        "type": "infer",
+        "unit": "infer"
+      }
+    },
+    {
       "id": "platform.radius",
       "match": [
         "--radius",
@@ -1142,7 +1349,19 @@
         "--right-pane-width",
         "--right-pane-min-content-width",
         "--right-pane-preferred-width",
-        "--skeleton-width"
+        "--bottom-pane-height",
+        "--pane-doc-h",
+        "--pane-doc-n",
+        "--pane-doc-col",
+        "--pane-doc-span",
+        "--pane-doc-top",
+        "--pane-doc-w",
+        "--pane-doc-height",
+        "--skeleton-width",
+        "--aries-ephemeris-header-font-size",
+        "--ephem-header-ink",
+        "--ephem-header-muted",
+        "--ephem-header-band-px"
       ],
       "defaults": {
         "class": "runtime",
@@ -1198,6 +1417,7 @@
       "match": [
         "--aries-font-ui",
         "--aries-font-symbols",
+        "--aries-font-table-mono",
         "--aries-text-*",
         "--aries-sidebar-text",
         "--aries-background",
@@ -1571,6 +1791,14 @@
         "--right-pane-width",
         "--right-pane-min-content-width",
         "--right-pane-preferred-width",
+        "--bottom-pane-height",
+        "--pane-doc-h",
+        "--pane-doc-n",
+        "--pane-doc-col",
+        "--pane-doc-span",
+        "--pane-doc-top",
+        "--pane-doc-w",
+        "--pane-doc-height",
         "--skeleton-width"
       ],
       "reason": "These values are measured or supplied by their React layout owners and are not design-profile inputs."
@@ -3556,28 +3784,6 @@
       },
       "safetyNotes": [
         "Keep translated action labels readable inside the retained map footer."
-      ]
-    },
-    "--aries-dialog-list-max-height": {
-      "semanticId": "app.dialog.listMaxHeight",
-      "label": "Dialog list maximum height",
-      "description": "Maximum height of a scrolling list embedded in an informational dialog.",
-      "tier": "component",
-      "scope": "app",
-      "effectiveAuthority": "css-root",
-      "editTarget": "webapp/frontend/src/app/globals.css :root --aries-dialog-list-max-height",
-      "affectedSurfaces": [
-        "About dialog contributor list"
-      ],
-      "inheritanceMode": "concrete-css-default",
-      "handoffStatus": "editable",
-      "bounds": {
-        "min": 96,
-        "max": 560,
-        "step": 8
-      },
-      "safetyNotes": [
-        "Keep enough surrounding dialog content visible while allowing useful list scrolling."
       ]
     },
     "--aries-dialog-width-compact": {
@@ -7016,20 +7222,39 @@
     "--aries-font-symbols": {
       "semanticId": "app.type.familySymbols",
       "label": "Chart symbol typeface",
-      "description": "Validated symbol-family stack shared by chart glyphs and Morinus symbol surfaces.",
+      "description": "Symbol-family stack of the app-wide glyph sets (planets set, zodiac set, AriesMorinus), shared by chart glyphs and Morinus symbol surfaces.",
       "tier": "primitive",
       "scope": "both",
       "effectiveAuthority": "daemon-style-profile",
-      "editTarget": "daemon style profile app.type.familySymbols; fallback webapp/frontend/src/app/globals.css :root --aries-font-symbols",
+      "editTarget": "daemon options glyphplanets/glyphzodiac (webapp/daemon/glyph_set_service.py); fallback webapp/frontend/src/app/globals.css :root --aries-font-symbols",
       "affectedSurfaces": [
         "chart wheels",
         "chart glyphs",
         "Morinus symbol surfaces"
       ],
       "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
+      "handoffStatus": "blocked-by-coupling",
       "safetyNotes": [
-        "Only daemon-validated font assets with complete bundled Morinus codepoint coverage may be activated."
+        "Blocked for themes: the app-wide Glyphs setting owns this shared stack so it survives theme switches.",
+        "Only daemon-validated font assets with complete bundled Morinus codepoint coverage may join it, each limited to its kind's unicode-range."
+      ]
+    },
+    "--aries-font-table-mono": {
+      "semanticId": "app.type.familyTableMono",
+      "label": "Mono table typeface",
+      "description": "Face of tables set in mono (the Speculum's table font): the system monospace stack, or the monospaced Hershey Simplex under a Hershey UI face.",
+      "tier": "primitive",
+      "scope": "app",
+      "effectiveAuthority": "daemon-theme-state",
+      "editTarget": "webapp/daemon/options_service.py::_table_mono_stack (derived from the effective --aries-font-ui); fallback webapp/frontend/src/app/globals.css :root --aries-font-table-mono",
+      "affectedSurfaces": [
+        "Inspector Speculum",
+        "tables"
+      ],
+      "inheritanceMode": "daemon-resolved",
+      "handoffStatus": "blocked-by-coupling",
+      "safetyNotes": [
+        "Blocked for themes: derived from the effective UI typeface so a mono table keeps a Hershey face's lettering."
       ]
     },
     "--aries-font-ui": {
@@ -9204,6 +9429,28 @@
       "handoffStatus": "editable",
       "safetyNotes": [
         "Keep the signal distinct from neutral geometry and readable over the map."
+      ]
+    },
+    "--aries-pane-actions-width": {
+      "semanticId": "app.pane.actionsWidth",
+      "label": "Pane actions width",
+      "description": "Reserved width of the retained-pane header action buttons, sized from the compact control height and gap.",
+      "tier": "component",
+      "scope": "app",
+      "effectiveAuthority": "css-root",
+      "editTarget": "webapp/frontend/src/app/globals.css :root --aries-pane-actions-width",
+      "affectedSurfaces": [
+        "retained pane headers"
+      ],
+      "inheritanceMode": "concrete-css-default",
+      "handoffStatus": "editable",
+      "bounds": {
+        "min": 40,
+        "max": 160,
+        "step": 1
+      },
+      "safetyNotes": [
+        "Keep room for every header action button at compact pane widths."
       ]
     }
   },

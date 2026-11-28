@@ -1,10 +1,19 @@
 // Copyright (C) 2026 Max Lange
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-export type DateConvention = "current" | "dmy";
+export type DateConvention = "current" | "dmy" | "mdy";
 
 export function coerceDateConvention(value: unknown): DateConvention {
-  return value === "dmy" || value === "euro" ? "dmy" : "current";
+  if (value === "dmy" || value === "euro") return "dmy";
+  if (value === "mdy" || value === "us") return "mdy";
+  return "current";
+}
+
+/** The typed date field's hint, in the order the setting shows dates. */
+export function dateConventionPlaceholder(convention: DateConvention): string {
+  if (convention === "dmy") return "DD.MM.YYYY";
+  if (convention === "mdy") return "MM/DD/YYYY";
+  return "YYYY-MM-DD";
 }
 
 export function formatDateTriple(
@@ -15,7 +24,9 @@ export function formatDateTriple(
   const yy = year < 0 ? `-${String(-year).padStart(3, "0")}` : String(year).padStart(4, "0");
   const mm = String(month).padStart(2, "0");
   const dd = String(day).padStart(2, "0");
-  return convention === "dmy" ? `${dd}.${mm}.${yy}` : `${yy}-${mm}-${dd}`;
+  if (convention === "dmy") return `${dd}.${mm}.${yy}`;
+  if (convention === "mdy") return `${mm}/${dd}/${yy}`;
+  return `${yy}-${mm}-${dd}`;
 }
 
 export function formatIsoDateDisplay(value: string, convention: DateConvention = "current"): string {
@@ -68,13 +79,13 @@ export function parseDateDisplayInput(
   if (!text) return null;
 
   // Fast range jumps: a bare year ("1991") or year and month ("1991-05",
-  // "05.1991" under dmy) resolves to the first day of that period.
+  // "05.1991" under dmy, "05/1991" under mdy) resolves to the first day of that period.
   if (options.partial) {
     const year = text.match(/^(\d{4})$/);
     if (year) return validDateToIso(Number(year[1]), 1, 1);
     const ym = text.match(/^(\d{4})[-/.](\d{1,2})$/);
     if (ym) return validDateToIso(Number(ym[1]), Number(ym[2]), 1);
-    if (convention === "dmy") {
+    if (convention === "dmy" || convention === "mdy") {
       const my = text.match(/^(\d{1,2})[-/.](\d{4})$/);
       if (my) return validDateToIso(Number(my[2]), Number(my[1]), 1);
     }
@@ -89,6 +100,13 @@ export function parseDateDisplayInput(
     const dmy = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
     if (dmy) {
       return validDateToIso(Number(dmy[3]), Number(dmy[2]), Number(dmy[1]));
+    }
+  }
+
+  if (convention === "mdy") {
+    const mdy = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+    if (mdy) {
+      return validDateToIso(Number(mdy[3]), Number(mdy[1]), Number(mdy[2]));
     }
   }
 

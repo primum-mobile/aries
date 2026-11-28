@@ -190,7 +190,15 @@ def _coordinates(chrt, endpoint):
                 return lon, star[fixstars.FixStars.LAT], star[fixstars.FixStars.RA], star[fixstars.FixStars.DECL]
         raise ValueError(f"Missing chart star {ref['code']}")
     # Lots, prenatal points, midpoints and zodiacal projections are ecliptic
-    # points. Use the engine's coordinate transform, never longitude as RA.
+    # points.
+    return ecliptic_coordinates(chrt, lon)
+
+
+def ecliptic_coordinates(chrt, lon):
+    """(lon, 0, RA, decl) of the ecliptic point at ``lon`` in ``chrt``'s zodiac.
+
+    Uses the engine's coordinate transform, never longitude as RA.
+    """
     tropical_lon = util.to_tropical_lon(lon, getattr(chrt, "ayanamsha_offset", 0.0))
     ra, decl, _distance = astrology.swe_cotrans(tropical_lon, 0.0, 1.0, -chrt.obl[0])
     return lon, 0.0, ra, decl

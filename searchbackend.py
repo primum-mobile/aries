@@ -39,6 +39,7 @@ import searchquery
 import symbolic_time
 import topocentricpd
 import transits
+import untimed_chart
 import util
 
 
@@ -345,6 +346,47 @@ class _CompiledQuery(object):
 		self.transit_batch_promittor_ids = _compile_transit_batch_promittor_ids(catalog, query)
 
 
+# Search techniques that are clock-bound as a whole (untimed_chart's
+# CLOCK_BOUND_TECHNIQUES ids): an untimed radix runs none of them.
+UNTIMED_CLOCK_BOUND_SEARCH_TECHNIQUES = (
+	(searchquery.SearchQuery.TECHNIQUE_PROFECTIONS, 'profections'),
+	(searchquery.SearchQuery.TECHNIQUE_PRIMARY_DIRECTIONS, 'primary_directions'),
+)
+
+
+def unsupported_search_techniques(chrt):
+	"""{search technique id: reason} for the techniques *chrt* cannot run
+	(an untimed radix: profections and primary directions)."""
+	out = {}
+	for technique, rule_id in UNTIMED_CLOCK_BOUND_SEARCH_TECHNIQUES:
+		reason = untimed_chart.technique_unsupported_reason(chrt, rule_id)
+		if reason is not None:
+			out[technique] = reason
+	return out
+
+
+def supported_query(catalog, chrt, query):
+	"""*query* without what *chrt* cannot compute.
+
+	An untimed radix drops its clock-bound techniques and every point its
+	catalog marks unsupported (angles, cusps, Lots), wherever the ids came
+	from (saved selections included). The caller's query is never changed.
+	"""
+	techniques = unsupported_search_techniques(chrt)
+	reason_for = getattr(catalog, 'unsupported_reason', None)
+
+	def keep(oid):
+		return not callable(reason_for) or reason_for(oid) is None
+
+	if not techniques and all(keep(oid) for oid in list(query.promittor_ids) + list(query.significator_ids)):
+		return query
+	out = copy.copy(query)
+	out.techniques = [technique for technique in query.techniques if technique not in techniques]
+	out.promittor_ids = [oid for oid in query.promittor_ids if keep(oid)]
+	out.significator_ids = [oid for oid in query.significator_ids if keep(oid)]
+	return out
+
+
 def search(catalog, chrt, query, start_date, end_date, limit):
 	final_rows = []
 	final_truncated = False
@@ -361,6 +403,7 @@ def search_progress(catalog, chrt, query, start_date, end_date, limit):
 	Consumers such as the web daemon can surface early rows without duplicating
 	any astrology/search logic outside this module.
 	"""
+	query = supported_query(catalog, chrt, query)
 	start_jd = _date_to_jd(start_date, chrt)
 	end_jd = _date_to_jd(end_date + datetime.timedelta(days=1), chrt)
 	runtime = _SearchRuntime()
@@ -475,6 +518,7 @@ def search_cursor_progress(
 	adjacent calendar spans. Returned rows always describe the full reported
 	coverage; callers never need to infer coverage from event density.
 	"""
+	query = supported_query(catalog, chrt, query)
 	direction = str(direction or '').strip().lower()
 	if direction not in CURSOR_DIRECTIONS:
 		raise ValueError('invalid search cursor direction')
@@ -1114,6 +1158,7 @@ def build_profection_chart_for_datetime(radix, event_tuple):
 	t = hour + minute/60.0 + second/3600.0
 	prof = profections.Profections(radix, y, m, d, t)
 	pchart = chart.Chart(radix.name, radix.male, radix.time, radix.place, chart.Chart.PROFECTION, '', radix.options, False, chart.Chart.YEAR)
+	untimed_chart.mark_derived(pchart, radix)
 	pchart.calcProfPos(prof)
 	return pchart
 
@@ -1405,6 +1450,8 @@ def _search_transits_moon_solver(catalog, chrt, query, start_jd, end_jd, prom_id
 
 
 def _search_profections(catalog, chrt, query, start_jd, end_jd):
+	if untimed_chart.technique_unsupported_reason(chrt, 'profections') is not None:
+		return []
 	rows = []
 	calflag = _calendar_flag(chrt)
 	cycle_days = 360.0*profections.Profections.K
@@ -2453,6 +2500,10 @@ def _search_secondary_directions_legacy(catalog, chrt, query, start_jd, end_jd, 
 
 def _search_primary_directions(catalog, chrt, query, start_jd, end_jd, runtime=None):
 	if chrt is None or getattr(chrt.time, 'bc', False):
+		return []
+	# An untimed radix has no PDs (primdirs.unsupported_reason); the Search
+	# payload names the technique unavailable, the rows stay empty.
+	if primdirs.unsupported_reason(chrt) is not None:
 		return []
 
 	cache_key = (
@@ -4815,6 +4866,11 @@ def _build_primary_search_options(chrt, catalog, query):
 
 
 def _build_primary_engine(chrt, options):
+	# Checked before any PD system is built: PrimDirs refuses an untimed radix
+	# with PrimaryDirectionsUnavailable, which must never escape a Search.
+	if primdirs.unsupported_reason(chrt) is not None:
+		return None
+
 	class SearchAbort(primdirs.AbortPD):
 		@property
 		def abort(self):
@@ -5536,7 +5592,7 @@ def _search_technique_label(technique):
 	if technique == searchquery.SearchQuery.TECHNIQUE_PRIMARY_DIRECTIONS:
 		return mtexts.txts.get('PrimaryDirections', 'Primary Directions')
 	if technique == searchquery.SearchQuery.TECHNIQUE_MUNDANE_WEATHER:
-		return mtexts.txts.get('CelestialWeather', 'Celestial Weather')
+		return mtexts.txts.get('MundaneTransits', 'Mundane transits')
 	if technique == searchquery.SearchQuery.TECHNIQUE_HELIACAL_PHASES:
 		return mtexts.txts.get('HeliacalPhases', 'Heliacal Phases')
 	if technique == searchquery.SearchQuery.TECHNIQUE_LUNATIONS:

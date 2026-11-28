@@ -69,6 +69,7 @@ MENU_LABEL_KEYS: dict[str, str] = {
     "Alcabitus": "chartmenu.hsAlcabitus",
     "Polich-Page": "chartmenu.hsPolichPage",
     "Angles only (no house lines)": "chartmenu.hsNone",
+    "None (15° Aries left)": "chartmenu.hsFixedZodiac",
     "Find transits": "chartmenu.findTransits",
     "Primary directions": "chartmenu.primaryDirections",
     "Other Revolutions": "chartmenu.otherRevolutions",

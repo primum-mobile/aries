@@ -40,6 +40,7 @@ import astrocart  # wx-free
 import asterism_projection
 import astrocart_tiles
 import common
+import houses
 import localspace  # wx-free
 import mtexts
 from webapp.daemon import astrocart_dynamic, astrocart_spec
@@ -1426,6 +1427,9 @@ def _chart_geojson_meta(
         })
         if mode:
             payload["modeSpecKey"] = spec.mode_cache_key(mode)
+    unavailable = astrocart_spec.untimed_unavailable_payload(radix)
+    if unavailable is not None:
+        payload["unavailable"] = unavailable
     return payload
 
 
@@ -1692,6 +1696,39 @@ class AstrocartService:
             "specRevision": spec_key[:16],
             "cacheKey": spec_key,
             "modeSpecKeys": normalized.mode_cache_keys(),
+            **self._unavailable_entry(radix),
+        }
+
+    @staticmethod
+    def _unavailable_entry(radix) -> dict:
+        unavailable = astrocart_spec.untimed_unavailable_payload(radix)
+        return {} if unavailable is None else {"unavailable": unavailable}
+
+    def _unavailable_geojson(
+        self,
+        radix,
+        *,
+        source_name: str,
+        mode: str,
+        precision: str,
+        local_space_standalone: bool,
+        spec: astrocart_spec.AstrocartMapSpec,
+        display_opts,
+    ) -> dict:
+        """No lines for a clock-bound mode of an untimed chart; the meta
+        carries the unavailable reason so the map keeps its basemap."""
+        return {
+            "type": "FeatureCollection",
+            "features": [],
+            "meta": _chart_geojson_meta(
+                radix,
+                source_name=source_name,
+                options=display_opts,
+                precision=precision,
+                mode=mode,
+                local_space_standalone=local_space_standalone,
+                spec=spec,
+            ),
         }
 
     def display_style_for_chart(self, radix) -> dict:
@@ -1710,6 +1747,10 @@ class AstrocartService:
 
     def asterisms_geojson_for_chart(self, radix) -> dict:
         """Date-correct all-sky figures plus system-aware celestial references."""
+        unavailable = astrocart_spec.untimed_unavailable_payload(radix)
+        if unavailable is not None:
+            # The sky over the map is the birth moment's sky: clock-bound.
+            return {"type": "FeatureCollection", "features": [], "meta": {"unavailable": unavailable}}
         started = time.perf_counter()
         catalog = asterism_projection.load_catalog(_bundled_asterism_path())
         stars = asterism_projection.load_catalog(_bundled_asterism_star_path())
@@ -1718,7 +1759,7 @@ class AstrocartService:
         house_system_code = str(
             getattr(radix.houses, "ui_hsys", getattr(radix.houses, "hsys", "")) or ""
         )
-        house_cusps = () if house_system_code == "N" else tuple(radix.houses.cusps[1:13])
+        house_cusps = () if house_system_code in houses.Houses.NO_CUSP_SYSTEMS else tuple(radix.houses.cusps[1:13])
         payload = asterism_projection.build_geojson(
             catalog,
             float(radix.time.jd),
@@ -1931,6 +1972,17 @@ class AstrocartService:
             spec=spec,
             catalog=catalog,
         )
+        if astrocart_spec.mode_unsupported_reason(radix, mode) is not None:
+            return self._unavailable_geojson(
+                radix,
+                source_name=source_name,
+                mode=mode,
+                precision=precision,
+                local_space_standalone=local_space_standalone,
+                spec=normalized_spec,
+                display_opts=display_opts,
+            )
+        untimed = astrocart_spec.untimed_unavailable_payload(radix) is not None
 
         # Keep every existing no-spec caller's point selection and calculation
         # path compatible while the retained workspace moves to the canonical
@@ -2035,7 +2087,7 @@ class AstrocartService:
             include_natal_ascendant = True
             dynamic_enabled = True
 
-        if include_natal_ascendant and any(
+        if include_natal_ascendant and not untimed and any(
             kind in normalized_spec.selected_angle_kinds
             for kind in (astrocart.LINE_ASC, astrocart.LINE_DSC)
         ):
@@ -2321,6 +2373,10 @@ class AstrocartService:
     ) -> dict:
         opts = chart_snapshot_service.options
         points = astrocart.points_from_chart(radix)
+        untimed = astrocart_spec.untimed_unavailable_payload(radix) is not None
+        if untimed:
+            # The untimed chart's Lots are omitted (untimed_chart.lots_supported).
+            points = tuple(p for p in points if p.kind != astrocart.KIND_LOT)
         colors = _palette_from_options(
             display_opts,
             points,
@@ -2383,7 +2439,7 @@ class AstrocartService:
             primary_result = result
             geojson = result.to_geojson()
             include_natal_ascendant = True
-        if include_natal_ascendant:
+        if include_natal_ascendant and not untimed:
             _append_natal_ascendant_lines(
                 geojson,
                 radix,

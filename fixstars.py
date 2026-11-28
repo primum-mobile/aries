@@ -58,20 +58,11 @@ class FixStars:
 
 
 	def sort(self, source_index=None):
+		"""Order rows by longitude, keeping ``mixed`` (each row's settings
+		position) aligned. Stable, so equal longitudes keep their input order,
+		exactly as the former pairwise exchange sort left them."""
 		num = len(self.data)
-		self.mixed = list(source_index) if source_index is not None else list(range(num))
-
-		for i in range(num):
-			for j in range(num-1):
-				if (self.data[j][FixStars.LON] > self.data[j+1][FixStars.LON]):
-					tmp = self.data[j][:]
-					self.data[j] = self.data[j+1][:]
-					self.data[j+1] = tmp[:]
-					tmp = self.mixed[j]
-					self.mixed[j] = self.mixed[j+1]
-					self.mixed[j+1] = tmp
-
-
-
-
-
+		mixed = list(source_index) if source_index is not None else list(range(num))
+		order = sorted(range(num), key=lambda i: self.data[i][FixStars.LON])
+		self.data = [self.data[i][:] for i in order]
+		self.mixed = [mixed[i] for i in order]

@@ -58,6 +58,7 @@ import copy
 import math
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -70,14 +71,16 @@ import astrology
 import astrolabe_projection as proj  # wx-free stereographic math
 from webapp.daemon import astrolabe_plate_lines as plate_lines
 from webapp.daemon import polar_azimuthal_service
-from webapp.daemon.astrolabe_contacts import contact_orb_deg, rete_contacts
-from webapp.daemon.astrolabe_house_geometry import CONSTRUCTIONS, house_paths
+from webapp.daemon.astrolabe_contacts import contact_orb_deg, rete_contact_arcs, rete_contacts
+from webapp.daemon.astrolabe_rete_facts import epoch_parts_due
+from webapp.daemon.astrolabe_house_geometry import CONSTRUCTIONS, RAMC_FREE, house_paths
 import chart as chart_mod
 import common
 import fixstars
 import fortune
 import houses
 import planets
+import untimed_chart
 import util
 import dateformat
 import mtexts
@@ -193,8 +196,11 @@ def _directed_sun_horizontal(chrt, latitude, eramc):
     sun = chrt.planets.planets[astrology.SE_SUN]
     if sun is None:
         return 0.0, 180.0
-    ra = sun.dataEqu[planets.Planet.RAEQU]
-    dec = sun.dataEqu[planets.Planet.DECLEQU]
+    return _sun_horizontal(sun.dataEqu[planets.Planet.RAEQU], sun.dataEqu[planets.Planet.DECLEQU], latitude, eramc)
+
+
+def _sun_horizontal(ra, dec, latitude, eramc):
+    """``_directed_sun_horizontal`` for the Sun at (``ra``, ``dec``)."""
     ha = (eramc - ra) * _DEG
     dec_rad = dec * _DEG
     lat_rad = latitude * _DEG
@@ -237,6 +243,10 @@ def _body_color_hex(chrt, options, body_id) -> str:
 
 _ASTROLABE_STAR_CACHE: dict[tuple, list] = {}
 _ASTROLABE_STAR_CACHE_SIZE = 8
+# Chart time (the plate follows its chart's own moment): star-field epoch grid.
+CHART_TIME_STAR_EPOCH_DAYS = 30.0
+# Mean sidereal day in minutes of civil time (23 h 56 min 4.09 s).
+_SIDEREAL_DAY_MINUTES = 1436.068174
 ASTROLABE_MAX_STARS = 200  # FixStarSelectionModel.MAX_SELECTED (fixstarsdlg.py:118)
 # Star field drawn by the "Show fixed stars" layer: the Settings list, the
 # classic bright rete stars, or the whole Swiss Ephemeris catalogue. Catalogue
@@ -300,13 +310,49 @@ def normalized_star_codes(codes) -> tuple[str, ...]:
     return tuple(out)
 
 
-def astrolabe_star_rows(chrt, star_codes: Optional[tuple[str, ...]]) -> list:
+def chart_time_star_epoch(jd: float) -> float:
+    """The star-field epoch for a chart-time plate: the chart's JD on a
+    ``CHART_TIME_STAR_EPOCH_DAYS`` grid, so stepping the chart by days reuses
+    one catalogue computation. Over the bucket a star's apparent place moves by
+    a few arc seconds of precession and aberration, far below a plate pixel."""
+    step = CHART_TIME_STAR_EPOCH_DAYS
+    return round(float(jd) / step) * step
+
+
+_EPOCH_OBLIQUITY: dict[float, float] = {}
+
+
+def plate_zodiac(chrt, epoch_jd: Optional[float] = None) -> tuple[float, float]:
+    """(obliquity, ayanamsha) the plate furniture is drawn at: the zodiac
+    (ecliptic, ring, ticks, signs, terms and decans), the tropics, the hour
+    lines and the star rows. PD time (``epoch_jd`` None): the chart's own.
+    Chart time: the star epoch's (``chart_time_star_epoch``), so every moment
+    of one epoch has the same rigid furniture, which the frontend turns. Half
+    an epoch from its date the true values have moved by at most ~0.6"
+    (obliquity) and ~3.3" (effective ayanamsha): thousandths of a plate pixel.
+    Bodies, houses and angles keep the chart's own values."""
+    if epoch_jd is None:
+        return float(chrt.obl[0]), float(getattr(chrt, "ayanamsha_offset", 0.0) or 0.0)
+    epoch_jd = float(epoch_jd)
+    obliquity = _EPOCH_OBLIQUITY.get(epoch_jd)
+    if obliquity is None:
+        # As chart.Chart computes its own: true obliquity, ephemeris time.
+        _serr, obl = astrology.swe_calc(epoch_jd + astrology.swe_deltat(epoch_jd), astrology.SE_ECL_NUT, 0)
+        if len(_EPOCH_OBLIQUITY) >= 64:
+            _EPOCH_OBLIQUITY.pop(next(iter(_EPOCH_OBLIQUITY)))
+        obliquity = _EPOCH_OBLIQUITY[epoch_jd] = float(obl[0])
+    index = int(getattr(chrt.options, "ayanamsha", 0) or 0)
+    ayanamsha = float(astrology.effective_ayanamsha_ut(epoch_jd, index)) if index else 0.0
+    return obliquity, ayanamsha
+
+
+def astrolabe_star_rows(chrt, star_codes: Optional[tuple[str, ...]], *, epoch_jd: Optional[float] = None) -> list:
     """FixStars rows for the astrolabe.
 
     ``None`` follows the chart's own fixed-star selection; a tuple is the
     astrolabe's independent selection, computed by the same FixStars engine at
-    the chart moment and zodiac. The rete arc does not move stars, so rows are
-    cached across drag steps.
+    the chart moment (or ``epoch_jd``, chart_time_star_epoch) and zodiac. The
+    rete arc does not move stars, so rows are cached across drag steps.
     """
     if star_codes is None:
         return list(getattr(getattr(chrt, "fixstars", None), "data", None) or ())
@@ -314,9 +360,10 @@ def astrolabe_star_rows(chrt, star_codes: Optional[tuple[str, ...]]) -> list:
         return []
     common.ensure_swe_ready()
     _pflag, _hflag, fsflag, _astflag = chrt._zodiac_flags()
+    # On the epoch's grid: the epoch's obliquity and ayanamsha (plate_zodiac).
+    obliquity, ayanamsha = plate_zodiac(chrt, epoch_jd)
     key = (
-        float(chrt.time.jd), int(fsflag), float(chrt.obl[0]),
-        float(getattr(chrt, "ayanamsha_offset", 0.0) or 0.0), star_codes,
+        float(chrt.time.jd if epoch_jd is None else epoch_jd), int(fsflag), obliquity, ayanamsha, star_codes,
     )
     rows = _ASTROLABE_STAR_CACHE.get(key)
     if rows is None:
@@ -327,7 +374,10 @@ def astrolabe_star_rows(chrt, star_codes: Optional[tuple[str, ...]]) -> list:
         if len(swiss_codes) != len(star_codes):
             from webapp.daemon.astrolabe_asterisms import fallback_star_rows
 
-            rows.extend(fallback_star_rows(chrt, (code for code in star_codes if code.startswith("HIP "))))
+            rows.extend(fallback_star_rows(
+                (code for code in star_codes if code.startswith("HIP ")),
+                jd=key[0], obliquity=key[2], ayanamsha=key[3],
+            ))
         if len(_ASTROLABE_STAR_CACHE) >= _ASTROLABE_STAR_CACHE_SIZE:
             _ASTROLABE_STAR_CACHE.pop(next(iter(_ASTROLABE_STAR_CACHE)))
         _ASTROLABE_STAR_CACHE[key] = rows
@@ -349,6 +399,34 @@ def star_facts(row, opts) -> dict:
     }
 
 
+def _rete_stars(rows, opts, eramc, pole, obliquity) -> list:
+    """The stereographic rete's star pointers for FixStars ``rows``."""
+    r_capricorn = proj.tropic_capricorn_radius(obliquity, _R_EQ)
+    out = []
+    for row in rows:
+        try:
+            name = _star_display_name(row, opts)
+            nom = row[fixstars.FixStars.NOMNAME]
+            ra = float(row[fixstars.FixStars.RA])
+            decl = float(row[fixstars.FixStars.DECL])
+            lon = float(row[fixstars.FixStars.LON])
+        except Exception:
+            continue
+        sx, sy = proj.equatorial_to_xy(ra, decl, eramc, _R_EQ, pole)
+        # Cull by the TRUE outer-tropic radius (proj.tropic_capricorn_radius),
+        # not a fabricated 1.25x multiplier: stars outside the outermost
+        # plate circle are not on the astrolabe.
+        if math.hypot(sx, sy) > r_capricorn:
+            continue
+        out.append({
+            "name": name, "nom": nom, "ra": ra, "decl": decl, "lon": lon,
+            "position": format_zodiac_position(lon),
+            **star_facts(row, opts),
+            "x": sx, "y": sy,
+        })
+    return out
+
+
 def _body_name(body_id) -> str:
     """Localized hover name for an astrolabe body or the Lot of Fortune."""
     if body_id == common.CHART_OBJECT_FORTUNE:
@@ -361,39 +439,8 @@ def _tropical(chrt, lon: float) -> float:
     return util.to_tropical_lon(float(lon), float(getattr(chrt, "ayanamsha_offset", 0.0) or 0.0))
 
 
-def _zodiac_divisions(chrt, opts, place) -> dict:
-    """Active term and decan (face) divisions in chart-zodiac longitude.
-
-    ``place(lon)`` projects a chart-zodiac degree on the ecliptic; the skin
-    only draws. Each entry starts at its boundary; index 0 shares the sign
-    boundary the zodiac band already engraves.
-    """
-    def ruler(pid: int) -> dict:
-        color = _body_color_hex(chrt, opts, pid)
-        try:
-            glyph = common.common.get_planet_glyph(pid) or ""
-        except Exception:
-            glyph = ""
-        return {
-            "planetId": pid,
-            "glyph": glyph,
-            "color": color,
-            "colorRole": chart_body_color_role(
-                opts, chrt, pid, is_fortune=pid == common.CHART_OBJECT_FORTUNE, resolved_color=color,
-            ),
-        }
-
-    def entry(sign: int, index: int, pid: int, start: float, end: float) -> dict:
-        return {
-            "sign": sign,
-            "index": index,
-            "start": start,
-            "end": end,
-            **ruler(pid),
-            "boundary": place(start),
-            "mid": place((start + end) / 2.0),
-        }
-
+def _division_segments(opts) -> tuple[list, list]:
+    """The active terms and decans as ``(sign, index, ruler, start, end)``."""
     def active(rows, selected):
         rows = rows or []
         idx = int(selected or 0)
@@ -407,31 +454,82 @@ def _zodiac_divisions(chrt, opts, place) -> dict:
                 pid, span = int(segment[0]), float(segment[1])
             except Exception:
                 continue
-            terms.append(entry(sign, index, pid, cursor, cursor + span))
+            terms.append((sign, index, pid, cursor, cursor + span))
             cursor += span
     decans = []
     for sign, rulers in enumerate(active(getattr(opts, "decans", None), getattr(opts, "seldecan", 0))[:12]):
         for index, pid in enumerate((rulers or [])[:3]):
             try:
                 start = sign * 30.0 + index * 10.0
-                decans.append(entry(sign, index, int(pid), start, start + 10.0))
+                decans.append((sign, index, int(pid), start, start + 10.0))
             except Exception:
                 continue
+    return terms, decans
+
+
+def division_rulers(chrt, opts) -> dict[str, dict]:
+    """Each term and decan ruler's ink at the chart's moment, by planet id:
+    its dignity colour follows the ruler's own place, so it is a fact of the
+    moment (astrolabe_rete_facts.py), unlike the divisions' geometry."""
+    terms, decans = _division_segments(opts)
+    out: dict[str, dict] = {}
+    for _sign, _index, pid, _start, _end in (*terms, *decans):
+        if str(pid) in out:
+            continue
+        color = _body_color_hex(chrt, opts, pid)
+        out[str(pid)] = {
+            "color": color,
+            "colorRole": chart_body_color_role(
+                opts, chrt, pid, is_fortune=pid == common.CHART_OBJECT_FORTUNE, resolved_color=color,
+            ),
+        }
+    return out
+
+
+def _zodiac_divisions(chrt, opts, place) -> dict:
+    """Active term and decan (face) divisions in chart-zodiac longitude.
+
+    ``place(lon)`` projects a chart-zodiac degree on the ecliptic; the skin
+    only draws. Each entry starts at its boundary; index 0 shares the sign
+    boundary the zodiac band already engraves. ``rulers`` holds each ruler's
+    ink, which every entry repeats.
+    """
+    rulers = division_rulers(chrt, opts)
+
+    def entry(sign: int, index: int, pid: int, start: float, end: float) -> dict:
+        try:
+            glyph = common.common.get_planet_glyph(pid) or ""
+        except Exception:
+            glyph = ""
+        return {
+            "sign": sign,
+            "index": index,
+            "start": start,
+            "end": end,
+            "planetId": pid,
+            "glyph": glyph,
+            **rulers[str(pid)],
+            "boundary": place(start),
+            "mid": place((start + end) / 2.0),
+        }
+
+    terms, decans = _division_segments(opts)
     return {
-        "terms": terms,
-        "decans": decans,
+        "terms": [entry(*segment) for segment in terms],
+        "decans": [entry(*segment) for segment in decans],
+        "rulers": rulers,
         # The chart wheel's subdivision ink: ruler colours, or the sign colour.
         "inheritPlanetColors": bool(getattr(opts, "useplanetcolorsforsubdivisions", True)),
     }
 
 
-def _polar_ecliptic_place(chrt, eramc: float):
+def _polar_ecliptic_place(eramc: float, obliquity: float, ayanamsha: float):
     """Polar plate point and unit tangent (increasing longitude) of a
-    chart-zodiac degree, for ticks drawn across the ecliptic path."""
-    obliquity = float(chrt.obl[0])
-
+    chart-zodiac degree, for ticks drawn across the ecliptic path, on the
+    plate's zodiac (``plate_zodiac``)."""
     def at(lon: float) -> tuple[float, float]:
-        ra, dec = polar_azimuthal_service.ecliptic_to_equatorial(_tropical(chrt, lon), 0.0, obliquity)
+        ra, dec = polar_azimuthal_service.ecliptic_to_equatorial(
+            util.to_tropical_lon(float(lon), ayanamsha), 0.0, obliquity)
         return polar_azimuthal_service.project(eramc - ra, dec)
 
     def place(lon: float) -> dict:
@@ -444,16 +542,45 @@ def _polar_ecliptic_place(chrt, eramc: float):
     return place
 
 
-def _house_lines(chrt, ramc, R_eq, eramc=None, pole=1):
+# The last few house-line sets, by every input of their geometry. Spatial and
+# time systems stand on the radix RAMC, so every rete step of a radix asks for
+# the same set (zodiacal meridians turn with the arc and rarely repeat); the
+# systems fixed on the plate (``house_lines_fixed``) stand on no moment at all,
+# so every chart-time step of a place asks for the same set too.
+_HOUSE_LINES_KEPT = 8
+_house_lines_kept: "dict[tuple, list[dict]]" = {}
+# Placidus falls back to Porphyry inside the polar circle (and may fail to
+# converge just outside it), and near it the semi-arc curves of Placidus and
+# Topocentric end between their samples, where the moment's cusp vertex would
+# lengthen them: both are fixed only well clear of it, at any obliquity.
+_SEMIARC_FIXED_LATITUDE = 64.0
+
+
+def house_lines_fixed(system: str, latitude: float) -> bool:
+    """Whether a system's lines are the same curves on the plate at every
+    moment of a place (``astrolabe_house_geometry.RAMC_FREE``): a chart-time
+    step never builds or ships them (astrolabe_rete_facts.py)."""
+    if system in ("P", "T"):
+        return abs(float(latitude)) < _SEMIARC_FIXED_LATITUDE
+    return system in RAMC_FREE
+
+
+def _house_lines(chrt, ramc, R_eq, eramc=None, pole=1, *, project_equatorial=None, plate_obliquity=None):
     """Project the selected system's radix house boundaries.
 
     Spatial and time systems are the radix mundane frame: fixed on the plate at
     the radix RAMC. Zodiacal cusps are ecliptic degrees, so their meridians are
     rete objects and turn with the directed RAMC, staying on their degrees.
+    Systems fixed on the plate at every moment (``house_lines_fixed``) are
+    drawn at RAMC 0 (the plate is drawn relative to the RAMC), clipped to the
+    plate's rim (``plate_obliquity``), without the moment's cusp vertex, so
+    their paths depend only on the place and the plate.
+    A set already projected for the same inputs is reused: each line is a new
+    dict sharing the kept (read-only) paths.
     """
     eramc = ramc if eramc is None else eramc
     system = getattr(chrt.houses, "ui_hsys", chrt.houses.hsys)
-    if system == "N":
+    if system in houses.Houses.NO_CUSP_SYSTEMS:
         return []
     if system in ("P", "K"):
         # Match the existing engine's Porphyry fallback at polar latitudes or
@@ -463,22 +590,41 @@ def _house_lines(chrt, ramc, R_eq, eramc=None, pole=1):
         )
         if astrology._unwrap_1tuple(status) < 0:
             system = "O"
-    return [
-        {
-            "house": house,
-            "longitude": float(chrt.houses.cusps[house]),
-            "construction": CONSTRUCTIONS[system],
-            "paths": [
-                [{"x": round(x, 8), "y": round(y, 8)} for x, y in path]
-                for path in house_paths(
-                    system, house, _tropical(chrt, chrt.houses.cusps[house]),
-                    chrt.place.lat, chrt.obl[0],
-                    eramc if CONSTRUCTIONS[system] == "zodiacal-meridians" else ramc, R_eq, pole,
-                )
-            ],
-        }
-        for house in range(1, houses.Houses.HOUSE_NUM + 1)
-    ]
+    numbers = range(1, houses.Houses.HOUSE_NUM + 1)
+    longitudes = tuple(float(chrt.houses.cusps[house]) for house in numbers)
+    tropical = tuple(_tropical(chrt, chrt.houses.cusps[house]) for house in numbers)
+    fixed = house_lines_fixed(system, chrt.place.lat)
+    if fixed:
+        # The polar plate's lines are not clipped to a tropic.
+        obliquity = float(chrt.obl[0] if plate_obliquity is None else plate_obliquity)
+        line_ramc = 0.0
+        key = ("fixed", system, chrt.place.lat, None if project_equatorial else obliquity, R_eq, pole,
+               project_equatorial)
+    else:
+        obliquity = chrt.obl[0]
+        line_ramc = eramc if CONSTRUCTIONS[system] == "zodiacal-meridians" else ramc
+        key = (system, longitudes, tropical, chrt.place.lat, obliquity, line_ramc, R_eq, pole, project_equatorial)
+    kept = _house_lines_kept.pop(key, None)
+    if kept is None:
+        kept = [
+            {
+                "house": house,
+                "longitude": longitudes[house - 1],
+                "construction": CONSTRUCTIONS[system],
+                "paths": [
+                    [{"x": round(x, 8), "y": round(y, 8)} for x, y in path]
+                    for path in house_paths(
+                        system, house, tropical[house - 1], chrt.place.lat, obliquity, line_ramc, R_eq, pole,
+                        project_equatorial=project_equatorial, cusp_vertex=not fixed,
+                    )
+                ],
+            }
+            for house in numbers
+        ]
+        while len(_house_lines_kept) >= _HOUSE_LINES_KEPT:
+            _house_lines_kept.pop(next(iter(_house_lines_kept)))
+    _house_lines_kept[key] = kept
+    return [{**line, "longitude": longitudes[line["house"] - 1]} for line in kept]
 
 
 # Angle marks on the turned rete: id, short label key, hover name key.
@@ -779,7 +925,36 @@ def _atmospheric_payload(chrt, latitude, eramc) -> dict:
     darkened sky, astrolabechart.py:406-409). The skin paints; nothing is
     recomputed in TypeScript. The Sun's true altitude and azimuth drive the
     frontend's physical sky; sky/ground are its flat fallback."""
-    sun_alt, sun_az = _directed_sun_horizontal(chrt, latitude, eramc)
+    return _atmospheric_for_sun(*_directed_sun_horizontal(chrt, latitude, eramc))
+
+
+def predicted_atmospheric(chrt, jd: float) -> dict:
+    """The chart-time ``atmospheric`` of ``chrt``'s place, options and house
+    system at UT ``jd`` without building a chart: the Sun and the RAMC as
+    chart.Chart computes them (its Swiss context and flags, true obliquity,
+    planets.Planet for the Sun, houses.Houses for the MC's RA), then the
+    horizon transform. Two planet calculations and one house calculation;
+    equal to the chart's own (tests/test_astrolabe_chart_time_step.py)."""
+    from aries.astrology.ephemeris_context import EphemerisContext
+
+    jd = float(jd)
+    context = EphemerisContext.for_chart(chrt, ephe_path=common.get_ephe_path())
+    with context.activate():
+        common.ensure_swe_ready(getattr(chrt.options, "asteroid_ephe_path", None))
+        _serr, obl = astrology.swe_calc(jd + astrology.swe_deltat(jd), astrology.SE_ECL_NUT, 0)
+        pflag, hflag, _fsflag, _astflag = chrt._zodiac_flags()
+        index = int(getattr(chrt.options, "ayanamsha", 0) or 0)
+        offset = astrology.effective_ayanamsha_ut(jd, index) if index else 0.0
+        mc = houses.Houses(
+            jd, hflag, chrt.place.lat, chrt.place.lon, chrt._house_system_code(), obl[0], index, offset,
+        ).ascmc2[houses.Houses.MC]
+        sun = planets.Planet(jd, astrology.SE_SUN, pflag, nolat=getattr(chrt, "nolat", False), obl=obl[0])
+    ra, dec = sun.dataEqu[planets.Planet.RAEQU], sun.dataEqu[planets.Planet.DECLEQU]
+    return _atmospheric_for_sun(*_sun_horizontal(ra, dec, float(chrt.place.lat), mc[houses.Houses.RA]))
+
+
+def _atmospheric_for_sun(sun_alt, sun_az) -> dict:
+    """``_atmospheric_payload`` for the Sun at this altitude and azimuth."""
     sky_rgb = _sky_color_for_altitude(sun_alt)
     return {
         "sunAltitude": float(sun_alt),
@@ -891,27 +1066,15 @@ def _pd_signified_jd(radix, opts, arc_deg: float) -> float:
 
 
 def _radix_local_datetime(radix, jd: float) -> tuple[tuple[int, ...], bool]:
-    """``jd`` as a civil datetime in the radix's own zone (as the PD list
-    shows dates); returns (y, m, d, h, mi, s) with a BC flag."""
-    t = radix.time
-    calflag = symbolic_time._calflag_from_chart(radix)
-    astro_year = (1 - int(t.origyear)) if t.bc else int(t.origyear)
-    offset = astrology.swe_julday(
-        astro_year, int(t.origmonth), int(t.origday),
-        t.hour + t.minute / 60.0 + t.second / 3600.0, calflag,
-    ) - float(t.jd)
+    """``jd`` as a civil datetime in the radix's own zone, by the rule the PD
+    list shows dates with (``moment.utc_to_chart_local``; read back by
+    ``pd_in_chart.event_jd_for_display_datetime``); returns
+    (y, m, d, h, mi, s) with a BC flag."""
+    from engine import moment
 
-    def local(j: float) -> tuple[int, ...]:
-        return symbolic_time._jd_to_datetime_tuple(j + offset, calflag)
-
-    value = local(jd)
-    try:  # zone rules at the event date may differ from those at birth
-        if value[0] > 0:
-            back = pd_in_chart.event_jd_for_display_datetime(radix, datetime.datetime(*value))
-            if abs(back - jd) > 0.5 / 86400.0:
-                value = local(jd + (jd - back))
-    except Exception:
-        pass
+    calendar = 1 if symbolic_time._calflag_from_chart(radix) == astrology.SE_JUL_CAL else 0
+    utc = moment.jd_to_civil_tuple(jd, calendar=calendar)
+    value = tuple(moment.utc_to_chart_local(radix.time, utc, place=radix.place) or utc)
     if value[0] <= 0:
         return (1 - value[0],) + tuple(value[1:]), True
     return tuple(value), False
@@ -992,6 +1155,43 @@ def _chart_information_payload(radix, opts, arc_deg: float) -> dict:
     }
 
 
+def _chart_time_payload(chrt, opts) -> dict:
+    """Chart time: the plate is the chart at its own moment, no rete arc. The
+    corners carry that moment as the wheel does; the primary-direction parts
+    (arc label, signified/symbolic time, snap arcs, PD rows, contacts) are
+    left out, never shown with stale arc values."""
+    value = tuple(int(v) for v in export_chart_json.chart_datetime_tuple(chrt))
+    bc = bool(getattr(chrt.time, "bc", False))
+    top_left = _corner_datetime_lines(chrt, opts, value, bc)
+    name = str(getattr(chrt, "name", "") or "").strip()
+    if getattr(opts, "showradixnameincanvas", False) and name:
+        top_left = [name, *top_left]
+    return {
+        "timeMode": "chart",
+        # A rete drag's time: one turn of the rete is one sidereal day.
+        "minutesPerDegree": _SIDEREAL_DAY_MINUTES / 360.0,
+        "chartDateText": dateformat.date_text(value[0], value[1], value[2], opts, bc=bc),
+        "yearsPerDegree": float(_pd_years_per_degree(opts)),
+        "information": {
+            "showInformation": bool(getattr(opts, "information", True)),
+            "showHouseSystem": bool(getattr(opts, "housesystem", False)),
+            "wheelTheme": int(getattr(opts, "theme", 0)),
+            "topLeft": top_left,
+            "bottomLeft": [],
+            "houseSystemLines": export_chart_json._export_house_system_lines(chrt),
+        },
+        "pd": {"snapArcs": [], "nearbyEvents": []},
+        "contacts": [],
+    }
+
+
+def _time_payload(chrt, opts, delta_deg: float, directions_cache, chart_time: bool) -> dict:
+    """The plate's time facts: the chart's own moment, or the rete arc's."""
+    if chart_time:
+        return _chart_time_payload(chrt, opts)
+    return _direction_stepper_payload(chrt, opts, delta_deg, directions_cache)
+
+
 def _direction_stepper_payload(chrt, opts, delta_deg: float, directions_cache=None) -> dict:
     """Rete arc facts shared by both projections: the PD key, the arc label,
     the chart-information corners and symbolic/real time, and the engine PD
@@ -1011,6 +1211,8 @@ def _direction_stepper_payload(chrt, opts, delta_deg: float, directions_cache=No
             "arc": u"%s %d°%02d'%02d\"" % (
                 mtexts.txts.get("Arc", "Arc"), d_whole, m_whole, s_whole,
             ),
+            # The localized word before the arc, for a rete turn's local preview.
+            "prefix": mtexts.txts.get("Arc", "Arc"),
             "deltaDeg": float(delta_deg),
             "ageYears": information["symbolicTime"]["ageYears"],
         },
@@ -1022,11 +1224,20 @@ def _direction_stepper_payload(chrt, opts, delta_deg: float, directions_cache=No
         # Rete contacts read off the same PD list, within the two-month orb.
         "contactOrbDeg": contact_orb_deg(years_per_deg),
         "contacts": rete_contacts(pd_entries, delta_deg, years_per_deg),
+        # The same contacts at their exact arcs, so a rete drag can light them
+        # locally between the commits (arc-independent: built once per table).
+        "contactArcs": (directions_cache.derived("reteContactArcs", lambda: rete_contact_arcs(pd_entries))
+                        if directions_cache is not None and pds_obj is not None
+                        else rete_contact_arcs(pd_entries)),
     }
 
 
-def workspace_chart_for_document(document_id: Optional[str], *, launcher_kinds: tuple[str, ...] = ()):
-    """Resolve a live workspace chart for view-only children."""
+def workspace_chart_for_document(
+    document_id: Optional[str], *, launcher_kinds: tuple[str, ...] = (), chart_time: bool = False,
+):
+    """Resolve a live workspace chart for view-only children. A chart-time
+    Astrolabe draws its own chart at its own cursor; in primary-direction time
+    it draws the source chart the rete directs."""
     if not document_id:
         return None
     from webapp.daemon.workspace_service import workspace_service
@@ -1034,6 +1245,9 @@ def workspace_chart_for_document(document_id: Optional[str], *, launcher_kinds: 
     session = workspace_service._controller.session(str(document_id))
     if not session:
         return None
+    own = session.get("chart_session") if session.get("launcher_kind") == "astrolabe" else None
+    if chart_time and own is not None and own.chart is not None:
+        return own.chart
     if session.get("launcher_kind") in launcher_kinds and session.get("parent_document_id"):
         parent = workspace_service._controller.session(str(session.get("parent_document_id")))
         if parent:
@@ -1045,10 +1259,28 @@ def workspace_chart_for_document(document_id: Optional[str], *, launcher_kinds: 
     return session.get("chart")
 
 
+def workspace_cursor_for_document(document_id: Optional[str]) -> Optional[tuple[int, ...]]:
+    """The civil cursor of a chart-time Astrolabe (its own ChartSession's
+    display datetime), the moment a chart-time drag measures minutes from."""
+    if not document_id:
+        return None
+    from webapp.daemon.workspace_service import workspace_service
+
+    session = workspace_service._controller.session(str(document_id))
+    cs = (session or {}).get("chart_session")
+    value = getattr(cs, "display_datetime", None) if cs is not None else None
+    if not value or len(value) < 6:
+        return None
+    return tuple(int(v) for v in tuple(value)[:6])
+
+
 class AstrolabeService:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._directions_cache = _ReteDirectionsCache()
+        # MEASUREMENT ONLY (speed log): the last geometry call's split on this
+        # thread, ms: waiting for the lock, options + radix, the plate build.
+        self.step_timing = threading.local()
 
     def geometry(
         self,
@@ -1060,49 +1292,121 @@ class AstrolabeService:
         projection: str = PROJECTION_STEREOGRAPHIC,
         lattice: bool = False,
         full_sphere: bool = False,
+        panorama: bool = False,
         asterisms: bool = False,
         star_field: str = "settings",
         marked: Optional[list[str]] = None,
         pd_overlay: bool = False,
         pd_focus: Optional[str] = None,
+        rete_step: bool = False,
+        chart_time: bool = False,
+        epoch_parts: bool = False,
+        base_star_epoch: Optional[float] = None,
     ) -> dict:
+        """``rete_step``: the caller ships only the arc's facts
+        (astrolabe_rete_facts.py), so either plate builds only those (not with
+        the PD overlay, whose loci depend on the whole payload).
+
+        ``chart_time``: the plate shows its chart at the chart's own moment,
+        stepped by that chart's cursor. No rete arc or PD overlay applies; a
+        ``rete_step`` ships the moment's facts, the frontend turning its last
+        whole plate by the change in RAMC (astrolabe_rete_facts.py).
+        A step never builds the epoch furniture; ``epoch_parts`` (with
+        ``rete_step``, chart time) asks for it alone, off the step path, built
+        only when the moment's star epoch is not ``base_star_epoch``, the
+        client plate's (``epoch_parts_due``)."""
+        if chart_time:
+            delta_deg, pd_overlay, pd_focus = 0.0, False, None
         field = star_field if star_field in STAR_FIELDS else "settings"
         codes = star_field_codes(field)
         marked_codes = normalized_star_codes(marked or ())
+        timing = self.step_timing
+        asked = time.perf_counter()
         with self._lock:
+            locked = time.perf_counter()
+            timing.parts = {"lockMs": (locked - asked) * 1000.0}
             canonical_opts = chart_snapshot_service.options
             display_opts = effective_display_options(canonical_opts)
-            radix = self._radix(document_id, source, source_name, canonical_opts)
+            radix = self._radix(document_id, source, source_name, canonical_opts, chart_time=chart_time)
+            built = time.perf_counter()
+            timing.parts["setupMs"] = (built - locked) * 1000.0
+            # The rete turns on the chart's RAMC and horizon: off for an
+            # untimed chart ('mundane_view'); the view shows why.
+            unavailable = untimed_chart.unavailable_payload("mundane_view", radix, projection=projection)
+            if unavailable is not None:
+                return unavailable
             # Forward-only rete: directions are forward in time. wx clamps the
             # arc to max(0.0, ...) (morin.py:19367,19377,19427); the daemon holds
             # the same clamp regardless of what the skin sends.
             delta = max(0.0, float(delta_deg))
-            if projection == PROJECTION_POLAR_EQUIDISTANT:
-                payload = self._build_polar(
-                    radix, display_opts, delta, lattice=lattice, full_sphere=full_sphere,
-                    star_codes=codes, marked_codes=marked_codes, pd_overlay=pd_overlay,
-                )
-            else:
-                payload = self._build(
-                    radix, display_opts, delta, star_codes=codes, marked_codes=marked_codes,
-                    pd_overlay=pd_overlay,
-                )
-            if asterisms:
-                from webapp.daemon.astrolabe_asterisms import geometry
+            star_epoch = chart_time_star_epoch(radix.time.jd) if chart_time else None
+            epoch_parts = bool(rete_step and chart_time and epoch_parts
+                               and epoch_parts_due(star_epoch, base_star_epoch))
+            cursor = workspace_cursor_for_document(document_id) if chart_time else None
+            plate = dict(
+                projection=projection, lattice=lattice, full_sphere=full_sphere, panorama=panorama,
+                asterisms=asterisms, codes=codes, marked_codes=marked_codes, pd_overlay=pd_overlay,
+                pd_focus=pd_focus, rete_step=rete_step, chart_time=chart_time, star_epoch=star_epoch,
+                epoch_parts=epoch_parts, cursor=cursor, timing=timing, built=built,
+            )
+            if not epoch_parts:
+                return self._plate(radix, display_opts, delta, **plate)
+        # The epoch furniture (~10-20 ms) is built outside the lock a step
+        # takes, from the snapshot taken under it: the chart object (a step
+        # replaces it, never changes it), the display options and the epoch.
+        # It needs no step's state, and its answer names the moment and place
+        # it was drawn for (``eramc``, ``starEpoch``, ``lat``, ``lon``), so
+        # the frontend turns it to its own plate or discards it
+        # (astrolabe-rete-facts.ts applyEpochParts).
+        return self._plate(radix, display_opts, delta, **plate)
 
-                payload["asterisms"] = geometry(
-                    radix, display_opts, payload["eramc"], payload["projection"],
-                    payload["radii"].get("rim", payload["radii"]["capricorn"]),
-                )
-            if pd_focus and payload.get("pdReprojection"):
-                # A focused PD significator adds its next contacts (view state
-                # from the skin; rows and geometry stay engine-owned).
-                payload["pdReprojection"]["focus"] = build_pd_focus(
-                    _pd_sky(radix, display_opts), display_opts, self._directions_cache.get(radix, display_opts)[1], pd_focus,
-                    delta, payload["projection"], payload["yearsPerDegree"],
-                )
-            attach_display_loci(radix, payload)
-            return payload
+    def _plate(
+        self, radix, display_opts, delta, *, projection, lattice, full_sphere, panorama, asterisms, codes,
+        marked_codes, pd_overlay, pd_focus, rete_step, chart_time, star_epoch, epoch_parts, cursor, timing, built,
+    ) -> dict:
+        """``geometry``'s plate for one snapshot of its inputs."""
+        if projection == PROJECTION_POLAR_EQUIDISTANT:
+            payload = self._build_polar(
+                radix, display_opts, delta, lattice=lattice, full_sphere=full_sphere or panorama, panorama=panorama,
+                star_codes=codes, marked_codes=marked_codes, pd_overlay=pd_overlay,
+                facts_only=rete_step and not pd_overlay,
+                chart_time=chart_time, star_epoch_jd=star_epoch, epoch_parts=epoch_parts,
+            )
+        else:
+            payload = self._build(
+                radix, display_opts, delta, star_codes=codes, marked_codes=marked_codes,
+                pd_overlay=pd_overlay, facts_only=rete_step and not pd_overlay,
+                chart_time=chart_time, star_epoch_jd=star_epoch, epoch_parts=epoch_parts,
+            )
+        timing.parts["buildMs"] = (time.perf_counter() - built) * 1000.0
+        # A rete step turns the last full plate's asterisms (astrolabe_rete_facts.py);
+        # the PD overlay's loci also reach asterism stars, so it keeps them. In
+        # chart time they are epoch furniture: drawn at the star epoch, shipped
+        # by whole plates and epoch parts.
+        if asterisms and (not rete_step or pd_overlay or epoch_parts):
+            from webapp.daemon.astrolabe_asterisms import geometry
+
+            polar = payload["projection"] == PROJECTION_POLAR_EQUIDISTANT
+            payload["asterisms"] = geometry(
+                radix, display_opts, payload["eramc"], payload["projection"],
+                payload["radii"].get("rim", payload["radii"]["capricorn"]),
+                epoch_jd=star_epoch, rim_declination=payload.get("rimDeclination") if polar else None,
+            )
+        if pd_focus and payload.get("pdReprojection"):
+            # A focused PD significator adds its next contacts (view state
+            # from the skin; rows and geometry stay engine-owned).
+            payload["pdReprojection"]["focus"] = build_pd_focus(
+                _pd_sky(radix, display_opts), display_opts, self._directions_cache.get(radix, display_opts)[1], pd_focus,
+                delta, payload["projection"], payload["yearsPerDegree"],
+            )
+        attach_display_loci(radix, payload)
+        if chart_time and "projection" in payload:
+            # A step turns the last whole plate only on the same star epoch.
+            payload["starEpoch"] = star_epoch
+            payload["cursorDatetime"] = list(
+                cursor or (int(v) for v in export_chart_json.chart_datetime_tuple(radix))
+            )
+        return payload
 
     def earth(
         self,
@@ -1118,8 +1422,8 @@ class AstrolabeService:
         return polar_azimuthal_service.earth_geometry(place_lon)
 
     @staticmethod
-    def _radix(document_id, source, source_name, canonical_opts):
-        radix = workspace_chart_for_document(document_id, launcher_kinds=("astrolabe",))
+    def _radix(document_id, source, source_name, canonical_opts, *, chart_time: bool = False):
+        radix = workspace_chart_for_document(document_id, launcher_kinds=("astrolabe",), chart_time=chart_time)
         if radix is not None:
             return radix
         source_path = (
@@ -1133,40 +1437,74 @@ class AstrolabeService:
 
     def _build_polar(
         self, chrt, opts, delta_deg: float, *, lattice: bool = False, full_sphere: bool = False,
+        panorama: bool = False,
         star_codes: Optional[tuple[str, ...]] = None,
         marked_codes: tuple[str, ...] = (),
         pd_overlay: bool = True,
+        facts_only: bool = False,
+        chart_time: bool = False,
+        star_epoch_jd: Optional[float] = None,
+        epoch_parts: bool = False,
     ) -> dict:
+        """The polar plate. ``facts_only`` (a rete step, astrolabe_rete_facts.py)
+        builds only what the arc changes: the fixed frame, the rotating ecliptic,
+        zodiac and stars are left out; the objects, the moving frame lines and
+        points, the house lines and the time facts are built as the whole plate
+        builds them, and in chart time the rim the objects fit and the term and
+        decan rulers' ink. ``epoch_parts`` (a chart-time ``epochParts``
+        request, never a step) adds everything drawn on the epoch's zodiac (``plate_zodiac``):
+        the star pointers, ecliptic, signs, degrees, divisions and hour lines."""
         ramc = chrt.houses.ascmc2[houses.Houses.MC][houses.Houses.RA]
         eramc = ramc + float(delta_deg)
-        payload = polar_azimuthal_service.build_polar_geometry(
-            chrt, opts, eramc, lattice=lattice, full_sphere=full_sphere,
-            star_rows=astrolabe_star_rows(chrt, star_codes),
-            marked_rows=astrolabe_star_rows(chrt, marked_codes),
-        )
-        place = _polar_ecliptic_place(chrt, eramc)
-        signs = common.common.Signs1 if getattr(opts, "signs", True) else common.common.Signs2
-        payload.update({
+        plate_obl, plate_ayan = plate_zodiac(chrt, star_epoch_jd)
+        marked_rows = astrolabe_star_rows(chrt, marked_codes, epoch_jd=star_epoch_jd)
+        frame = {
             "name": getattr(chrt, "name", ""),
             "lat": float(chrt.place.lat),
             "lon": float(chrt.place.lon),
-            "obliquity": float(chrt.obl[0]),
+            "obliquity": plate_obl,
             "ramc": float(ramc),
             "delta": float(delta_deg),
             "eramc": float(eramc),
             "jd": float(chrt.time.jd),
             "atmospheric": _atmospheric_payload(chrt, float(chrt.place.lat), eramc),
-            "zodiacSigns": [
-                {"sign": sign, "glyph": signs[sign], **place(sign * 30.0)}
-                for sign in range(12)
-            ],
-            "zodiacDegrees": [
-                {"sign": sign, "degree": degree, "label": f"{degree}°", **place(sign * 30.0 + degree)}
-                for sign in range(12) for degree in (0, 10, 20)
-            ],
-            "zodiacDivisions": _zodiac_divisions(chrt, opts, place),
-            **_direction_stepper_payload(chrt, opts, delta_deg, self._directions_cache),
+        }
+        if facts_only:
+            payload = polar_azimuthal_service.build_polar_facts(
+                chrt, opts, eramc, marked_rows=marked_rows, full_sphere=full_sphere,
+                plate_obliquity=plate_obl if chart_time else None,
+            )
+            payload.update({**frame, **_time_payload(chrt, opts, delta_deg, self._directions_cache, chart_time)})
+            if chart_time:
+                payload["zodiacDivisions"] = {"rulers": division_rulers(chrt, opts)}
+            if panorama:
+                payload["viewProjection"] = "miller"
+                payload["houseLines"] = _house_lines(
+                    chrt, ramc, 1.0, eramc, project_equatorial=polar_azimuthal_service.project,
+                )
+            if epoch_parts:
+                # A chart-time epochParts request: the epoch's furniture.
+                payload["stars"] = polar_azimuthal_service._star_pointers(
+                    astrolabe_star_rows(chrt, star_codes, epoch_jd=star_epoch_jd), opts, eramc,
+                )
+                payload["ecliptic"] = polar_azimuthal_service.ecliptic_paths(eramc, plate_obl, plate_ayan)
+                payload.update(self._polar_zodiac(chrt, opts, eramc, plate_obl, plate_ayan, panorama))
+            return payload
+        payload = polar_azimuthal_service.build_polar_geometry(
+            chrt, opts, eramc, lattice=lattice, full_sphere=full_sphere,
+            star_rows=astrolabe_star_rows(chrt, star_codes, epoch_jd=star_epoch_jd),
+            marked_rows=marked_rows, plate_obliquity=plate_obl, zodiac_offset=plate_ayan,
+        )
+        payload.update({
+            **frame,
+            **self._polar_zodiac(chrt, opts, eramc, plate_obl, plate_ayan, panorama),
+            **_time_payload(chrt, opts, delta_deg, self._directions_cache, chart_time),
         })
+        if panorama:
+            payload["viewProjection"] = "miller"
+            payload["houseLines"] = _house_lines(
+                chrt, ramc, 1.0, eramc, project_equatorial=polar_azimuthal_service.project,
+            )
         if pd_overlay:
             payload["pdReprojection"] = build_pd_overlay(
                 _pd_sky(chrt, opts), opts, delta_deg, PROJECTION_POLAR_EQUIDISTANT,
@@ -1176,130 +1514,69 @@ class AstrolabeService:
                 chrt, opts, PROJECTION_POLAR_EQUIDISTANT)
         return payload
 
+    @staticmethod
+    def _polar_zodiac(chrt, opts, eramc, obliquity, ayanamsha, panorama) -> dict:
+        """The polar plate's zodiac (signs, degrees, divisions) on the plate's
+        zodiac (``plate_zodiac``), and the Miller view's hour lines."""
+        place = _polar_ecliptic_place(eramc, obliquity, ayanamsha)
+        signs = common.common.Signs1 if getattr(opts, "signs", True) else common.common.Signs2
+        bw = bool(getattr(opts, "bw", False))
+
+        def sign_ink(sign: int) -> dict:
+            # The stereographic rete's per-sign element tint, for the Miller band.
+            color = _rgb_to_hex(common.get_sign_color(opts, sign, bw=bw))
+            return {"color": color, "colorRole": sign_color_role(opts, sign, resolved_color=color)}
+
+        out = {
+            "zodiacSigns": [
+                {"sign": sign, "glyph": signs[sign], **sign_ink(sign), **place(sign * 30.0)}
+                for sign in range(12)
+            ],
+            "zodiacDegrees": [
+                {"sign": sign, "degree": degree, "label": f"{degree}°", **place(sign * 30.0 + degree)}
+                for sign in range(12) for degree in (0, 10, 20)
+            ],
+            "zodiacDivisions": _zodiac_divisions(chrt, opts, place),
+        }
+        if panorama:
+            out["hourLines"] = plate_lines.unequal_hour_lines(
+                chrt.place.lat, obliquity, project_equatorial=polar_azimuthal_service.project,
+            )
+        return out
+
     def _pd_significators(self, chrt, opts, projection):
         entries = self._directions_cache.get(chrt, opts)[1]
         return self._directions_cache.derived(
             ("significators", projection), lambda: build_pd_significators(_pd_sky(chrt, opts), opts, entries, projection))
 
-    def _build(
-        self, chrt, opts, delta_deg: float, *, star_codes: Optional[tuple[str, ...]] = None,
-        marked_codes: tuple[str, ...] = (),
-        pd_overlay: bool = True,
-    ) -> dict:
+    @staticmethod
+    def _plate_frame(chrt, delta_deg, latitude, obliquity, eramc, pole, plate_lat, h_cy) -> dict:
+        """The stereographic payload's scalar frame: chart, arc, plate and radii."""
+        return {
+            "name": getattr(chrt, "name", ""),
+            "lat": float(latitude),
+            "lon": float(chrt.place.lon),
+            "pole": "north" if pole > 0 else "south",
+            "plateLat": float(plate_lat),
+            "obliquity": float(obliquity),
+            "ramc": float(chrt.houses.ascmc2[houses.Houses.MC][houses.Houses.RA]),
+            "delta": float(delta_deg),
+            "eramc": float(eramc),
+            "jd": float(chrt.time.jd),
+            "projection": PROJECTION_STEREOGRAPHIC,
+            "center": {"horizonOffset": float(h_cy)},
+            "radii": {
+                "equator": float(_R_EQ),
+                "cancer": float(proj.tropic_cancer_radius(obliquity, _R_EQ)),
+                "capricorn": float(proj.tropic_capricorn_radius(obliquity, _R_EQ)),
+            },
+        }
+
+    @staticmethod
+    def _stereo_bodies(chrt, opts, eramc, obliquity, latitude, pole) -> list:
+        """Bodies on the stereographic plate: true RA/Dec sphere and
+        ecliptic-degree foot, filled when above the horizon."""
         R_eq = _R_EQ
-        obliquity = chrt.obl[0]
-        latitude = chrt.place.lat
-        longitude = chrt.place.lon
-        ramc = chrt.houses.ascmc2[houses.Houses.MC][houses.Houses.RA]
-        eramc = ramc + float(delta_deg)
-        # The plate is cut for the visible pole: sky points take pole * dec,
-        # the tympan the (nudged) plate latitude (astrolabe_projection).
-        pole = proj.plate_pole(latitude)
-        plate_lat = proj.plate_latitude(latitude)
-
-        # --- Plate radii (astrolabechart.py:146-166, R_eq=1) ----------------
-        r_cancer = proj.tropic_cancer_radius(obliquity, R_eq)
-        r_capricorn = proj.tropic_capricorn_radius(obliquity, R_eq)
-        r_equator = R_eq
-
-        # Horizon: proj.horizon_circle returns center as a POSITIVE magnitude.
-        # astrolabechart draws the horizon centre at SCREEN y = cy - h_off
-        # (astrolabechart.py:473) — i.e. ABOVE the NCP, toward S / the zenith —
-        # so in NCP-relative space (y down) the centre offset is -h_off, NOT
-        # +h_off. Shipping +h_off mirrored the horizon to the wrong side.
-        h_off, h_rad = proj.horizon_circle(plate_lat, R_eq)
-        h_cy = -h_off  # NCP-relative horizon-centre y (matches wx cy - h_off)
-
-        # --- Tympan (fixed plate) -------------------------------------------
-        tympan = {
-            "horizon": {"cx": 0.0, "cy": h_cy, "r": h_rad},
-            "equator": {"cx": 0.0, "cy": 0.0, "r": r_equator},
-            "tropicCancer": {"cx": 0.0, "cy": 0.0, "r": r_cancer},
-            "tropicCapricorn": {"cx": 0.0, "cy": 0.0, "r": r_capricorn},
-            # Meridian: vertical through the NCP, spanning the Capricorn disk.
-            "meridian": {"x1": 0.0, "y1": -r_capricorn, "x2": 0.0, "y2": r_capricorn},
-            "houseLines": _house_lines(chrt, ramc, R_eq, eramc, pole),
-            "hourLines": plate_lines.unequal_hour_lines(plate_lat, obliquity, R_eq),
-        }
-        # Almucantars and azimuths at the plate's 5° division; azimuths are
-        # great circles the renderer clips to the sky, those not reaching the
-        # zenith also outside ``azimuthStop`` (astrolabe_plate_lines).
-        grid = plate_lines.plate_grid(plate_lat, R_eq)
-        tympan["almucantars"] = grid["almucantars"]
-        tympan["azimuths"] = grid["azimuths"]
-        tympan["azimuthStop"] = grid["azimuthStop"]
-
-        # --- Rete (rotating: ecliptic + signs + star pointers) --------------
-        _, ecl_r = proj.ecliptic_circle(obliquity, R_eq)
-        ecx, ecy = proj.ecliptic_center_xy(obliquity, R_eq, eramc, pole)
-        # The eccentric ecliptic circle is tropical frame geometry; zodiac
-        # degrees (signs, ticks, body feet) are chart-zodiac and must be
-        # converted so sidereal signs sit ayanamsa-rotated on the rete.
-        signs = common.common.Signs1 if getattr(opts, "signs", True) else common.common.Signs2
-        bw = bool(getattr(opts, "bw", False))
-        sign_boundaries = []
-        sign_glyphs = []
-        for i in range(12):
-            # Real per-sign element tint from the engine — common.get_sign_color
-            # (astrolabechart.py:679,900). Replaces the invented flat grey.
-            sign_clr = _rgb_to_hex(common.get_sign_color(opts, i, bw=bw))
-            sign_role = sign_color_role(opts, i, resolved_color=sign_clr)
-            bx, by = proj.ecliptic_degree_xy(_tropical(chrt, i * 30), obliquity, R_eq, eramc, pole)
-            sign_boundaries.append({
-                "sign": i,
-                "x": bx,
-                "y": by,
-                "color": sign_clr,
-                "colorRole": sign_role,
-            })
-            # Glyph anchor at the sign midpoint, on the ecliptic circle.
-            mx, my = proj.ecliptic_degree_xy(_tropical(chrt, i * 30.0 + 15.0), obliquity, R_eq, eramc, pole)
-            sign_glyphs.append({
-                "sign": i,
-                "glyph": signs[i],
-                "x": mx,
-                "y": my,
-                "color": sign_clr,
-                "colorRole": sign_role,
-            })
-
-        def _rete_stars(rows):
-            out = []
-            for row in rows:
-                try:
-                    name = _star_display_name(row, opts)
-                    nom = row[fixstars.FixStars.NOMNAME]
-                    ra = float(row[fixstars.FixStars.RA])
-                    decl = float(row[fixstars.FixStars.DECL])
-                    lon = float(row[fixstars.FixStars.LON])
-                except Exception:
-                    continue
-                sx, sy = proj.equatorial_to_xy(ra, decl, eramc, R_eq, pole)
-                # Cull by the TRUE outer-tropic radius (proj.tropic_capricorn_radius),
-                # not a fabricated 1.25x multiplier: stars outside the outermost
-                # plate circle are not on the astrolabe.
-                if math.hypot(sx, sy) > r_capricorn:
-                    continue
-                out.append({
-                    "name": name, "nom": nom, "ra": ra, "decl": decl, "lon": lon,
-                    "position": format_zodiac_position(lon),
-                    **star_facts(row, opts),
-                    "x": sx, "y": sy,
-                })
-            return out
-
-        stars = _rete_stars(astrolabe_star_rows(chrt, star_codes))
-        marked_stars = _rete_stars(astrolabe_star_rows(chrt, marked_codes))
-
-        rete = {
-            "ecliptic": {"cx": ecx, "cy": ecy, "r": ecl_r},
-            "signBoundaries": sign_boundaries,
-            "signGlyphLabels": sign_glyphs,
-            "stars": stars,
-            "markedStars": marked_stars,
-        }
-
-        # --- Bodies (true RA/Dec sphere + ecliptic-degree foot) -------------
         bodies = []
         for (bid, ra, decl, lon, glyph, color) in _iter_visible_bodies(chrt, opts):
             sx, sy = proj.equatorial_to_xy(ra, decl, eramc, R_eq, pole)
@@ -1330,65 +1607,167 @@ class AstrolabeService:
                 "isSun": bool(bid == astrology.SE_SUN),
                 "diskRadius": _disk_radius(chrt, bid, sx, sy),
             })
+        return bodies
 
-        # --- Atmospheric layer (DEFAULT view) --------------------------------
-        # Filled plate: ground below horizon, sky above, sun-altitude-driven
-        # sky colour (astrolabechart._draw_atmospheric / _atmo_draw_plate_disk,
-        # astrolabechart.py:310-456). The React skin paints the lens; the daemon
-        # ships the engine-computed colours + altitude so nothing is recomputed
-        # in TypeScript.
-        atmospheric = _atmospheric_payload(chrt, latitude, eramc)
+    @staticmethod
+    def _stereo_rete(chrt, opts, eramc, pole, plate_obl, plate_ayan, star_rows) -> dict:
+        """The stereographic rete, zodiac band and divisions on the plate's
+        zodiac (``plate_zodiac``): everything that turns rigidly with the RAMC
+        within one star epoch. ``star_rows``: ``(stars, marked)`` FixStars rows."""
+        R_eq = _R_EQ
+        _, ecl_r = proj.ecliptic_circle(plate_obl, R_eq)
+        ecx, ecy = proj.ecliptic_center_xy(plate_obl, R_eq, eramc, pole)
 
-        # --- Circle text labels (Equator / Horizon / Ecliptic) ---------------
-        # astrolabechart._draw_circle_labels (astrolabechart.py:1007-1032). Anchor
-        # points in projection space; the skin places the text.
-        circle_labels = {
-            "equator": {"x": 0.0, "y": -r_equator, "color": _rgb_to_hex(_CLR_EQUATOR)},
-            "horizon": {"x": 0.0, "y": h_cy + h_rad, "color": _rgb_to_hex(_CLR_HORIZON)},
-            "ecliptic": {"x": ecx, "y": ecy - ecl_r, "color": _rgb_to_hex(_CLR_ECLIPTIC)},
+        def at(lon: float) -> tuple[float, float]:
+            # The eccentric ecliptic circle is tropical frame geometry; zodiac
+            # degrees (signs, ticks) are chart-zodiac and are converted so
+            # sidereal signs sit ayanamsa-rotated on the rete.
+            return proj.ecliptic_degree_xy(util.to_tropical_lon(float(lon), plate_ayan), plate_obl, R_eq, eramc, pole)
+
+        signs = common.common.Signs1 if getattr(opts, "signs", True) else common.common.Signs2
+        bw = bool(getattr(opts, "bw", False))
+        sign_boundaries = []
+        sign_glyphs = []
+        for i in range(12):
+            # Real per-sign element tint from the engine — common.get_sign_color
+            # (astrolabechart.py:679,900). Replaces the invented flat grey.
+            sign_clr = _rgb_to_hex(common.get_sign_color(opts, i, bw=bw))
+            sign_role = sign_color_role(opts, i, resolved_color=sign_clr)
+            bx, by = at(i * 30)
+            sign_boundaries.append({"sign": i, "x": bx, "y": by, "color": sign_clr, "colorRole": sign_role})
+            # Glyph anchor at the sign midpoint, on the ecliptic circle.
+            mx, my = at(i * 30.0 + 15.0)
+            sign_glyphs.append({
+                "sign": i, "glyph": signs[i], "x": mx, "y": my, "color": sign_clr, "colorRole": sign_role,
+            })
+        rete = {
+            "ecliptic": {"cx": ecx, "cy": ecy, "r": ecl_r},
+            "signBoundaries": sign_boundaries,
+            "signGlyphLabels": sign_glyphs,
+            "stars": _rete_stars(star_rows[0], opts, eramc, pole, plate_obl),
+            "markedStars": _rete_stars(star_rows[1], opts, eramc, pole, plate_obl),
         }
-
         # --- Graduated zodiac wheel band (1/5/10/30 ticks + glyphs) ----------
         # astrolabechart._draw_zodiac_wheel_band (astrolabechart.py:613-680).
         # Ship the 360 tick anchor points (each with its level) + the 12 glyph
         # anchors at sign midpoints; the skin draws the radial strokes inward.
         zodiac_ticks = []
         for deg in range(360):
-            tx, ty = proj.ecliptic_degree_xy(_tropical(chrt, deg), obliquity, R_eq, eramc, pole)
+            tx, ty = at(deg)
             level = 30 if deg % 30 == 0 else 10 if deg % 10 == 0 else 5 if deg % 5 == 0 else 1
             zodiac_ticks.append({"deg": deg, "x": tx, "y": ty, "level": level})
-        zodiac_band = {
-            "ecliptic": {"cx": ecx, "cy": ecy, "r": ecl_r},
-            "ticks": zodiac_ticks,
-            "glyphs": sign_glyphs,
-        }
 
         def _rete_place(lon: float) -> dict:
-            x, y = proj.ecliptic_degree_xy(_tropical(chrt, lon), obliquity, R_eq, eramc, pole)
+            x, y = at(lon)
             return {"x": x, "y": y}
 
-        stepper = _direction_stepper_payload(chrt, opts, delta_deg, self._directions_cache)
+        return {
+            "rete": rete,
+            "zodiacBand": {"ecliptic": {"cx": ecx, "cy": ecy, "r": ecl_r}, "ticks": zodiac_ticks, "glyphs": sign_glyphs},
+            "zodiacDivisions": _zodiac_divisions(chrt, opts, _rete_place),
+        }
+
+    def _build(
+        self, chrt, opts, delta_deg: float, *, star_codes: Optional[tuple[str, ...]] = None,
+        marked_codes: tuple[str, ...] = (),
+        pd_overlay: bool = True,
+        facts_only: bool = False,
+        chart_time: bool = False,
+        star_epoch_jd: Optional[float] = None,
+        epoch_parts: bool = False,
+    ) -> dict:
+        """The stereographic plate. ``facts_only`` (a rete step,
+        astrolabe_rete_facts.py) builds only what the arc changes: the fixed
+        tympan and the rotating rete, zodiac and body geometry are left out,
+        each body keeps its id and ``above``; in chart time the bodies are
+        whole, with the term and decan rulers' ink. ``epoch_parts`` (a
+        chart-time ``epochParts`` request, never a step) adds everything drawn on the
+        epoch's zodiac (``plate_zodiac``): rete, zodiac band, divisions,
+        tropics, meridian and hour lines."""
+        R_eq = _R_EQ
+        # Bodies and angles: the chart's own obliquity. Plate furniture: the
+        # plate's zodiac (the chart's own in PD time, the epoch's in chart time).
+        obliquity = chrt.obl[0]
+        plate_obl, plate_ayan = plate_zodiac(chrt, star_epoch_jd)
+        latitude = chrt.place.lat
+        ramc = chrt.houses.ascmc2[houses.Houses.MC][houses.Houses.RA]
+        eramc = ramc + float(delta_deg)
+        # The plate is cut for the visible pole: sky points take pole * dec,
+        # the tympan the (nudged) plate latitude (astrolabe_projection).
+        pole = proj.plate_pole(latitude)
+        plate_lat = proj.plate_latitude(latitude)
+
+        # --- Plate radii (astrolabechart.py:146-166, R_eq=1) ----------------
+        r_cancer = proj.tropic_cancer_radius(plate_obl, R_eq)
+        r_capricorn = proj.tropic_capricorn_radius(plate_obl, R_eq)
+        r_equator = R_eq
+
+        # Horizon: proj.horizon_circle returns center as a POSITIVE magnitude.
+        # astrolabechart draws the horizon centre at SCREEN y = cy - h_off
+        # (astrolabechart.py:473) — i.e. ABOVE the NCP, toward S / the zenith —
+        # so in NCP-relative space (y down) the centre offset is -h_off, NOT
+        # +h_off. Shipping +h_off mirrored the horizon to the wrong side.
+        h_off, h_rad = proj.horizon_circle(plate_lat, R_eq)
+        h_cy = -h_off  # NCP-relative horizon-centre y (matches wx cy - h_off)
+
+        # --- Tympan (fixed plate) -------------------------------------------
+        tympan = {
+            "horizon": {"cx": 0.0, "cy": h_cy, "r": h_rad},
+            "equator": {"cx": 0.0, "cy": 0.0, "r": r_equator},
+            "tropicCancer": {"cx": 0.0, "cy": 0.0, "r": r_cancer},
+            "tropicCapricorn": {"cx": 0.0, "cy": 0.0, "r": r_capricorn},
+            # Meridian: vertical through the NCP, spanning the Capricorn disk.
+            "meridian": {"x1": 0.0, "y1": -r_capricorn, "x2": 0.0, "y2": r_capricorn},
+            "houseLines": _house_lines(chrt, ramc, R_eq, eramc, pole, plate_obliquity=plate_obl),
+        }
+        full = not facts_only
+        if full or epoch_parts:
+            tympan["hourLines"] = plate_lines.unequal_hour_lines(plate_lat, plate_obl, R_eq)
+        if full:
+            # Almucantars and azimuths at the plate's 5° division; azimuths are
+            # great circles the renderer clips to the sky, those not reaching the
+            # zenith also outside ``azimuthStop`` (astrolabe_plate_lines).
+            grid = plate_lines.plate_grid(plate_lat, R_eq)
+            tympan["almucantars"] = grid["almucantars"]
+            tympan["azimuths"] = grid["azimuths"]
+            tympan["azimuthStop"] = grid["azimuthStop"]
+
+        # --- Rete (rotating: ecliptic + signs + star pointers) --------------
+        rete = {}
+        if full or epoch_parts:
+            rete = self._stereo_rete(chrt, opts, eramc, pole, plate_obl, plate_ayan, (
+                astrolabe_star_rows(chrt, star_codes, epoch_jd=star_epoch_jd),
+                astrolabe_star_rows(chrt, marked_codes, epoch_jd=star_epoch_jd),
+            ))
+        elif chart_time:
+            rete = {"zodiacDivisions": {"rulers": division_rulers(chrt, opts)}}
+
+        if full or chart_time:
+            bodies = self._stereo_bodies(chrt, opts, eramc, obliquity, latitude, pole)
+        else:
+            # A PD rete step: the bodies keep their place, only ``above`` changes.
+            bodies = [
+                {"id": int(bid), "above": bool(polar_azimuthal_service.altitude(eramc - ra, decl, latitude) > 0.0)}
+                for (bid, ra, decl, _lon, _glyph, _color) in _iter_visible_bodies(chrt, opts)
+            ]
+
+        # --- Circle text labels (Equator / Horizon / Ecliptic) ---------------
+        # astrolabechart._draw_circle_labels (astrolabechart.py:1007-1032). Anchor
+        # points in projection space; the skin places the text.
+        _, ecl_r = proj.ecliptic_circle(plate_obl, R_eq)
+        ecx, ecy = proj.ecliptic_center_xy(plate_obl, R_eq, eramc, pole)
+        circle_labels = {
+            "equator": {"x": 0.0, "y": -r_equator, "color": _rgb_to_hex(_CLR_EQUATOR)},
+            "horizon": {"x": 0.0, "y": h_cy + h_rad, "color": _rgb_to_hex(_CLR_HORIZON)},
+            "ecliptic": {"x": ecx, "y": ecy - ecl_r, "color": _rgb_to_hex(_CLR_ECLIPTIC)},
+        }
+
+        stepper = _time_payload(chrt, opts, delta_deg, self._directions_cache, chart_time)
 
         return {
-            "name": getattr(chrt, "name", ""),
-            "lat": float(latitude),
-            "lon": float(longitude),
-            "pole": "north" if pole > 0 else "south",
-            "plateLat": float(plate_lat),
-            "obliquity": float(obliquity),
-            "ramc": float(ramc),
-            "delta": float(delta_deg),
-            "eramc": float(eramc),
-            "jd": float(chrt.time.jd),
-            "projection": PROJECTION_STEREOGRAPHIC,
-            "center": {"horizonOffset": float(h_cy)},
-            "radii": {
-                "equator": float(r_equator),
-                "cancer": float(r_cancer),
-                "capricorn": float(r_capricorn),
-            },
+            **self._plate_frame(chrt, delta_deg, latitude, plate_obl, eramc, pole, plate_lat, h_cy),
             "tympan": tympan,
-            "rete": rete,
+            **rete,
             "bodies": bodies,
             **({"pdReprojection": {
                 **build_pd_overlay(
@@ -1396,12 +1775,12 @@ class AstrolabeService:
                     self._directions_cache.get(chrt, opts)[1], stepper["yearsPerDegree"],
                 ),
                 "significators": self._pd_significators(chrt, opts, PROJECTION_STEREOGRAPHIC),
-            }} if pd_overlay else {}),
+            }} if pd_overlay and full else {}),
             "angles": _angle_points(chrt, eramc, obliquity, latitude, R_eq, pole),
-            "atmospheric": atmospheric,
+            # Filled plate: ground below horizon, sky above, sun-altitude-driven
+            # sky colour (astrolabechart._draw_atmospheric, astrolabechart.py:310-456).
+            "atmospheric": _atmospheric_payload(chrt, latitude, eramc),
             "circleLabels": circle_labels,
-            "zodiacBand": zodiac_band,
-            "zodiacDivisions": _zodiac_divisions(chrt, opts, _rete_place),
             **stepper,
         }
 

@@ -13,6 +13,7 @@ import arabicparts
 import mtexts
 import util
 import eclipses
+import untimed_chart
 
 
 SIGNS = (
@@ -133,6 +134,7 @@ class SearchObject(object):
 		display_segments=None,
 		fixedstar_code=None,
 		asteroid_number=None,
+		unsupported_reason=None,
 	):
 		self.id = oid
 		self.label = label
@@ -148,6 +150,14 @@ class SearchObject(object):
 		self.display_segments = list(display_segments or [])
 		self.fixedstar_code = fixedstar_code
 		self.asteroid_number = asteroid_number
+		# A point the catalog's chart cannot compute (an untimed radix's angles,
+		# cusps and Lots): it keeps its id and label so saved selections still
+		# resolve, but it has no longitude and takes no role in any technique.
+		self.unsupported_reason = unsupported_reason
+		if unsupported_reason is not None:
+			self.longitude = None
+			self.can_promittor = False
+			self.can_significator = False
 
 
 # Physical transit roles are narrower than the multi-technique Search roles.
@@ -169,6 +179,8 @@ TRANSIT_POINT_ROLES = {
 def transit_point_role(obj, role):
 	if obj is None:
 		return 'unsupported(point_unavailable)'
+	if getattr(obj, 'unsupported_reason', None) is not None:
+		return 'unsupported(%s)' % obj.unsupported_reason
 	status = TRANSIT_POINT_ROLES.get(obj.family, {}).get(role, 'unsupported(unregistered_point_role)')
 	if status == 'supported' and not getattr(obj, 'can_' + role, False):
 		return 'unsupported(point_role_unavailable)'
@@ -207,6 +219,17 @@ class SearchCatalog(object):
 		self._add_fixed_stars()
 		self._add_arabic_parts()
 		self._add_custom_points()
+
+
+	def _untimed_reason(self, family):
+		"""``untimed_chart.UNSUPPORTED_REASON`` for an angle, cusp or Lot
+		family of an untimed (or untimed-derived) catalog chart, else None."""
+		return untimed_chart.point_unsupported_reason(self.chart, family)
+
+
+	def unsupported_reason(self, oid):
+		obj = self.objects_by_id.get(oid)
+		return getattr(obj, 'unsupported_reason', None) if obj is not None else None
 
 
 	def _add_object(self, obj):
@@ -346,7 +369,8 @@ class SearchCatalog(object):
 					SearchObject.SOURCE_ANGLE,
 					asc_lon,
 					can_promittor=True,
-					can_significator=True
+					can_significator=True,
+					unsupported_reason=self._untimed_reason('asc'),
 				)
 			)
 			self._add_object(SearchObject(
@@ -356,6 +380,7 @@ class SearchCatalog(object):
 				SearchObject.SOURCE_ANGLE,
 				util.normalize(float(asc_lon) + 180.0),
 				can_significator=True,
+				unsupported_reason=self._untimed_reason('dsc'),
 			))
 
 		if mc_lon is not None:
@@ -367,7 +392,8 @@ class SearchCatalog(object):
 					SearchObject.SOURCE_ANGLE,
 					mc_lon,
 					can_promittor=True,
-					can_significator=True
+					can_significator=True,
+					unsupported_reason=self._untimed_reason('mc'),
 				)
 			)
 			self._add_object(SearchObject(
@@ -377,6 +403,7 @@ class SearchCatalog(object):
 				SearchObject.SOURCE_ANGLE,
 				util.normalize(float(mc_lon) + 180.0),
 				can_significator=True,
+				unsupported_reason=self._untimed_reason('ic'),
 			))
 
 		if lof_lon is not None:
@@ -388,7 +415,8 @@ class SearchCatalog(object):
 					SearchObject.SOURCE_FORTUNE,
 					lof_lon,
 					can_promittor=True,
-					can_significator=True
+					can_significator=True,
+					unsupported_reason=self._untimed_reason('fortune'),
 					)
 				)
 
@@ -401,6 +429,7 @@ class SearchCatalog(object):
 				'point:vertex', mtexts.txts['Vertex'],
 				SearchObject.FAMILY_ANGLE, SearchObject.SOURCE_ANGLE,
 				vertex_lon, can_significator=True,
+				unsupported_reason=self._untimed_reason('vertex'),
 			))
 
 		if syzygy_lon is not None:
@@ -448,6 +477,7 @@ class SearchCatalog(object):
 				SearchObject.SOURCE_HOUSE_CUSP,
 				longitude,
 				can_significator=True,
+				unsupported_reason=self._untimed_reason('cusp'),
 			))
 
 	def _add_fixed_stars(self):
@@ -478,6 +508,7 @@ class SearchCatalog(object):
 		if self.chart.parts is None or self.chart.parts.parts is None:
 			return
 
+		unsupported = self._untimed_reason('lot')
 		for idx, part in enumerate(self.chart.parts.parts):
 			try:
 				label = part[arabicparts.ArabicParts.NAME]
@@ -493,7 +524,8 @@ class SearchCatalog(object):
 					SearchObject.SOURCE_ARABIC_PART,
 					lon,
 					can_promittor=False,
-					can_significator=True
+					can_significator=True,
+					unsupported_reason=unsupported,
 				)
 			)
 

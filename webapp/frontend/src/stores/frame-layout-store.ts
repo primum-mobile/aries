@@ -13,6 +13,18 @@ export const SIDEBAR_COLLAPSE_THRESHOLD = 96;
 export const RIGHT_PANE_MIN_WIDTH = 300;
 export const RIGHT_PANE_STARTUP_WIDTH = 360;
 export const RIGHT_PANE_COLLAPSE_THRESHOLD = SIDEBAR_COLLAPSE_THRESHOLD;
+/** The bottom table pane under the chart, like an editor's terminal panel.
+ * Its height cap: null is the default, 219 px (CSS; the header and five rows),
+ * never above 30% of the chart area; a drag stores a height in px, persisted
+ * (`bottomPaneCap`) through closing, full screen and relaunch. The pane is its
+ * table's height up to the cap. */
+export const BOTTOM_PANE_MIN_HEIGHT = 120;
+/** Dragged below this, the pane closes (its height stays as it was). */
+export const BOTTOM_PANE_COLLAPSE_THRESHOLD = 60;
+
+export function clampBottomPaneHeight(height: number): number {
+  return Math.max(BOTTOM_PANE_MIN_HEIGHT, Math.round(height));
+}
 const RIGHT_PANE_COMPACT_LIST_MIN_WIDTH = 360;
 const RIGHT_PANE_DENSE_LIST_MIN_WIDTH = RIGHT_PANE_COMPACT_LIST_MIN_WIDTH;
 const RIGHT_PANE_DIRECTIONS_MIN_WIDTH = 330;
@@ -34,11 +46,11 @@ export type RightPaneModuleKind =
   | "profections"
   | "eclipses"
   | "pd-positions"
-  | "lunar-mansions"
   | "chart-events"
   | "aspect-list"
   | "calendar"
   | "astrocart-controls"
+  | "ephemeris-controls"
   | "feature-catalog";
 
 export type RightPaneModuleRole =
@@ -142,12 +154,6 @@ const RIGHT_PANE_WIDTH_POLICIES: Record<RightPaneModuleKind, RightPaneWidthPolic
     minContentWidth: 480,
     preferredWidth: 600,
   },
-  "lunar-mansions": {
-    kind: "lunar-mansions",
-    role: "standard-inspector-table",
-    minContentWidth: RIGHT_PANE_STANDARD_TABLE_MIN_WIDTH,
-    preferredWidth: 640,
-  },
   "chart-events": {
     kind: "chart-events",
     role: "dense-event-list",
@@ -171,6 +177,12 @@ const RIGHT_PANE_WIDTH_POLICIES: Record<RightPaneModuleKind, RightPaneWidthPolic
     role: "configuration-pane",
     minContentWidth: 360,
     preferredWidth: 390,
+  },
+  "ephemeris-controls": {
+    kind: "ephemeris-controls",
+    role: "configuration-pane",
+    minContentWidth: 280,
+    preferredWidth: 320,
   },
   "feature-catalog": {
     kind: "feature-catalog",
@@ -205,6 +217,18 @@ type FrameLayoutState = {
   sidebarDragging: boolean;
   rightPaneWidth: number;
   rightPaneDragging: boolean;
+  /** The bottom pane's document (the Speculum, then its tiles) is open for
+   * the active chart tab. */
+  bottomPaneOpen: boolean;
+  /** The section last scrolled to (the rail's active tab), restored on open. */
+  bottomPaneSection: string | null;
+  /** A request to scroll the document to a section (opening a table); `seq`
+   * makes a repeated request for the same section a new one. Not persisted. */
+  bottomPaneJump: { id: string; seq: number } | null;
+  bottomPaneHeight: number | null;
+  bottomPaneDragging: boolean;
+  /** The document fills the chart frame (not persisted; closing the pane ends it). */
+  bottomPaneFull: boolean;
   inspectorOpen: boolean;
   notesPaneOpen: boolean;
   notesFocusRequest: NotesFocusRequest | null;
@@ -213,7 +237,11 @@ type FrameLayoutState = {
   primaryDirectionsSettingsDock: PrimaryDirectionsSettingsDock;
   /** Local chart presentation; null adopts the daemon's initial view. */
   dashboardView: boolean | null;
-  toggleDashboardView: (initial: boolean) => void;
+  /** The same for biwheels, composite and Davison charts (Shift+Tab): their
+   * own choice, so the radix dashboard never opens them in the dashboard. */
+  pairDashboardView: boolean | null;
+  /** `pair`: switch the biwheel/composite/Davison view instead of the radix one. */
+  toggleDashboardView: (initial: boolean, pair?: boolean) => void;
 
   setSidebarOpen: (open: boolean) => void;
   toggleSidebar: () => void;
@@ -224,6 +252,14 @@ type FrameLayoutState = {
   setRightPaneWidth: (width: number) => void;
   resetRightPaneWidth: () => void;
   setRightPaneDragging: (dragging: boolean) => void;
+  /** Open the document (if closed) and scroll it to `section`. */
+  openBottomPane: (section: string) => void;
+  closeBottomPane: () => void;
+  setBottomPaneSection: (section: string) => void;
+  setBottomPaneHeight: (height: number) => void;
+  resetBottomPaneHeight: () => void;
+  setBottomPaneDragging: (dragging: boolean) => void;
+  setBottomPaneFull: (full: boolean) => void;
   setInspectorOpen: (open: boolean) => void;
   toggleInspector: () => void;
   setNotesPaneOpen: (open: boolean) => void;
@@ -258,6 +294,12 @@ export const useFrameLayoutStore = create<FrameLayoutState>()(
       sidebarDragging: false,
       rightPaneWidth: RIGHT_PANE_STARTUP_WIDTH,
       rightPaneDragging: false,
+      bottomPaneOpen: false,
+      bottomPaneSection: null,
+      bottomPaneJump: null,
+      bottomPaneHeight: null,
+      bottomPaneDragging: false,
+      bottomPaneFull: false,
       inspectorOpen: false,
       notesPaneOpen: false,
       notesFocusRequest: null,
@@ -265,7 +307,10 @@ export const useFrameLayoutStore = create<FrameLayoutState>()(
       searchFiltersDock: "bottom",
       primaryDirectionsSettingsDock: "bottom",
       dashboardView: null,
-      toggleDashboardView: (initial) => set((state) => ({ dashboardView: !(state.dashboardView ?? initial) })),
+      pairDashboardView: null,
+      toggleDashboardView: (initial, pair = false) => set((state) => (pair
+        ? { pairDashboardView: !(state.pairDashboardView ?? initial) }
+        : { dashboardView: !(state.dashboardView ?? initial) })),
 
       setSidebarOpen: (open) => set({ sidebarOpen: open }),
       toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
@@ -276,6 +321,17 @@ export const useFrameLayoutStore = create<FrameLayoutState>()(
       setRightPaneWidth: (width) => set({ rightPaneWidth: clampRightPaneWidth(width) }),
       resetRightPaneWidth: () => set({ rightPaneWidth: RIGHT_PANE_STARTUP_WIDTH }),
       setRightPaneDragging: (dragging) => set({ rightPaneDragging: dragging }),
+      openBottomPane: (section) => set((state) => ({
+        bottomPaneOpen: true,
+        bottomPaneSection: section,
+        bottomPaneJump: { id: section, seq: (state.bottomPaneJump?.seq ?? 0) + 1 },
+      })),
+      closeBottomPane: () => set({ bottomPaneOpen: false, bottomPaneFull: false, bottomPaneJump: null }),
+      setBottomPaneSection: (section) => set((state) => (state.bottomPaneSection === section ? state : { bottomPaneSection: section })),
+      setBottomPaneFull: (full) => set({ bottomPaneFull: full }),
+      setBottomPaneHeight: (height) => set({ bottomPaneHeight: clampBottomPaneHeight(height) }),
+      resetBottomPaneHeight: () => set({ bottomPaneHeight: null }),
+      setBottomPaneDragging: (dragging) => set({ bottomPaneDragging: dragging }),
       setInspectorOpen: (open) => set({ inspectorOpen: open }),
       toggleInspector: () =>
         set((state) => {
@@ -296,17 +352,25 @@ export const useFrameLayoutStore = create<FrameLayoutState>()(
         sidebarWidth: state.sidebarWidth,
         leftSidebarSize: state.leftSidebarSize,
         rightPaneWidth: state.rightPaneWidth,
+        bottomPaneOpen: state.bottomPaneOpen,
+        bottomPaneSection: state.bottomPaneSection,
+        // A new key: heights stored before the 30% default are not restored.
+        bottomPaneCap: state.bottomPaneHeight,
         inspectorOpen: state.inspectorOpen,
         notesPaneOpen: state.notesPaneOpen,
         searchFiltersDock: state.searchFiltersDock,
         primaryDirectionsSettingsDock: state.primaryDirectionsSettingsDock,
         dashboardView: state.dashboardView,
+        pairDashboardView: state.pairDashboardView,
       }),
       merge: (persisted, current) => {
-        const saved = (persisted ?? {}) as Partial<FrameLayoutState>;
+        const saved = (persisted ?? {}) as Partial<FrameLayoutState> & { bottomPaneCap?: unknown; bottomPaneTableId?: unknown };
+        // Before the document a layout stored one table id: open on that table.
+        const legacyTable = typeof saved.bottomPaneTableId === "string" ? saved.bottomPaneTableId : null;
         return {
           ...current,
           dashboardView: typeof saved.dashboardView === "boolean" ? saved.dashboardView : null,
+          pairDashboardView: typeof saved.pairDashboardView === "boolean" ? saved.pairDashboardView : null,
           sidebarOpen: persistedBool(saved.sidebarOpen, current.sidebarOpen),
           sidebarWidth: clampSidebarWidth(
             persistedNumber(saved.sidebarWidth, current.sidebarWidth),
@@ -315,6 +379,11 @@ export const useFrameLayoutStore = create<FrameLayoutState>()(
           rightPaneWidth: clampRightPaneWidth(
             persistedNumber(saved.rightPaneWidth, current.rightPaneWidth),
           ),
+          bottomPaneOpen: typeof saved.bottomPaneOpen === "boolean" ? saved.bottomPaneOpen : legacyTable !== null,
+          bottomPaneSection: typeof saved.bottomPaneSection === "string" ? saved.bottomPaneSection : legacyTable,
+          bottomPaneHeight: typeof saved.bottomPaneCap === "number" && Number.isFinite(saved.bottomPaneCap)
+            ? clampBottomPaneHeight(saved.bottomPaneCap)
+            : null,
           inspectorOpen: persistedBool(saved.inspectorOpen, current.inspectorOpen),
           notesPaneOpen: persistedBool(saved.notesPaneOpen, current.notesPaneOpen),
           searchFiltersDock: persistedPaneDock(
@@ -330,3 +399,13 @@ export const useFrameLayoutStore = create<FrameLayoutState>()(
     },
   ),
 );
+
+/** The frame's dashboard view for this chart's kind (null: the daemon's
+ * `enabled`): radix charts follow `dashboardView`, every other kind
+ * (biwheel, composite, Davison) `pairDashboardView`. */
+export function frameDashboardView(
+  state: Pick<FrameLayoutState, "dashboardView" | "pairDashboardView">,
+  dashboard: { kind?: string } | null | undefined,
+): boolean | null {
+  return (dashboard?.kind ?? "radix") === "radix" ? state.dashboardView : state.pairDashboardView;
+}

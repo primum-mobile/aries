@@ -10,7 +10,10 @@ rust-version = "1.77.2"
 
 [lib]
 name = "aries_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop only: main.rs and the integration tests link the rlib. The mobile
+# template's staticlib and cdylib (iOS/Android) were an extra full link, and in
+# release an extra LTO link, on every build; restore them before adding mobile.
+crate-type = ["rlib"]
 
 [features]
 # CI release rehearsal only (.github/workflows/windows-release-rehearsal.yml):
@@ -32,6 +35,16 @@ lto = true
 overflow-checks = true
 panic = "abort"
 strip = "symbols"
+
+# Dev and test builds: no debug info for third-party crates. On macOS the
+# default keeps every dependency's codegen-unit objects (~260k files, GBs) for
+# lldb. Aries' own crate keeps line tables, so panics and backtraces still name
+# file and line; switch to `debug = true` locally to step through it in lldb.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [lints.rust]
 unused_must_use = "deny"
@@ -88,3 +101,8 @@ windows-version = "0.1.7"
 # Globalization, KeyboardAndMouse, Registry, SystemInformation and
 # Storage_FileSystem serve the support diagnostics report (diagnostics.rs).
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Networking_WinHttp", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Use the Secret Service for persistent storage, with keyutils as its cached
+# fallback. RustCrypto avoids a runtime OpenSSL dependency for secret transfer.
+keyring = { version = "3.6.3", default-features = false, features = ["linux-native-sync-persistent", "crypto-rust"] }

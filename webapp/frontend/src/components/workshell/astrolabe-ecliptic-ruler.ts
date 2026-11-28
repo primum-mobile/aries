@@ -10,6 +10,28 @@
 
 import type { AstrolabeRenderStyle } from "@/lib/chart/astrolabe-render-style";
 
+import type { PolarPath } from "@/lib/daemon/client";
+
+/** Tangent of the sampled ecliptic at the point nearest an angle. */
+export function eclipticTangent(paths: PolarPath[], x: number, y: number): [number, number] | null {
+  let best: { path: PolarPath; index: number } | null = null;
+  let bestDistance = Infinity;
+  for (const path of paths) {
+    for (let index = 0; index < path.length; index++) {
+      const distance = Math.hypot(path[index][0] - x, path[index][1] - y);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = { path, index };
+      }
+    }
+  }
+  if (!best) return null;
+  const { path, index } = best;
+  const before = path[Math.max(0, index - 1)];
+  const after = path[Math.min(path.length - 1, index + 1)];
+  return [after[0] - before[0], after[1] - before[1]];
+}
+
 export type AstrolabeEclipticStyle = "scale" | "dividedBand" | "line";
 
 export const ASTROLABE_ECLIPTIC_STYLES: readonly AstrolabeEclipticStyle[] = ["scale", "dividedBand", "line"];
@@ -69,6 +91,19 @@ export function eclipticSamplesFromPath(points: Array<[number, number]>, inside:
   });
 }
 
+/** Reach of an angle tick across the engraving and the active division bands. */
+export function eclipticAngleReach(
+  tick: number, engravingDepth: number | null, divisionDepth: number, innerGap: number,
+  terms: boolean, decans: boolean,
+): { outward: number; inward: number } {
+  const outerReach = (divisions: boolean) => tick * 1.7 + (divisions ? tick * 1.4 + divisionDepth : 0);
+  return {
+    outward: outerReach(terms),
+    inward: engravingDepth == null ? outerReach(decans)
+      : (decans ? innerGap + divisionDepth : engravingDepth) + tick * 0.6,
+  };
+}
+
 /**
  * Engrave the scale or divided band. Sign ticks span `sign.from` (negative:
  * beyond the ecliptic, toward the outside) to `sign.to` inward, so each plate
@@ -82,6 +117,7 @@ export function engraveEcliptic(
   strokes: { fine: number; medium: number },
   ink: string,
   sign: { from: number; to: number },
+  traceRail?: (points: Array<[number, number]>) => void,
 ): void {
   if (samples.length !== 360) return;
   const at = (sample: EclipticSample, depth: number): [number, number] => (
@@ -119,6 +155,10 @@ export function engraveEcliptic(
     // Hairline rails: the outer one is the true ecliptic, the inner one half
     // strength so the eye still finds the exact line.
     const rail = (depth: number) => () => {
+      if (traceRail) {
+        traceRail([...samples, samples[0]].map((sample) => at(sample, depth)));
+        return;
+      }
       samples.forEach((sample, degree) => (degree ? ctx.lineTo(...at(sample, depth)) : ctx.moveTo(...at(sample, depth))));
       ctx.closePath();
     };

@@ -1064,7 +1064,12 @@ def compute_distributions(chrt, options, start_lambda=None, key=DEFAULT_KEY_Y_PE
         Uses the traditional Hellenistic rising-times table (rt_0p5.txt).
         Original table-based implementation preserved below as
         _compute_distributions_ascensional_times().
+
+    Both methods direct by primary motion from the birth moment's horizon
+    (oblique ascensions at the place, default releaser the Ascendant), so an
+    untimed radix has no circumambulations: ``PrimaryDirectionsUnavailable``.
     """
+    primdirs.require_supported(chrt)
     profile = normalize_promissor_profile(
         promissor_profile if promissor_profile is not None else promissor_profile_from_options(options)
     )

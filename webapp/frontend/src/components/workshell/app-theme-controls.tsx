@@ -4,7 +4,7 @@
 "use client";
 
 import Color from "colorjs.io";
-import { ChevronDown, RotateCcw, Shuffle } from "lucide-react";
+import { ChevronDown, RotateCcw, Shuffle, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useT, type TFunc } from "@/lib/i18n/i18n";
@@ -14,6 +14,19 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  patchOptions,
+  type GlyphSetEntry,
+  type GlyphSetKind,
+  type ThemeState,
+} from "@/lib/daemon/client";
 import { StyleLabColorPicker } from "@/components/workshell/style-lab-color-picker";
 import { cn } from "@/lib/utils";
 import {
@@ -32,6 +45,9 @@ import {
   type AppMaterialProperty,
 } from "@/lib/theme/app-material";
 import { resolveSimpleCssValue } from "@/lib/theme/app-material-runtime";
+import { DEFAULT_MORINUS_TEXT_FONT } from "@/lib/chart/chart-fonts";
+import { DEFAULT_SYMBOL_FONT } from "@/lib/chart/symbol-font";
+import { uploadStyleLabFont } from "@/lib/style-lab/fonts";
 import {
   CHART_KEY_COLOR_SOURCES,
   chartKeyColor,
@@ -179,6 +195,10 @@ const UI_TYPEFACE_OPTIONS: readonly {
   {
     value: "'M PLUS 1 Code', 'FreeSans', ui-sans-serif, system-ui, sans-serif",
     label: "M PLUS 1 Code",
+  },
+  {
+    value: "'Hershey Simplex', 'FreeSans', ui-sans-serif, system-ui, sans-serif",
+    label: "Hershey Simplex",
   },
   {
     value: "system-ui, sans-serif",
@@ -567,6 +587,176 @@ function NumberRow({
 
 const APP_THEME_GESTURE_OWNER = "app-theme" as const;
 
+// Glyphs: one app-wide choice per kind, an app option rather than theme data,
+// so it survives theme switches (webapp/daemon/glyph_set_service.py).
+const GLYPH_SET_OPTION: Readonly<Record<GlyphSetKind, "glyphplanets" | "glyphzodiac">> = {
+  planets: "glyphplanets",
+  zodiac: "glyphzodiac",
+};
+// Morinus slots: Sun to Saturn, and Aries to Pisces.
+const GLYPH_SET_SAMPLE: Readonly<Record<GlyphSetKind, string>> = {
+  planets: "ABCDEFG",
+  zodiac: "abcdefghijkl",
+};
+
+function glyphSetSampleFamily(entry: GlyphSetEntry | undefined): string {
+  return entry?.family ? `"${entry.family}", ${DEFAULT_SYMBOL_FONT}` : DEFAULT_SYMBOL_FONT;
+}
+
+// Serialized writes: a late reply to an earlier choice never replaces a newer
+// optimistic one (the same pattern as the table precision choices).
+let glyphSetSave = Promise.resolve();
+let glyphSetRevision = 0;
+
+function saveGlyphSet(kind: GlyphSetKind, id: string) {
+  const revision = ++glyphSetRevision;
+  const store = useThemeStore.getState();
+  const theme = store.theme;
+  if (theme?.glyphSets) {
+    store.applyThemeState({
+      ...theme,
+      glyphSets: {
+        ...theme.glyphSets,
+        selected: { ...theme.glyphSets.selected, [kind]: id },
+      },
+    } satisfies ThemeState);
+  }
+  glyphSetSave = glyphSetSave.catch(() => undefined).then(async () => {
+    try {
+      const next = await patchOptions({ display: { [GLYPH_SET_OPTION[kind]]: id } });
+      if (revision === glyphSetRevision) {
+        useThemeStore.getState().applyThemeState(next.themeState);
+      }
+    } catch (error) {
+      console.error("[glyph-sets]", error);
+      if (revision === glyphSetRevision) await useThemeStore.getState().fetchThemeState();
+    }
+  });
+}
+
+function GlyphSetSample({ kind, entry }: { kind: GlyphSetKind; entry: GlyphSetEntry | undefined }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="shrink-0 text-[color:var(--aries-inspector-muted-color)]"
+      style={{ fontFamily: glyphSetSampleFamily(entry) }}
+    >
+      {GLYPH_SET_SAMPLE[kind]}
+    </span>
+  );
+}
+
+function GlyphSetRow({ kind, label }: { kind: GlyphSetKind; label: string }) {
+  const t = useT();
+  const glyphSets = useThemeStore((state) => state.theme?.glyphSets);
+  const entries = useMemo(
+    () => glyphSets?.available.filter((entry) => entry.kind === kind) ?? [],
+    [glyphSets?.available, kind],
+  );
+  if (!glyphSets || entries.length === 0) return null;
+  const selectedId = glyphSets.selected[kind];
+  const selected = entries.find((entry) => entry.id === selectedId) ?? entries[0];
+  // Font names are shown untranslated, in the UI face; the built-in set's
+  // name is a translatable key.
+  const entryName = (entry: GlyphSetEntry) =>
+    entry.labelKey ? t(entry.labelKey) : entry.label ?? entry.id;
+  return (
+    <ControlRow
+      label={label}
+      overridden={selected.id !== "morinus"}
+      onReset={() => saveGlyphSet(kind, "morinus")}
+    >
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          data-aries-control-appearance="local"
+          aria-label={label}
+          className="flex h-[var(--aries-control-height-small)] w-full min-w-0 items-center gap-[var(--aries-control-gap-compact)] rounded-[var(--aries-radius-control-compact)] border border-[color:var(--aries-inspector-divider-color)] bg-[var(--aries-inspector-background)] px-[var(--aries-control-gap-compact)] text-left outline-none"
+        >
+          <span className="min-w-0 flex-1 truncate">{entryName(selected)}</span>
+          <GlyphSetSample kind={kind} entry={selected} />
+          <ChevronDown size={12} className="shrink-0 text-[color:var(--aries-inspector-muted-color)]" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuRadioGroup
+            value={selected.id}
+            onValueChange={(value: string) => {
+              if (value !== selected.id) saveGlyphSet(kind, value);
+            }}
+          >
+            {entries.map((entry) => (
+              <DropdownMenuRadioItem key={entry.id} value={entry.id}>
+                <span className="min-w-0 flex-1 truncate">{entryName(entry)}</span>
+                <GlyphSetSample kind={kind} entry={entry} />
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </ControlRow>
+  );
+}
+
+// Opens a font file and imports it as a glyph set (role "symbols"), then picks
+// it for every kind it draws.
+const GLYPH_FONT_ACCEPT = ".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2";
+
+function GlyphFontImport() {
+  const t = useT();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<"slots" | "file" | null>(null);
+  const importFile = async (file: File) => {
+    setBusy(true);
+    setFailure(null);
+    try {
+      const asset = await uploadStyleLabFont(file, { role: "symbols", licenseNote: "" });
+      await useThemeStore.getState().fetchThemeState();
+      for (const kind of asset.glyphKinds ?? []) saveGlyphSet(kind, `asset:${asset.id}`);
+    } catch (error) {
+      console.error("[glyph-sets] import", error);
+      setFailure(String(error).includes("symbol font must draw") ? "slots" : "file");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="px-[var(--aries-inspector-padding-x)] pt-1">
+      <input
+        ref={inputRef}
+        type="file"
+        accept={GLYPH_FONT_ACCEPT}
+        className="hidden"
+        data-aries-control-appearance="local"
+        aria-label={t("styleLab.app.glyphs.import")}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) void importFile(file);
+        }}
+      />
+      <div className="flex justify-end">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => inputRef.current?.click()}
+          className="inline-flex h-7 items-center gap-1 rounded-[var(--aries-radius-control-compact)] border border-[color:var(--aries-inspector-divider-color)] px-2 text-[length:var(--aries-font-size-small)] text-[color:var(--aries-inspector-title-color)] hover:bg-[var(--aries-navbar-hover-bg)] disabled:opacity-30"
+        >
+          <Upload size={12} />
+          {t("styleLab.app.glyphs.import")}
+        </button>
+      </div>
+      {failure ? (
+        <p
+          role="alert"
+          className="pt-1 text-[length:var(--aries-font-size-micro)] leading-relaxed text-[color:var(--aries-validation-error)]"
+        >
+          {failure === "slots" ? t("styleLab.app.glyphs.importNoSlots") : t("styleLab.app.glyphs.importFailed")}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export function AppThemeControls() {
   const t = useT();
   const semanticOverrides = useChartStyleEditorStore((state) => state.semanticOverrides);
@@ -651,7 +841,7 @@ export function AppThemeControls() {
   const currentTypeface = String(
     semanticOverrides[UI_TYPEFACE_TOKEN]
       ?? uiTypefaceDefault
-      ?? "'FreeSans', ui-sans-serif, system-ui, sans-serif",
+      ?? DEFAULT_MORINUS_TEXT_FONT,
   );
   const typefaceOptions = UI_TYPEFACE_OPTIONS.some(
     (option) => option.value === currentTypeface,
@@ -927,6 +1117,13 @@ export function AppThemeControls() {
             ))}
           </select>
         </ControlRow>
+      </section>
+
+      <section className="border-b border-[color:var(--aries-inspector-divider-color)] pb-2">
+        <SectionTitle>{t("styleLab.app.glyphs.title")}</SectionTitle>
+        <GlyphSetRow kind="planets" label={t("styleLab.app.glyphs.planets")} />
+        <GlyphSetRow kind="zodiac" label={t("styleLab.app.glyphs.zodiac")} />
+        <GlyphFontImport />
       </section>
 
       <section className="border-b border-[color:var(--aries-inspector-divider-color)] pb-2">

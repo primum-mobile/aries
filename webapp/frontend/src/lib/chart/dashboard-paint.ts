@@ -3,9 +3,11 @@
 
 import { cellBox, moonRowBand, moonRowBaseline, moonRowHeight, type DashboardLayout, type DashRect } from "./dashboard-layout";
 import { aspectGridBodies } from "./dashboard-canvas";
+import { paintCrossAspectGrid } from "./dashboard-cross-grid";
 import { SE_TRUE_NODE } from "./glyphs";
 import { fitOuterLabelPrefix } from "./outer-label-names";
 import type { ChartDashboard, ChartDashboardBody } from "./types";
+import type { DashModule } from "./retained-paint-plan";
 
 /**
  * Chart dashboard module painters. Pixel reference: the accepted design-lab
@@ -80,11 +82,12 @@ const OUT_OF_BOUNDS = "color-mix(in srgb, var(--aries-text-dim) 14%, transparent
 /** The wheel's body-glyph font token, else its general symbol font. */
 const bodyFont = (p: Pick<DashboardPaint, "fonts">) => p.fonts.body ?? p.fonts.symbols;
 
-const bodyColor = (p: DashboardPaint, entry: { color?: string; colorRole?: string } | undefined) =>
+/** Glyph ink: the payload role (with its resolved colour as fallback), else muted text. */
+export const bodyColor = (p: DashboardPaint, entry: { color?: string; colorRole?: string } | undefined) =>
   p.color(entry?.colorRole ? `var(${entry.colorRole}, ${entry.color ?? "currentColor"})` : entry?.color ?? "var(--aries-text-muted)");
 
-function moduleLines(p: DashboardPaint, widths: { rule: number; frame: number }): Lines {
-  const rule = p.color(MODULE_RULE);
+function moduleLines(p: DashboardPaint, widths: ModuleLineOverride): Lines {
+  const rule = widths.color ?? p.color(MODULE_RULE);
   return { rule, frame: rule, ruleWidth: widths.rule, frameWidth: widths.frame };
 }
 
@@ -107,21 +110,122 @@ export type DashboardPrint = {
   moonHeading: boolean;
 };
 
-export function paintDashboard(p: DashboardPaint, layout: DashboardLayout, widths = { rule: 1, frame: 2 }, print?: DashboardPrint): void {
+/** A module's own line widths and, optionally, line ink (a resolved colour). */
+export type ModuleLineOverride = { rule: number; frame: number; color?: string };
+
+/**
+ * Module line widths (CSS px): `rule` for inner rules, ticks, leaders and
+ * list rules, `frame` for the grid outline and scale axes. `modules` gives a
+ * module its own pair and line ink (the square figure's "Match figure"
+ * roles); without it lines take `--aries-chart-module-rule-color`.
+ */
+export type DashboardLineWidths = {
+  rule: number;
+  frame: number;
+  modules?: Partial<Record<DashModule, ModuleLineOverride>>;
+};
+
+/** `only`: paint just these modules (a retained module-only repaint; see `dashboardModuleExtents`). */
+export function paintDashboard(p: DashboardPaint, layout: DashboardLayout, widths: DashboardLineWidths = { rule: 1, frame: 2 }, print?: DashboardPrint, only?: ReadonlySet<DashModule>): void {
   const lines = moduleLines(p, widths);
-  if (layout.grid) {
+  const linesFor = (module: DashModule) => {
+    const own = widths.modules?.[module];
+    return own ? moduleLines(p, own) : lines;
+  };
+  if (layout.cross && (!only || only.has("grid"))) paintCrossAspectGrid(p, layout, linesFor("grid"));
+  if (layout.grid && (!only || only.has("grid"))) {
     paintAspectGrid(p, layout, print ? {
       rule: p.color(print.lattice), frame: p.color(print.outline), ruleWidth: print.ruleWidth, frameWidth: print.frameWidth,
-    } : lines, print);
+    } : linesFor("grid"), print);
   }
-  if (layout.scale) {
+  if (layout.scale && (!only || only.has("scale"))) {
     const { rect, kind } = layout.scale;
-    if (kind === "strip") paintDeclinationStrip(p, rect, layout.glyph, lines);
-    else if (kind === "folded-bar") paintFoldedDeclinationBar(p, rect, layout.glyph, lines);
-    else paintDeclinationBar(p, rect, layout.glyph, lines);
+    const scaleLines = linesFor("scale");
+    if (kind === "strip") paintDeclinationStrip(p, rect, layout.glyph, scaleLines);
+    else if (kind === "folded-bar") paintFoldedDeclinationBar(p, rect, layout.glyph, scaleLines);
+    else paintDeclinationBar(p, rect, layout.glyph, scaleLines);
   }
-  if (layout.moon) paintMoonList(p, layout.moon, layout.text, lines, print?.moonHeading ?? true);
+  if (layout.moon && (!only || only.has("moon"))) paintMoonList(p, layout.moon, layout.text, linesFor("moon"), print?.moonHeading ?? true);
 }
+
+const growRect = (r: DashRect, m: number): DashRect => ({ x: r.x - m, y: r.y - m, w: r.w + 2 * m, h: r.h + 2 * m });
+const spanRect = (x0: number, y0: number, x1: number, y1: number): DashRect => ({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+
+/**
+ * Conservative boxes (CSS px) holding every pixel each screen module paints,
+ * antialiased edges included, for the same inputs `paintDashboard` paints
+ * from (no print setting). Margins: a whole cell around the grid square and
+ * past each orb label; 2.5 glyphs around the scale rect and each scale glyph;
+ * the Moon list's measured row ends plus one em, its heading and descenders.
+ */
+export function dashboardModuleExtents(
+  p: DashboardPaint,
+  layout: DashboardLayout,
+  only?: ReadonlySet<DashModule>,
+): Partial<Record<DashModule, DashRect>> {
+  const out: Partial<Record<DashModule, DashRect>> = {};
+  const { ctx } = p;
+  // Cross grid: orbs stay inside their cells; a whole cell of margin as the triangle's.
+  if (layout.cross && (!only || only.has("grid"))) out.grid = growRect(layout.cross.box, layout.cross.cell);
+  if (layout.grid && (!only || only.has("grid"))) {
+    const c = layout.cell;
+    const { left, bottom, size } = layout.grid;
+    let x0 = left - c;
+    let x1 = left + size + c;
+    if (p.dashboard.gridOrbs) {
+      const bodies = aspectGridBodies(p.dashboard);
+      const cells = p.dashboard.grid?.cells ?? {};
+      const n = bodies.length;
+      ctx.save();
+      for (let row = 0; row < n; row += 1) {
+        for (let col = 0; col < row; col += 1) {
+          const cell = cells[`planet:${bodies[col].planet}:planet:${bodies[row].planet}`];
+          if (!cell?.glyph) continue;
+          const { x } = cellBox(layout.grid, n, c, row, col);
+          const m = orbWithPhaseMetrics(p, cell, x + c / 2, c);
+          const reach = (x + c / 2 - m.orbX) + m.orbSize;
+          x0 = Math.min(x0, x + c / 2 - reach);
+          x1 = Math.max(x1, x + c / 2 + reach);
+        }
+      }
+      ctx.restore();
+    }
+    out.grid = spanRect(x0, bottom - size - c, x1, bottom + c);
+  }
+  if (layout.scale && (!only || only.has("scale"))) {
+    const { rect, kind } = layout.scale;
+    const g = layout.glyph;
+    const m = measureScaleMetrics(ctx, p, g);
+    let box = growRect(rect, g * 2.5);
+    for (const glyph of declinationGlyphs(p.dashboard, kind, rect, g, m)) {
+      box = unionDashRect(box, growRect({ x: glyph.x, y: glyph.y, w: 0, h: 0 }, g * 2.5));
+    }
+    out.scale = box;
+  }
+  if (layout.moon && (!only || only.has("moon"))) {
+    const rect = layout.moon;
+    const size = layout.text;
+    const plan = moonListPlan(p, rect, size, true);
+    if (plan) {
+      const em = size * 1.15;
+      let right = Math.max(rect.x + rect.w, rect.x + plan.labelW);
+      let top = plan.baselines[0] - 2 * em;
+      if (plan.heading) {
+        right = Math.max(right, plan.heading.end + plan.heading.size * 1.15);
+        top = Math.min(top, plan.heading.baseline - 2 * plan.heading.size * 1.15);
+      }
+      for (const row of plan.values) right = Math.max(right, row.end);
+      out.moon = spanRect(rect.x - em, top, right + em, rect.y + rect.h + em);
+    } else {
+      out.moon = { ...rect, w: 0, h: 0 };
+    }
+  }
+  return out;
+}
+
+const unionDashRect = (a: DashRect, b: DashRect): DashRect => spanRect(
+  Math.min(a.x, b.x), Math.min(a.y, b.y), Math.max(a.x + a.w, b.x + b.w), Math.max(a.y + a.h, b.y + b.h),
+);
 
 /** Device-pixel scale and offset of the context's current transform (1, 0 without one). */
 type Axis = { scale: number; offset: number };
@@ -273,7 +377,7 @@ export function parallelMark(kind: "parallel" | "contraparallel", right: number,
   };
 }
 
-function paintParallelMark(p: DashboardPaint, kind: "parallel" | "contraparallel", printInk: string | undefined, right: number, top: number, c: number) {
+export function paintParallelMark(p: DashboardPaint, kind: "parallel" | "contraparallel", printInk: string | undefined, right: number, top: number, c: number) {
   const { ctx } = p;
   const mark = parallelMark(kind, right, top, c);
   const ink = printInk ?? p.color(mark.ink);
@@ -890,23 +994,42 @@ export function moonListRows(p: DashboardPaint): Array<[string, Run[]]> {
   const perDay = t("dashboard.moon.perDay", { value: dm(moon.longitudeSpeed) });
   const pace = t(moon.swift ? "dashboard.moon.swift" : "dashboard.moon.slow");
   const speedRuns: Run[] = moon.speedTrend
-    ? [{ text: `${perDay} ` }, { text: "", arrow: moon.speedTrend, color: p.color("var(--aries-text-muted)") }, { text: pace }]
-    : [{ text: [perDay, pace].join(sep) }];
+    ? [{ text: `${perDay} ` }, { text: "", arrow: moon.speedTrend, color: p.color("var(--aries-text-muted)") }, { text: pace, fit: true }]
+    : [{ text: perDay }, { text: pace, separator: sep, fit: true }];
   const hemisphere = moon.latitude >= 0 ? t("dashboard.declination.north") : t("dashboard.declination.south");
   return [
-    [t("dashboard.moon.phase"), [{ text: [dm(moon.elongation), t(moon.increasingInLight ? "dashboard.moon.waxing" : "dashboard.moon.waning"), day].join(sep) }]],
+    // A row wider than its room shortens its last part (fitRunsToWidth).
+    [t("dashboard.moon.phase"), [
+      { text: [dm(moon.elongation), t(moon.increasingInLight ? "dashboard.moon.waxing" : "dashboard.moon.waning")].join(sep) },
+      { text: day, separator: sep, fit: true },
+    ]],
     [t("dashboard.moon.speed"), speedRuns],
-    [t("dashboard.moon.latitude"), [{ text: [`${dm(moon.latitude)} ${hemisphere}`, t(moon.increasingInLatitude ? "dashboard.moon.rising" : "dashboard.moon.falling")].join(sep) }]],
+    [t("dashboard.moon.latitude"), [
+      { text: `${dm(moon.latitude)} ${hemisphere}` },
+      { text: t(moon.increasingInLatitude ? "dashboard.moon.rising" : "dashboard.moon.falling"), separator: sep, fit: true },
+    ]],
     ...mansionRow,
     [t("dashboard.moon.last"), contact(moon.last)],
     [t("dashboard.moon.next"), contact(moon.next)],
   ];
 }
 
-export function paintMoonList(p: DashboardPaint, rect: DashRect, size: number, lines: Lines, heading = true) {
+type MoonListPlan = {
+  text: string;
+  muted: string;
+  ascent: number;
+  baselines: number[];
+  labelW: number;
+  /** `end`: the runs' measured advance end. */
+  heading: { baseline: number; size: number; runs: Run[]; end: number } | null;
+  values: Array<{ label: string; y: number; x: number; runs: Run[]; setBack: boolean; end: number }>;
+};
+
+/** Everything the Moon list paints, measured once (paint and ink extent share it). */
+function moonListPlan(p: DashboardPaint, rect: DashRect, size: number, heading: boolean): MoonListPlan | null {
   const { ctx } = p;
   const rows = moonListRows(p);
-  if (!rows.length) return;
+  if (!rows.length) return null;
   const text = p.color("var(--aries-text-primary)");
   const muted = p.color("var(--aries-text-muted)");
   const row = moonRowHeight(size);
@@ -914,26 +1037,58 @@ export function paintMoonList(p: DashboardPaint, rect: DashRect, size: number, l
   const moonEntry = entries.get(1);
   const moonVoid = p.dashboard.moon?.voidOfCourse.isVoid === true;
   ctx.save();
-  // Rows stand on baselines counted up from the box's bottom edge: the last
-  // row's baseline is the box's bottom, so beside the grid or the scale the
-  // list shares their bottom line (descenders hang below, as in type).
   ctx.textBaseline = "alphabetic";
   ctx.textAlign = "left";
   ctx.font = `${size}px ${p.fonts.ui}`;
   const ascent = ctx.measureText("Hx").actualBoundingBoxAscent || size * 0.72;
+  // Rows stand on baselines counted up from the box's bottom edge: the last
+  // row's baseline is the box's bottom, so beside the grid or the scale the
+  // list shares their bottom line (descenders hang below, as in type).
   const baselines = rows.map((_, i) => moonRowBaseline(rect, size, i, rows.length));
+  let headingPlan: MoonListPlan["heading"] = null;
   if (heading) {
-    const headingBaseline = baselines[0] - row * 1.5;
     const headingSize = Math.round(size * 1.05);
     // Void of course is named in the title, only while the Moon is void.
-    drawRuns(p, [
+    const runs: Run[] = [
       { text: moonEntry?.glyph ?? "", symbol: true, fontFamily: bodyFont(p), color: bodyColor(p, moonEntry) },
       {
         text: p.t(p.dashboard.moon?.voidOfCourse.isVoid ? "dashboard.moon.headingVoid" : "dashboard.moon.heading"),
         color: text,
         weight: 500,
       },
-    ], rect.x, headingBaseline, headingSize, text);
+    ];
+    const baseline = baselines[0] - row * 1.5;
+    headingPlan = { baseline, size: headingSize, runs, end: drawRuns(p, runs, rect.x, baseline, headingSize, text, false) };
+  }
+  ctx.font = `${size}px ${p.fonts.ui}`;
+  const labelW = Math.max(...rows.map(([label]) => ctx.measureText(label).width)) + size;
+  const values = rows.map(([label, runs], i) => {
+    const y = baselines[i];
+    const valueX = rect.x + labelW;
+    // Only a row that would reach a painted object shortens (wheel first).
+    const band = moonRowBand(rect, size, i, rows.length);
+    const limit = textRightLimit(p.obstacles, rect, valueX, band.y, band.y + band.h, size * 0.5);
+    const fitted = fitRunsToWidth(p, runs, size, limit - valueX);
+    // While the Moon is void its Next contact (the last row) stays legible
+    // but set back: it shows what comes next, not a contact that counts.
+    const setBack = moonVoid && i === rows.length - 1;
+    return { label, y, x: valueX, runs: fitted, setBack, end: drawRuns(p, fitted, valueX, y, size, text, false) };
+  });
+  ctx.restore();
+  return { text, muted, ascent, baselines, labelW, heading: headingPlan, values };
+}
+
+export function paintMoonList(p: DashboardPaint, rect: DashRect, size: number, lines: Lines, heading = true) {
+  const { ctx } = p;
+  const plan = moonListPlan(p, rect, size, heading);
+  if (!plan) return;
+  const { text, muted, ascent, baselines } = plan;
+  ctx.save();
+  ctx.textBaseline = "alphabetic";
+  ctx.textAlign = "left";
+  if (plan.heading) {
+    const { baseline: headingBaseline, size: headingSize, runs } = plan.heading;
+    drawRuns(p, runs, rect.x, headingBaseline, headingSize, text);
     // The rule halves the space between the heading's baseline and the first row's ink.
     const snap = moduleLineSnap(ctx, lines);
     const ruleY = snap.ruleY((headingBaseline + baselines[0] - ascent) / 2);
@@ -944,23 +1099,13 @@ export function paintMoonList(p: DashboardPaint, rect: DashRect, size: number, l
     ctx.lineTo(rect.x + rect.w, ruleY);
     ctx.stroke();
   }
-  ctx.font = `${size}px ${p.fonts.ui}`;
-  const labelW = Math.max(...rows.map(([label]) => ctx.measureText(label).width)) + size;
-  rows.forEach(([label, runs], i) => {
-    const y = baselines[i];
+  for (const value of plan.values) {
     ctx.font = `${size}px ${p.fonts.ui}`;
     ctx.fillStyle = muted;
-    ctx.fillText(label, rect.x, y);
-    const valueX = rect.x + labelW;
-    // Only a row that would reach a painted object shortens (wheel first).
-    const band = moonRowBand(rect, size, i, rows.length);
-    const limit = textRightLimit(p.obstacles, rect, valueX, band.y, band.y + band.h, size * 0.5);
-    // While the Moon is void its Next contact (the last row) stays legible
-    // but set back: it shows what comes next, not a contact that counts.
-    const setBack = moonVoid && i === rows.length - 1;
-    if (setBack) ctx.globalAlpha = VOID_NEXT_ALPHA;
-    drawRuns(p, fitRunsToWidth(p, runs, size, limit - valueX), valueX, y, size, text);
-    if (setBack) ctx.globalAlpha = 1;
-  });
+    ctx.fillText(value.label, rect.x, value.y);
+    if (value.setBack) ctx.globalAlpha = VOID_NEXT_ALPHA;
+    drawRuns(p, value.runs, value.x, value.y, size, text);
+    if (value.setBack) ctx.globalAlpha = 1;
+  }
   ctx.restore();
 }

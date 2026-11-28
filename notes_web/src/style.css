@@ -11,7 +11,13 @@
   --notes-font-mono: Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   --notes-font-serif: Georgia, "Times New Roman", serif;
   --notes-titlebar-safe-top: 0px;
+  /* The app's Typography panel values for its UI face (setTheme). */
+  --notes-tracking: 0em;
+  --notes-word-spacing: 0em;
+  --notes-leading: 1;
   font-family: var(--notes-font-sans);
+  letter-spacing: var(--notes-tracking);
+  word-spacing: var(--notes-word-spacing);
   color: var(--notes-text);
   background: var(--notes-background);
 }
@@ -142,7 +148,7 @@ body {
   color: var(--notes-text);
   background: var(--notes-background);
   outline: none;
-  font: 13px/1.48 var(--notes-font-sans);
+  font: 13px/calc(1.48 * var(--notes-leading)) var(--notes-font-sans);
   caret-color: var(--notes-text);
 }
 
@@ -167,9 +173,8 @@ body {
 .ProseMirror h6 {
   margin: 0.58em 0 0.18em;
   color: var(--notes-text);
-  line-height: 1.2;
+  line-height: calc(1.2 * var(--notes-leading));
   font-weight: 700;
-  letter-spacing: 0;
 }
 
 .ProseMirror h1 {
@@ -285,7 +290,7 @@ body {
   min-width: min(100%, 28rem);
   border-collapse: collapse;
   font-size: 0.94em;
-  line-height: 1.4;
+  line-height: calc(1.4 * var(--notes-leading));
 }
 
 .ProseMirror th,

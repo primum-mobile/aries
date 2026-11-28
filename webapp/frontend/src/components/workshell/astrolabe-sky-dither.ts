@@ -10,11 +10,11 @@
  */
 
 /** Bits per channel of the nearest-colour lookup. */
-const LOOKUP_BITS = 5;
+export const LOOKUP_BITS = 5;
 const LOOKUP_SIDE = 1 << LOOKUP_BITS;
 const LOOKUP_SHIFT = 8 - LOOKUP_BITS;
 /** Median-cut colours; the brightest pixel is one more. */
-const PALETTE_COLOURS = 16;
+export const PALETTE_COLOURS = 16;
 /** Plate samples the median cut sorts; more only slows it down. */
 const PALETTE_SAMPLES = 6000;
 /** Lookup entry not computed yet (palettes stay far below 255 colours). */
@@ -243,6 +243,58 @@ export function ditherAtkinsonFloat32(
         work[n + c] += share[c];
         work[n + 3 + c] += share[c];
         work[a + c] += share[c];
+      }
+    }
+  }
+}
+
+/** Interior dots per side of one tile of the tiled dither. */
+export const ATKINSON_TILE = 64;
+/** Dots dithered around a tile's interior (left, top, right; nothing flows
+ * up) so the error reaching its edge has settled: Atkinson passes on 6/8 of
+ * each dot's error, so a share eight dots away is under 1/8^8 of it. */
+export const ATKINSON_APRON = 8;
+
+/**
+ * Atkinson in independent tiles anchored to the picture (and so to the
+ * plate): each ATKINSON_TILE square is dithered as its own crop, with an
+ * ATKINSON_APRON border left, above and right that starts from no error, and
+ * only the interior kept. Tiles are independent, so the GPU dithers them all
+ * at once (astrolabe-sky-gpu.ts ATKINSON_TILED_WGSL, which this matches
+ * exactly); a tile's dots do not depend on what else is on screen.
+ * Same arguments as ditherAtkinsonFloat32.
+ */
+export function ditherAtkinsonTiledFloat32(
+  src: Uint8Array,
+  w: number,
+  h: number,
+  palette: Float32Array,
+  lookup: Uint8Array,
+  out: Uint8ClampedArray,
+) {
+  const T = ATKINSON_TILE;
+  const A = ATKINSON_APRON;
+  for (let ty = 0; ty * T < h; ty++) {
+    for (let tx = 0; tx * T < w; tx++) {
+      const x0 = Math.max(0, tx * T - A);
+      const y0 = Math.max(0, ty * T - A);
+      const x1 = Math.min(w, (tx + 1) * T + A);
+      const y1 = Math.min(h, (ty + 1) * T);
+      const cw = x1 - x0;
+      const ch = y1 - y0;
+      // The crop, rows bottom-up like `src`.
+      const crop = new Uint8Array(cw * ch * 4);
+      for (let y = 0; y < ch; y++) {
+        const from = ((h - 1 - (y0 + y)) * w + x0) * 4;
+        crop.set(src.subarray(from, from + cw * 4), (ch - 1 - y) * cw * 4);
+      }
+      const dithered = new Uint8ClampedArray(cw * ch * 4);
+      ditherAtkinsonFloat32(crop, cw, ch, palette, lookup, dithered);
+      for (let y = Math.max(y0, ty * T); y < y1; y++) {
+        const ix0 = Math.max(x0, tx * T);
+        const ix1 = Math.min(w, (tx + 1) * T);
+        const from = ((y - y0) * cw + (ix0 - x0)) * 4;
+        out.set(dithered.subarray(from, from + (ix1 - ix0) * 4), (y * w + ix0) * 4);
       }
     }
   }

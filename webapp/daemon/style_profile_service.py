@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -36,9 +37,12 @@ from webapp.daemon.app_style_authoring_service import (
 from webapp.daemon.style_authoring_service import (
     build_chart_style_profile_v2,
     flatten_chart_style_profile_v2,
+    strip_symbol_font_overrides,
     validate_authoring_overrides,
     validate_chart_style_profile_v2,
 )
+
+_LOG = logging.getLogger(__name__)
 
 
 PROFILE_KIND = "aries.style-profile"
@@ -338,6 +342,14 @@ def validate_style_profile(payload: Any) -> dict:
     """Validate and normalize one portable profile without mutating state."""
     if not isinstance(payload, Mapping):
         raise StyleProfileError("style profile must be an object")
+    # Symbol glyph fonts moved to the app-wide Glyphs option; a stored or
+    # imported style that still chose one keeps everything else.
+    payload, stripped_symbol_fonts = strip_symbol_font_overrides(payload)
+    if stripped_symbol_fonts:
+        _LOG.info(
+            "style profile %s: dropped symbol font overrides %s",
+            payload.get("id"), ", ".join(stripped_symbol_fonts),
+        )
     if payload.get("kind") != PROFILE_KIND:
         raise StyleProfileError(f"style profile kind must be {PROFILE_KIND}")
     if payload.get("profileSchemaVersion") != PROFILE_SCHEMA_VERSION:
@@ -452,8 +464,57 @@ def validate_style_profile(payload: Any) -> dict:
         ):
             raise StyleProfileError("invalid wheel visibility")
         normalized["wheelVisibility"] = deepcopy(dict(visibility))
-    normalized["contentHash"] = _content_hash(normalized)
+    if "wheelGeometry" in normalized and scope != "app":
+        _fold_profile_wheel_visibility(normalized)
+    normalized["contentHash"] = _content_hash(_without_wheel_origins(normalized))
     return normalized
+
+
+def _without_wheel_origins(profile: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A theme's content without the record of which style each wheel came
+    from: that record never makes a theme count as edited."""
+    geometry = profile.get("wheelGeometry")
+    if not isinstance(geometry, Mapping) or "origins" not in geometry:
+        return profile
+    return {**profile, "wheelGeometry": {key: value for key, value in geometry.items() if key != "origins"}}
+
+
+def _fold_profile_wheel_visibility(normalized: dict) -> None:
+    """One truth for a theme's ring on/off: each ring's ``enabled``.
+
+    A wheel saved before this (no ``ringsOwnOnOff`` marker) drew its saved
+    ``wheelVisibility`` (factory flags where it saved none) over its geometry;
+    that is folded into the rings once, so the drawn wheel is unchanged, and
+    the visibility record goes. A marked wheel that still receives a
+    visibility record (an older writer) takes its flags as ring edits. A
+    theme still waiting for its wheel geometry keeps the record until it is
+    separated.
+    """
+    from webapp.daemon.wheel_preset_service import RINGS_OWN_ON_OFF, fold_wheel_visibility
+    geometry = normalized["wheelGeometry"]
+    visibility = normalized.get("wheelVisibility") or {}
+    if geometry.get(RINGS_OWN_ON_OFF) and visibility:
+        from webapp.daemon.wheel_preset_service import WheelPresetStore, validate_theme_geometry
+        designs = dict(geometry["designs"])
+        for layout, flags in visibility.items():
+            if layout in designs:
+                designs[layout] = {**designs[layout], "composition": WheelPresetStore._visible_composition(
+                    {"visibility": {layout: dict(flags)}}, layout, designs[layout]["composition"])}
+        try:
+            normalized["wheelGeometry"] = validate_theme_geometry({**geometry, "designs": designs})
+            normalized.pop("wheelVisibility", None)
+        except ValueError:
+            pass
+        return
+    if geometry.get(RINGS_OWN_ON_OFF):
+        return
+    folded, leftover = fold_wheel_visibility(geometry, visibility)
+    if folded is not None:
+        normalized["wheelGeometry"] = folded
+    if leftover:
+        normalized["wheelVisibility"] = leftover
+    else:
+        normalized.pop("wheelVisibility", None)
 
 
 def appearance_style_profile(payload: Mapping[str, Any], wheel_preset_refs: Optional[dict] = None) -> dict:
@@ -751,6 +812,18 @@ class StyleProfileStore:
             if (not self._load_error and self.path.is_file()
                     and self._loaded_store_schema_version != STORE_SCHEMA_VERSION):
                 self._commit(self._state)
+
+    def persist_normalized(self) -> bool:
+        """Write the catalog as loaded (each profile normalized by the validator).
+
+        Wheel document move version 4 uses it so saved themes stop carrying the
+        folded ``wheelVisibility`` on disk. Returns whether it wrote.
+        """
+        with self._transaction():
+            if self._load_error or not self.path.is_file():
+                return False
+            self._commit(self._state)
+            return True
 
     @contextmanager
     def _transaction(self):

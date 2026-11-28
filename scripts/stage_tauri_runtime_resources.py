@@ -14,7 +14,10 @@ creates a clean, reproducible packaging input under the Tauri target directory.
 from __future__ import annotations
 
 import argparse
+import ctypes
+import os
 import shutil
+import sys
 from pathlib import Path
 
 try:
@@ -86,10 +89,30 @@ def excluded_res_path(relative: Path) -> bool:
     )
 
 
+def _clonefile():
+    """macOS clonefile(2): an APFS copy-on-write clone, or None elsewhere."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        function = ctypes.CDLL(None, use_errno=True).clonefile
+    except (AttributeError, OSError):
+        return None
+    function.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32)
+    function.restype = ctypes.c_int
+    return function
+
+
+_CLONEFILE = _clonefile()
+
+
 def _copy_file(source: Path, destination: Path) -> None:
     if source.is_symlink():
         raise ValueError(f"refusing to stage symlinked resource: {source}")
     destination.parent.mkdir(parents=True, exist_ok=True)
+    # Res is 170 MB: on APFS a clone shares the source blocks (no copy, no extra
+    # disk) with the same bytes and mode; other volumes and platforms copy.
+    if _CLONEFILE is not None and _CLONEFILE(os.fsencode(source), os.fsencode(destination), 0) == 0:
+        return
     shutil.copy2(source, destination)
 
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from types import SimpleNamespace
+from typing import Literal, TypedDict
 
 import ascensional_transits as at
 import chart_bodies
@@ -92,8 +93,44 @@ def _semantic_endpoints(chrt, role, opts):
     return endpoints
 
 
+def _project_point(chrt, sky, endpoint, *, with_latitude, position_mode, event_frame, ramc, latitude):
+    """Drawing fields of one non-structural point of ``sky`` in ``chrt``'s frame.
+
+    ``with_latitude=False`` projects the point's ecliptic degree instead.
+    """
+    fields = {}
+    try:
+        lon, lat, ra, decl = mundane_points._coordinates(sky, endpoint)
+        if not with_latitude:
+            lon, lat, ra, decl = mundane_points.ecliptic_coordinates(sky, lon)
+        fields.update(latitude=float(lat), ra=float(ra), declination=float(decl))
+        if position_mode == 'mundane' and event_frame is None:
+            position = mundane_points._position(
+                chrt, (lon, lat, ra, decl), position_mode='mundane',
+            )
+            if position is None:
+                fields.update(status='undefined', reason='no-ascensional-semi-arc')
+            else:
+                angle, mdo, quadrant = position
+                fields.update(status='available', mdo=float(mdo), quadrant=int(quadrant),
+                              drawingAngle=float(angle),
+                              coordinateKind='mundane-primary-direction')
+        else:
+            mdo, quadrant, _above = at.compute_mdo(ra, decl, ramc, latitude)
+            if mdo is None:
+                fields.update(status='undefined', reason='no-ascensional-semi-arc')
+            else:
+                fields.update(status='available', mdo=float(mdo), quadrant=int(quadrant),
+                              drawingAngle=float(at._pmp_from_mdo_q(mdo, quadrant)),
+                              coordinateKind='mdo')
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError) as error:
+        fields.update(status='unavailable', reason='missing-source-coordinates',
+                      diagnostic=type(error).__name__)
+    return fields
+
+
 def project_chart(chrt, opts, *, role: str, document_id: str, revision: int,
-                  event_frame=None, position_mode='mdo', sky=None) -> dict:
+                  event_frame=None, position_mode='mdo', sky=None, with_latitude=True) -> dict:
     """Project an existing calculated chart, including synthetic techniques.
 
     Physical coordinates come from the chart registry/engine transform. The
@@ -102,6 +139,7 @@ def project_chart(chrt, opts, *, role: str, document_id: str, revision: int,
     ``position_mode='mundane'`` places bodies by the PD system's own mundane
     position (Regiomontanus/Campanus RMP/CMP, otherwise Placidian PMP) in this
     chart's frame; ``sky`` overrides the chart whose bodies are projected.
+    ``with_latitude=False`` draws every point as its ecliptic point.
     """
     ramc = float(event_frame.event_ramc if event_frame is not None else
                  chrt.houses.ascmc2[houses.Houses.MC][houses.Houses.RA])
@@ -136,31 +174,10 @@ def project_chart(chrt, opts, *, role: str, document_id: str, revision: int,
             point.update(status='available', drawingAngle=structural,
                          mdo=mdo, quadrant=quadrant, coordinateKind='structural')
         else:
-            try:
-                lon, lat, ra, decl = mundane_points._coordinates(sky, endpoint)
-                point.update(latitude=float(lat), ra=float(ra), declination=float(decl))
-                if position_mode == 'mundane' and event_frame is None:
-                    position = mundane_points._position(
-                        chrt, (lon, lat, ra, decl), position_mode='mundane',
-                    )
-                    if position is None:
-                        point.update(status='undefined', reason='no-ascensional-semi-arc')
-                    else:
-                        angle, mdo, quadrant = position
-                        point.update(status='available', mdo=float(mdo), quadrant=int(quadrant),
-                                     drawingAngle=float(angle),
-                                     coordinateKind='mundane-primary-direction')
-                else:
-                    mdo, quadrant, _above = at.compute_mdo(ra, decl, ramc, latitude)
-                    if mdo is None:
-                        point.update(status='undefined', reason='no-ascensional-semi-arc')
-                    else:
-                        point.update(status='available', mdo=float(mdo), quadrant=int(quadrant),
-                                     drawingAngle=float(at._pmp_from_mdo_q(mdo, quadrant)),
-                                     coordinateKind='mdo')
-            except (AttributeError, KeyError, IndexError, TypeError, ValueError) as error:
-                point.update(status='unavailable', reason='missing-source-coordinates',
-                             diagnostic=type(error).__name__)
+            point.update(_project_point(
+                chrt, sky, endpoint, with_latitude=with_latitude, position_mode=position_mode,
+                event_frame=event_frame, ramc=ramc, latitude=latitude,
+            ))
         point['capabilities'] = point_capabilities(point, acting_keys, receiving_keys)
         points.append(point)
     return {
@@ -198,6 +215,12 @@ def elapsed_ring_frames(charts, elapsed_jds, measure):
     return frames
 
 
+def _pd_chart(charts):
+    """The celestial PDs-in-Chart chart among ``charts`` (one opened from a date
+    or a zodiacal row), or None."""
+    return next((chrt for chrt in charts if pd_in_chart.natal_sky(chrt) is not chrt), None)
+
+
 def build_scene(charts, opts, *, document_id: str, revision: int,
                 participant_document_ids=None, event_frames=None) -> dict:
     """All rings share the primary cross's reference scale; peers do not.
@@ -205,10 +228,12 @@ def build_scene(charts, opts, *, document_id: str, revision: int,
     A celestial PDs-in-Chart scene projects the PD list's natal sky in every
     ring, each at its own meridian (the radix, then the sky turned by the arc),
     measured with the PD system's own mundane positions, so an in-mundo
-    direction meets its significator exactly at its arc.
+    direction meets its significator exactly at its arc.  A zodiacal
+    direction's rings draw the ecliptic points it directs, with latitude as
+    ``pd_in_chart.diurnal_ring_keeps_latitude`` gives it to each ring.
     """
     ids = list(participant_document_ids or [])
-    pd_chart = next((chrt for chrt in charts if pd_in_chart.natal_sky(chrt) is not chrt), None)
+    pd_chart = _pd_chart(charts)
     pd_sky = pd_in_chart.natal_sky(pd_chart) if pd_chart is not None else None
     rings = [project_chart(
         chrt, opts, role=_ring_role(index),
@@ -217,10 +242,12 @@ def build_scene(charts, opts, *, document_id: str, revision: int,
         event_frame=(event_frames or {}).get(_ring_role(index)),
         position_mode='mundane' if pd_sky is not None else 'mdo',
         sky=pd_sky,
+        with_latitude=(pd_sky is None or pd_in_chart.diurnal_ring_keeps_latitude(
+            pd_chart, moving=chrt is pd_chart)),
     ) for index, chrt in enumerate(charts)]
     if not rings:
         raise ValueError('ascensional scene requires a calculated chart')
-    return {
+    scene = {
         'schemaVersion': 1, 'documentId': document_id, 'revision': revision,
         'convention': 'aries-mdo-asc0-ic90-dsc180-mc270',
         'referenceFrame': equatorial_reference_frame(
@@ -228,6 +255,197 @@ def build_scene(charts, opts, *, document_id: str, revision: int,
         ),
         'rings': rings,
     }
+    if pd_sky is not None:
+        ghosts = zodiacal_ghosts(charts, rings, pd_chart, pd_sky, event_frames)
+        if ghosts is not None:
+            scene['zodiacalGhosts'] = ghosts
+    return scene
+
+
+class ZodiacalGhostPoint(TypedDict):
+    """``scene['zodiacalGhosts']['points'][i]``; TS ``ZodiacalGhostPoint``."""
+
+    id: str
+    chartRole: str
+    semanticKey: str
+    role: Literal['promissor', 'significator']
+    drawingAngle: float
+    glyph: str
+    glyphFont: Literal['morinus', 'text']
+
+
+class ZodiacalGhosts(TypedDict, total=False):
+    """``scene['zodiacalGhosts']``, present only when it has points."""
+
+    points: list[ZodiacalGhostPoint]
+    mark: str
+
+
+# A ghost closer than this to its own body marker on the wheel is not drawn:
+# the body already shows the point (the visual threshold of the index mark).
+GHOST_MIN_MARKER_SEPARATION_DEGREES = 1.0
+
+
+def _ghost_point(chrt, sky, ring, source, *, with_latitude, event_frame, row_id, role):
+    """One ghost: ``source``'s point at its zodiacal-rule place on ``ring``.
+
+    ``None`` unless that place stands at least
+    ``GHOST_MIN_MARKER_SEPARATION_DEGREES`` from the everyday marker: angles,
+    cusps and points whose latitude the rule keeps (or that have none) are
+    already drawn where the direction meets them.
+    """
+    if source.get('status') != 'available' or source.get('coordinateKind') == 'structural':
+        return None
+    fields = _project_point(
+        chrt, sky, source, with_latitude=with_latitude, position_mode='mundane',
+        event_frame=event_frame, ramc=ring['ramc'], latitude=ring['geographicLatitude'],
+    )
+    if fields.get('status') != 'available':
+        return None
+    angle = float(fields['drawingAngle'])
+    offset = ((angle - float(source['drawingAngle']) + 180.0) % 360.0) - 180.0
+    if abs(offset) < GHOST_MIN_MARKER_SEPARATION_DEGREES:
+        return None
+    metadata = source.get('metadata') or {}
+    glyph, font = str(metadata.get('glyph') or ''), metadata.get('glyphFont') or 'text'
+    if not glyph:
+        return None
+    return {
+        'id': f"z:{row_id}:{role}", 'chartRole': ring['chartRole'],
+        'semanticKey': source['semanticKey'], 'role': role,
+        'drawingAngle': angle, 'glyph': glyph,
+        'glyphFont': 'morinus' if font == 'morinus' else 'text',
+    }
+
+
+def zodiacal_ghosts(charts, rings, pd_chart, pd_sky, event_frames=None):
+    """Ghost glyphs of the list's zodiacal conjunctions near the wheel's arc.
+
+    The PDs-in-Chart terrestrial wheel under ``subprimarydir`` Both draws the
+    bodies; each zodiacal conjunction within ``ZODIACAL_GHOST_ORB_DEGREES``
+    of the current arc adds its promissor's degree on the moving ring and its
+    significator's degree on the fixed radix ring, each with latitude only as
+    ``subzodiacal`` gives it to that role and projected exactly as the rings
+    project, so the two meet when the arc is exact.  A point whose degree is
+    its everyday marker (within 1°) gets no ghost (``_ghost_point``).  ``None`` when none.
+    The rows come from the list (``pd_in_chart.zodiacal_ghost_rows``); this
+    filter and the projection of the few matching points is all a step costs.
+    """
+    import mtexts
+
+    rows = pd_in_chart.zodiacal_ghost_rows(pd_chart)
+    if not rows:
+        return None
+    moving = next((index for index, chrt in enumerate(charts) if chrt is pd_chart), None)
+    fixed = next((index for index, chrt in enumerate(charts) if chrt is not pd_chart), None)
+    if moving is None or fixed is None:
+        return None
+    lookup = {index: {point['semanticKey']: point for point in rings[index]['points']}
+              for index in (moving, fixed)}
+    points, seen = [], set()
+    for row in rows:
+        row_id = f"{row.prom}:{row.sig}:{'d' if row.direct else 'c'}:{row.arc:.6f}"
+        for index, key, role in ((moving, row.prom, 'promissor'), (fixed, row.sig, 'significator')):
+            source = lookup[index].get(key)
+            ghost = source and _ghost_point(
+                charts[index], pd_sky, rings[index], source,
+                with_latitude=pd_in_chart.zodiacal_role_keeps_latitude(
+                    pd_chart.options, promissor=role == 'promissor'),
+                event_frame=(event_frames or {}).get(rings[index]['chartRole']),
+                row_id=row_id, role=role,
+            )
+            if ghost and ghost['id'] not in seen:
+                seen.add(ghost['id'])
+                points.append(ghost)
+    if not points:
+        return None
+    ghosts = {'points': points}
+    mark = str(mtexts.txts.get('ZodiacalGhostMark') or '')
+    if mark:
+        ghosts['mark'] = mark
+    return ghosts
+
+
+def pd_row_lines(pd_chart, ends, inner_keys, outer_keys):
+    """Inter-chart aspect entries for the PD list's rows near the chart's arc.
+
+    The one row-to-line rule of both views of a PD chart.  "Near" is the
+    astrolabe's: a row draws while its fade strength
+    (``astrolabe_pd_geometry.pd_contact_strength``) is above zero, under the
+    PD key's years per degree; it draws solid (``exact``) inside the
+    astrolabe's full-strength orb (``pd_orb_arc``).  Rows come from
+    ``pd_in_chart.wheel_list_rows`` (cached list rows: a step only bisects)
+    and carry their own aspect.  ``ends(row)`` names the row's (inner, outer)
+    marker keys on this wheel; a row with an undrawn endpoint is skipped.
+    """
+    from webapp.daemon.astrolabe_pd_geometry import pd_contact_strength, pd_lead_arc, pd_orb_arc
+    from webapp.daemon.astrolabe_service import _pd_years_per_degree
+
+    years_per_degree = _pd_years_per_degree(pd_chart.options)
+    window = pd_lead_arc(years_per_degree)
+    solid = pd_orb_arc(years_per_degree)
+    current = float(pd_chart._pd_arc_abs)
+    entries = {}
+    for row in pd_in_chart.wheel_list_rows(pd_chart, window):
+        distance = abs(row.arc - current)
+        if pd_contact_strength(distance, years_per_degree) <= 0.0:
+            continue
+        inner, outer = ends(row)
+        if inner not in inner_keys or outer not in outer_keys:
+            continue
+        identity = (inner, outer, row.aspect)
+        if identity in entries and entries[identity]['orb'] <= distance:
+            continue
+        entries[identity] = {
+            'type': int(row.aspect), 'orb': distance, 'maxOrb': window,
+            # Solid inside the astrolabe's full-strength orb (two months).
+            'exact': distance <= solid,
+            'method': 'primary-direction', 'inner': inner, 'outer': outer,
+            'showsOnClick': True, 'showsNormally': True,
+        }
+    return list(entries.values())
+
+
+def pd_row_aspects(charts, pd_chart, visible):
+    """The terrestrial wheel's row lines (``pd_row_lines``).
+
+    The moving ring turns the natal sky: the point riding it is the
+    promissor (the significator in the traditional converse), joined to its
+    partner on the fixed radix ring.  ``visible[i]`` is ring ``i``'s drawn
+    marker angles.
+    """
+    if len(charts) != 2 or len(visible) != 2:
+        return []
+    moving = next((index for index, chrt in enumerate(charts) if chrt is pd_chart), None)
+    if moving is None:
+        return []
+
+    def ends(row):
+        rides, stays = (row.sig, row.prom) if row.traditional else (row.prom, row.sig)
+        return (stays, rides) if moving == 1 else (rides, stays)
+
+    return pd_row_lines(pd_chart, ends, *(
+        {key for key, angle in ring.items() if angle is not None} for ring in visible))
+
+
+def _zodiac_key(key):
+    return 'dc' if key == 'dsc' else key
+
+
+def zodiac_pd_row_aspects(pd_chart, inner_keys, outer_keys):
+    """The zodiac wheel's row lines (``pd_row_lines``) for a PD chart drawn
+    as the outer ring around its radix.
+
+    The outer ring carries the directed significators: a row joins its
+    promissor on the radix ring to its significator on the PD ring; in the
+    traditional converse the significator rides to the promissor, so the
+    radix ring holds the significator and the PD ring the promissor.
+    """
+    def ends(row):
+        inner, outer = (row.sig, row.prom) if row.traditional else (row.prom, row.sig)
+        return _zodiac_key(inner), _zodiac_key(outer)
+
+    return pd_row_lines(pd_chart, ends, inner_keys, outer_keys)
 
 
 # The Aspect List's widest ascensional orb choice (1.5 deg). Contacts beyond the
@@ -407,10 +625,21 @@ def apply_to_snapshot(snapshot, charts, opts, presentation, *, document_id,
     import common
     import mtexts
     import util
+    import untimed_chart
+    # Every horizon/RAMC view is off for an untimed ring ('mundane_view'):
+    # no scene, so the snapshot keeps its zodiacal ("None" wheel) payload.
+    if any(untimed_chart.technique_unsupported_reason(chrt, 'mundane_view') for chrt in charts):
+        return None
     event_frames = ({("outer" if len(charts) > 1 else "primary"): at_frame} if at_frame else ring_frames or None)
     scene = build_scene(charts, opts, document_id=document_id,
                         revision=presentation['revision'],
                         participant_document_ids=participant_document_ids, event_frames=event_frames)
+    # A PD chart's diurnal wheel shows only primary directions: none of the
+    # ascensional view's own contacts, antiscia or parallels.
+    pd_wheel = (_pd_chart(charts) is not None
+                or bool(legacy_payload and legacy_payload.get('visualMode') == 'mundane'))
+    if pd_wheel:
+        parallel_chart = None
     parallel_items = []
     if parallel_chart is not None and len(charts) == 1:
         # The existing parallel-transit overlay remains a display family. Its
@@ -472,13 +701,14 @@ def apply_to_snapshot(snapshot, charts, opts, presentation, *, document_id,
                         angle, mdo, quadrant = position
                         point.update(status='available', drawingAngle=angle, mdo=mdo, quadrant=quadrant,
                                      coordinateKind='mundane-primary-direction')
-    list_graph = (
-        at_contact_graph(scene, at_frame, LIST_MAX_ORB_ARCMIN) if at_frame is not None
-        else at_role_mdo_contacts(scene['rings'], LIST_MAX_ORB_ARCMIN)
-    )
-    graph = technique_graph(list_graph)
-    if legacy_payload and legacy_payload.get('visualMode') == 'mundane':
+    if pd_wheel:
         graph = list_graph = {'method': 'mundane-primary-direction', 'contacts': [], 'adjacency': {}}
+    else:
+        list_graph = (
+            at_contact_graph(scene, at_frame, LIST_MAX_ORB_ARCMIN) if at_frame is not None
+            else at_role_mdo_contacts(scene['rings'], LIST_MAX_ORB_ARCMIN)
+        )
+        graph = technique_graph(list_graph)
     scene['graph'] = graph
     # The Aspect List's contact universe: the same detector out to its widest
     # orb choice, each contact marked inside/outside the technique orb.
@@ -676,8 +906,16 @@ def apply_to_snapshot(snapshot, charts, opts, presentation, *, document_id,
                                        if key in visible}
         if 'dsc' in payload['coordinatePoints']:
             payload['coordinatePoints']['dc'] = payload['coordinatePoints']['dsc']
+    pd_chart = _pd_chart(charts)
+    if pd_chart is not None:
+        # The PD wheel's only lines: the list's rows near the current arc.
+        for entry in pd_row_aspects(charts, pd_chart, [payload['coordinatePoints'] for payload in payloads]):
+            snapshot['interChartAspects'].append(entry)
+            index = len(snapshot['interChartAspects']) - 1
+            for key in (entry['inner'], f"outer:{entry['outer']}"):
+                snapshot['interChartBodyAspectIndices'].setdefault(key, []).append(index)
     scene['shownKeys'] = sorted(shown_keys)
-    snapshot['ascensionalScene'] = {key: value for key, value in scene.items() if key not in ('rings', 'graph', 'listGraph', 'shownKeys', 'atFrame')}
+    snapshot['ascensionalScene'] ={key: value for key, value in scene.items() if key not in ('rings', 'graph', 'listGraph', 'shownKeys', 'atFrame')}
     snapshot['ascensionalScene']['rings'] = [{key: value for key, value in ring.items() if key != 'points'} for ring in scene['rings']]
     return scene
 

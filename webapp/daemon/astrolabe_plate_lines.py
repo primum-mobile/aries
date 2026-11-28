@@ -69,18 +69,19 @@ def _hour_angle(lat_deg: float, dec_deg: float, period: str, boundary: float) ->
     return h0 + boundary * (2.0 * math.pi - 2.0 * h0) / UNEQUAL_HOURS
 
 
-def unequal_hour_lines(plate_lat: float, obliquity: float, r_eq: float = 1.0) -> list[dict]:
+def unequal_hour_lines(plate_lat: float, obliquity: float, r_eq: float = 1.0, *, project_equatorial=None) -> list[dict]:
     """Hour lines 1..11 of the day (above the horizon) and of the night (below
     it); 0 and 12 are the horizon itself. Each is a path from the outer tropic
     to the inner one."""
-    lat = abs(plate_lat)
+    lat = plate_lat if project_equatorial else abs(plate_lat)
     out = []
     for period in PERIODS:
         for hour in range(1, UNEQUAL_HOURS):
             path = []
             for i in range(_HOUR_LINE_SAMPLES):
                 dec = -obliquity + 2.0 * obliquity * i / (_HOUR_LINE_SAMPLES - 1)
-                x, y = _plate_xy(_hour_angle(lat, dec, period, hour), dec, r_eq)
+                ha = _hour_angle(lat, dec, period, hour)
+                x, y = project_equatorial(math.degrees(ha), dec) if project_equatorial else _plate_xy(ha, dec, r_eq)
                 path.append({"x": _round(x), "y": _round(y)})
             out.append({"hour": hour, "period": period, "paths": [path]})
     return out

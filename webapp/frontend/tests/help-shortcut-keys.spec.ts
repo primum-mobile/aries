@@ -56,9 +56,9 @@ test("Help puts everyday chart controls first, then groups the full reference by
     "help.shortcuts.chartNavigation", "help.shortcuts.transitSteps",
     "help.shortcuts.find", "help.shortcuts.chartTools", "help.shortcuts.workspace",
   ]);
-  expect(sections[0].rows.map((row) => row.keys)).toEqual(["Tab", "Space", "← / →", "↑ / ↓"]);
+  expect(sections[0].rows.map((row) => row.keys)).toEqual(["Tab", "⇧ Tab", "Space", "← / →", "↑ / ↓"]);
   expect(sections[1].rows.map((row) => row.keys)).toEqual([
-    "⇧ + ← / →", "⌥ + ← / →", "⇧ + ⌥ + ← / →", "⇧ + ↑ / ↓",
+    "⇧ + ← / →", "⌥ + ← / →", "⇧ + ⌥ + ← / →", "⌥ + ↑ / ↓", "⇧ + ⌥ + ↑ / ↓", "⇧ + ↑ / ↓",
   ]);
   expect(sections[2].rows.map((row) => row.keys)).toEqual(["⇧ ⇧", "0–9", "⌘ F"]);
   expect(sections[3].rows.map((row) => row.keys)).toContain("⌥ A");
@@ -77,6 +77,6 @@ test("Help groups chart controls by their action and uses its own Ascensional co
   const tab = manifest.shortcuts.find((row) => row.keys === "Tab")!;
   tab.keys = "F4";
   const rows = collectShortcutRows(manifest, (key) => key);
-  expect(groupShortcutRows(rows)[0].rows.map((row) => row.keys)).toEqual(["F4", "Space", "← / →", "↑ / ↓"]);
+  expect(groupShortcutRows(rows)[0].rows.map((row) => row.keys)).toEqual(["F4", "⇧ Tab", "Space", "← / →", "↑ / ↓"]);
   expect(rows.find((row) => row.keys === "⌥ A")?.action).toBe("help.shortcut.ascensionalChart");
 });

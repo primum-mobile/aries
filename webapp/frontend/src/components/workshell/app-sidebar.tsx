@@ -25,6 +25,15 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   Sidebar,
   SidebarContent,
@@ -717,8 +726,7 @@ function ActionsGroup({
   const tLabel = useTFallback();
   const [isCollapsed, setIsCollapsed] = React.useState(collapsed);
   const [orderedActions, setOrderedActions] = React.useState<SidebarAction[]>(actions);
-  const sortableActions = orderedActions.filter((action) => action.id !== "transit-search");
-  const sortableIds = sortableActions.map((action) => action.id);
+  const sortableIds = orderedActions.map((action) => action.id);
 
   const toggleCollapsed = React.useCallback(() => {
     const next = !isCollapsed;
@@ -965,16 +973,17 @@ export function SolarAverageLauncherContextMenu({
     },
     [onSelectWindow],
   );
+  // The Tauri WKWebView does not implement window.prompt (it returns null), so
+  // the custom ending age is asked in an in-app dialog.
+  const [customRequest, setCustomRequest] = React.useState<{
+    returnKind: ReturnAverageKind;
+    label: string;
+  } | null>(null);
   const chooseCustom = React.useCallback(
     (returnKind: ReturnAverageKind, label: string) => {
-      const raw = globalThis.prompt?.(
-        tf("sidebar.enterEndingAge", "Enter the ending age for {label}:").replace("{label}", label),
-        "84",
-      );
-      if (raw == null) return;
-      chooseWindow(returnKind, raw);
+      setCustomRequest({ returnKind, label });
     },
-    [chooseWindow, tf],
+    [],
   );
 
   const renderWindowGroup = (returnKind: ReturnAverageKind, label: string) => (
@@ -997,15 +1006,95 @@ export function SolarAverageLauncherContextMenu({
   );
 
   return (
-    <ContextMenu>
-      <ContextMenuTrigger className="block w-full">{children}</ContextMenuTrigger>
-      <ContextMenuContent align="start" className="min-w-44">
-        {renderWindowGroup("solar", tf("sidebar.solarAverage", "Solar Average"))}
-        {renderWindowGroup("lunar", tf("sidebar.lunarAverage", "Lunar Average"))}
-        {trailingItems}
-        <LeftSidebarSizeChoices submenu />
-      </ContextMenuContent>
-    </ContextMenu>
+    <>
+      <ContextMenu>
+        <ContextMenuTrigger className="block w-full">{children}</ContextMenuTrigger>
+        <ContextMenuContent align="start" className="min-w-44">
+          {renderWindowGroup("solar", tf("sidebar.solarAverage", "Solar Average"))}
+          {renderWindowGroup("lunar", tf("sidebar.lunarAverage", "Lunar Average"))}
+          {trailingItems}
+          <LeftSidebarSizeChoices submenu />
+        </ContextMenuContent>
+      </ContextMenu>
+      {customRequest ? (
+        <AverageReturnEndingAgeDialog
+          key={`${customRequest.returnKind}`}
+          label={customRequest.label}
+          onCancel={() => setCustomRequest(null)}
+          onConfirm={(value) => {
+            const { returnKind } = customRequest;
+            setCustomRequest(null);
+            chooseWindow(returnKind, value);
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function AverageReturnEndingAgeDialog({
+  label,
+  onCancel,
+  onConfirm,
+}: {
+  label: string;
+  onCancel: () => void;
+  onConfirm: (value: string) => void;
+}) {
+  const t = useT();
+  const tf = useTFallback();
+  const [value, setValue] = React.useState("84");
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  const age = Number.parseInt(value, 10);
+  const valid = /^\d+$/.test(value.trim()) && Number.isFinite(age) && age >= 0;
+
+  // Focus and select after the context menu has released focus.
+  React.useEffect(() => {
+    const timer = setTimeout(() => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, []);
+
+  const confirm = () => {
+    if (valid) onConfirm(value.trim());
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onCancel(); }}>
+      <DialogContent size="xs">
+        <DialogHeader>
+          <DialogTitle>{label}</DialogTitle>
+          <DialogDescription>
+            {tf("sidebar.enterEndingAge", "Enter the ending age for {label}:").replace("{label}", label)}
+          </DialogDescription>
+        </DialogHeader>
+        <input
+          data-aries-control-appearance="local"
+          ref={inputRef}
+          inputMode="numeric"
+          aria-label={tf("sidebar.enterEndingAge", "Enter the ending age for {label}:").replace("{label}", label)}
+          value={value}
+          onChange={(e) => setValue(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              confirm();
+            }
+          }}
+          className="rounded-[var(--aries-radius-control-compact)] border border-[color:var(--aries-border-subtle)] bg-transparent px-[var(--aries-control-padding-x-compact)] py-[var(--aries-control-gap)] text-[length:var(--aries-font-size-small)] tabular-nums text-[color:var(--aries-text-primary)] outline-none focus:border-[color:var(--aries-focus-ring)]"
+        />
+        <DialogFooter>
+          <Button variant="ghost" onClick={onCancel}>
+            {t("saveDialog.cancel")}
+          </Button>
+          <Button disabled={!valid} onClick={confirm}>
+            {t("sidebar.openAverageCustom")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

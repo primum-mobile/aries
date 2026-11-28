@@ -36,6 +36,7 @@ import {
   PaneControlBar,
   PaneSelect,
 } from "./list-controls";
+import { SYMBOL_FONT_CSS } from "@/lib/chart/symbol-font";
 
 // ---------------------------------------------------------------------------
 // Profections TABLE — the webapp surface for the wx IN-FRAME variant
@@ -319,13 +320,12 @@ export function ProfectionsView({ documentId, parentDocumentId, sourceName, onCl
     >
       {/* Controls — the wx Profections context submenu, flattened to native
           selects (profectionswnd.py:48-60). */}
-      <PaneControlBar density="grouped" surface>
+      <PaneControlBar density="grouped">
         <label className="text-[length:var(--aries-font-size-small)] text-[color:var(--aries-text-muted)]" htmlFor="prof-pane-mode">
           {t("profview.mode")}
         </label>
         <PaneSelect
           id="prof-pane-mode"
-          surface
           value={zodprof ? "zodiacal" : "mundane"}
           disabled={pending}
           onChange={(event) =>
@@ -360,7 +360,6 @@ export function ProfectionsView({ documentId, parentDocumentId, sourceName, onCl
         </label>
         <PaneSelect
           id="prof-pane-display"
-          surface
           value={String(mainsigs)}
           disabled={pending}
           onChange={(event) => void updateBinding({ mainsigs: event.target.value === "true" })}
@@ -376,7 +375,6 @@ export function ProfectionsView({ documentId, parentDocumentId, sourceName, onCl
         </label>
         <PaneSelect
           id="prof-pane-monthly"
-          surface
           value={String(monthlySteps12)}
           disabled={pending}
           onChange={(event) => void updateBinding({ monthly_steps12: event.target.value === "true" })}
@@ -432,7 +430,7 @@ export function ProfectionsView({ documentId, parentDocumentId, sourceName, onCl
                   key={column.id}
                   className="aries-list-head-cell relative border-b text-center font-medium"
                   style={{
-                    fontFamily: column.headerGlyph ? "'AriesMorinus'" : undefined,
+                    fontFamily: column.headerGlyph ? SYMBOL_FONT_CSS : undefined,
                     fontWeight: column.headerGlyph ? 400 : undefined,
                     color: semanticChartColor(column.colorRole, column.colorHex),
                   }}

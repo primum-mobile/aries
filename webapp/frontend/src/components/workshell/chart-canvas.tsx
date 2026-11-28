@@ -5,7 +5,8 @@
 
 "use client";
 
-import { pointAngle } from "@/lib/chart/chart-coordinates";
+import { drawingAngles, pointAngle } from "@/lib/chart/chart-coordinates";
+import { dashboardPaintKeys, dashboardRepaintPlan, deviceRect, moduleRepaintRegions, outerLabelHasContent, outerLabelPaintNeeded, snapshotDirtyLayers, solarFillKey, type DashboardPaintKeys, type DashModule } from "@/lib/chart/retained-paint-plan";
 import { aspectViewState } from "@/lib/chart/aspect-view-state";
 
 import {
@@ -21,6 +22,15 @@ import {
 import { ChartContextMenu } from "@/components/workshell/chart-context-menu";
 import { ChartHoverFlag, type FlagAnchor } from "@/components/workshell/chart-hover-flag";
 import { MultiwheelChartCanvas } from "@/components/workshell/multiwheel-chart-canvas";
+import { paintSquareFigure, paintSquarePlate, paintSquareSignals, squareFigureHitRegions, squareFigurePlan, squareSignalRows, type SquareFigurePlan } from "@/lib/chart/square-figure-paint";
+import { solveSquareComposition, type SquareComposition } from "@/lib/chart/square-composition";
+import { SQUARE_NUMERAL_CAP_EM, SQUARE_NUMERAL_WIDTH_EM } from "@/lib/chart/square-figure";
+import { readSquareFigureStyle, type SquareFigureStyle } from "@/lib/chart/square-figure-render-style";
+import { applySquareFigureTune } from "@/lib/chart/square-figure-tune";
+import { SquareFigureTuner } from "@/components/workshell/square-figure-tuner";
+import { useSquareFigureTuneStore } from "@/stores/square-figure-tune-store";
+import { registerChartExportRenderer, renderCanvasChartExport } from "@/lib/chart/chart-export-registry";
+import { renderSquareDashboardCopy } from "@/lib/chart/chart-export-dashboard";
 import { CanvasDraw } from "@/lib/chart/canvas-draw";
 import { morinusTextFontFromTokens } from "@/lib/chart/chart-fonts";
 import {
@@ -28,6 +38,7 @@ import {
   resolveWheelScale,
   wheelFillUsesSolarDirection,
   wheelTypographyProfileForTheme,
+  type WheelRenderStyle,
 } from "@/lib/chart/wheel-render-style";
 import { assembleWheelGeometryPreview, resolveWheelGeometryPresetStyle, resolveWheelPresetAuthoringOverrides, resolveWheelPresetSnapshot } from "@/lib/chart/wheel-geometry-preset";
 import { isWheelGeometryKey } from "@/lib/chart/wheel-geometry-ownership";
@@ -47,11 +58,17 @@ import {
 } from "@/lib/chart/draw-chart";
 import { resolveChartPaintTarget, type WheelRimLimit, type WheelVerticalAlignment } from "@/lib/chart/outer-glyph-lane";
 import { WheelFrameTuner } from "@/components/workshell/wheel-frame-tuner";
+import { CrossGridTuner } from "@/components/workshell/cross-grid-tuner";
+import { hasRelationshipCornerInformation } from "@/lib/chart/chart-overlay-lines";
+import { useCrossGridTuneStore } from "@/stores/cross-grid-tune-store";
+import { BiwheelTuner } from "@/components/workshell/biwheel-tuner";
+import { normalizeBiwheelStyle } from "@/lib/chart/biwheel-style-params";
+import { useBiwheelTuneStore } from "@/stores/biwheel-tune-store";
 import { DESIGN_TUNERS_ENABLED, useDesignTunerStore } from "@/stores/design-tuner-store";
 import { useWheelFrameTuneStore } from "@/stores/wheel-frame-tune-store";
-import { fitModulesToCornerText, type DashboardCorners, type DashboardLayout } from "@/lib/chart/dashboard-layout";
-import { cornerOuterLabelBounds, cssColorResolver, cssPixels, dashboardObstaclesKey, dashboardOuterLabelBounds, dashboardShown, dashboardTextObstacles, dashboardWheelTarget, measureCornerBoxes, solveDashboardSurface } from "@/lib/chart/dashboard-canvas";
-import { measureScaleMetrics, paintDashboard, type DashObstacles } from "@/lib/chart/dashboard-paint";
+import { fitModulesToCornerText, type DashboardCorners, type DashboardLayout, type DashRect } from "@/lib/chart/dashboard-layout";
+import { aspectGridBodies, crossGridReach, recordScreenDashboardInputs, cornerOuterLabelBounds, cssColorResolver, cssPixels, dashboardObstaclesKey, dashboardOuterLabelBounds, dashboardShown, dashboardTextObstacles, dashboardWheelTarget, measureCornerBoxes, moonListRowCount, solveDashboardSurface, titlebarDashboardBand } from "@/lib/chart/dashboard-canvas";
+import { dashboardModuleExtents, measureScaleMetrics, paintDashboard, type DashObstacles } from "@/lib/chart/dashboard-paint";
 import { dashboardContainsPoint, dashboardHitRegions } from "@/lib/chart/dashboard-hover";
 import { useT } from "@/lib/i18n/i18n";
 import { onCopyEditorRepaint } from "@/lib/i18n/copy-editor/copy-store";
@@ -78,6 +95,7 @@ import { notifyChartPainted } from "@/lib/chart/last-chart-preview";
 import { useStyleRevision } from "@/hooks/use-style-revision";
 import { mobileLayoutMatches, useMobileLayout } from "@/hooks/use-mobile-layout";
 import { STYLE_FONT_ASSETS_READY_EVENT } from "@/lib/style-lab/fonts";
+import { resolveSymbolFont } from "@/lib/chart/symbol-font";
 import {
   WHEEL_STYLE_SCENE_ELEMENT_IDS,
   buildWheelStyleScene,
@@ -97,7 +115,7 @@ import {
   wheelClassFamilyByMember,
   wheelClassFamilyOwnerByMember,
 } from "@/lib/style-lab/wheel-class-tree";
-import { WHEEL_SEMANTIC_CLASS_IDS } from "@/lib/style-lab/semantic-class-manifest";
+import { WHEEL_SEMANTIC_CLASS_BY_ID, WHEEL_SEMANTIC_CLASS_IDS, isWheelSemanticClassId } from "@/lib/style-lab/semantic-class-manifest";
 import { cn } from "@/lib/utils";
 import type { ChartRenderSnapshot } from "@/lib/chart/types";
 import {
@@ -186,6 +204,20 @@ type DraggedHandleView = Readonly<{
   position: StyleScenePoint;
 }>;
 
+/** Every text face a Chart Style edit names for one wheel part, once each.
+ * Symbol parts ignore a per-part face: they paint the app-wide glyph stack. */
+function authoredWheelFontFamilies(style: WheelRenderStyle): string[] {
+  const families = new Set<string>();
+  for (const byClass of Object.values(style.authoringOverrides.typography)) {
+    for (const [classId, edit] of Object.entries(byClass ?? {})) {
+      if (isWheelSemanticClassId(classId) && WHEEL_SEMANTIC_CLASS_BY_ID[classId].fontRole === "symbols") continue;
+      const family = edit?.fontRef?.cssFamily?.trim();
+      if (family) families.add(family);
+    }
+  }
+  return [...families];
+}
+
 let styleDragPreviewSerial = 0;
 
 function styleDragPreviewRevision(storeRevision: number): number {
@@ -235,6 +267,31 @@ function findTouchHitRegion(
 
 const DEFERRED_OUTER_LABEL_DELAY_MS = 1;
 const TITLEBAR_OUTER_LABEL_CLEARANCE_PX = 6;
+/** Export side of the square figure alone (PNG/PDF); the frame takes the largest S with its numerals. */
+const SQUARE_EXPORT_SIDE = 2048;
+
+/**
+ * What the square composition's Moon text must not cross: its own wing's
+ * right edge and the left Roman numerals beside it (fixed em boxes).
+ */
+function squareModuleObstacles(square: SquareComposition, plan: SquareFigurePlan | null): DashObstacles | undefined {
+  const moon = square.layout?.moon;
+  if (!moon) return undefined;
+  const rects = (plan?.numerals ?? []).filter((n) => n.align === "right").map((n) => ({
+    x: n.x - SQUARE_NUMERAL_WIDTH_EM * n.size, y: n.y - SQUARE_NUMERAL_CAP_EM * n.size,
+    w: SQUARE_NUMERAL_WIDTH_EM * n.size, h: SQUARE_NUMERAL_CAP_EM * n.size,
+  }));
+  return { rects, discs: [], right: moon.x + moon.w };
+}
+
+/** Module text ascent / size for list heading rules (dashboard-paint measures "Hx" the same way). */
+function moduleTextAscent(ctx: CanvasRenderingContext2D, font: string): number {
+  ctx.save();
+  ctx.font = `100px ${font}`;
+  const ascent = ctx.measureText("Hx").actualBoundingBoxAscent / 100;
+  ctx.restore();
+  return ascent > 0 ? ascent : 0.72;
+}
 function scenePoint(
   center: StyleScenePoint,
   radius: number,
@@ -416,7 +473,27 @@ function chartTargetRect(
 // Phone: the chart pane starts below the title bar and scrolls the wheel
 // under it, so the title never constrains the wheel (a scrolled wheel must
 // keep its size and labels when it repaints).
-function chartTitlebarCollisionBounds(
+
+// The dashboard lays out below the title bar's row: a full-width band from
+// the host's top to the title row's bottom plus clearance. Only the host box
+// and the row's vertical extent feed it, never the title text, so stepping
+// (a new weekday or date width) keeps one solver input and one layout.
+function chartTitlebarDashboardBand(hostRect: DOMRect): DashRect | null {
+  if (mobileLayoutMatches()) return null;
+  const row = document.querySelector<HTMLElement>(
+    "[data-aries-titlebar-title-row]",
+  );
+  if (!row) return null;
+  const rowRect = row.getBoundingClientRect();
+  return titlebarDashboardBand(
+    hostRect,
+    { top: rowRect.top, bottom: rowRect.bottom },
+    TITLEBAR_OUTER_LABEL_CLEARANCE_PX,
+  );
+}
+
+// Outer word labels abbreviate against the live title text box.
+function chartTitleTextCollisionBounds(
   hostRect: DOMRect,
 ): OuterLabelCollisionBounds | null {
   if (mobileLayoutMatches()) return null;
@@ -490,23 +567,9 @@ function dirtyStateFromSnapshot(chart: ChartRenderSnapshot): DirtyState {
   const plan = chart.renderInvalidation;
   const traditional = chart.primaryChart.options.theme === 1
     && chart.primaryChart.options.wheelGeometryPresets?.compact?.overrides["wheel.presentation"] === "traditional-morinus";
-  if (plan) {
-    return {
-      fill: chart.overlayRenderMode === "step_fast",
-      geometry: Boolean(plan.geometry),
-      dynamic: Boolean(plan.dynamic) || traditional,
-      outerLabel: Boolean(plan.outerLabel),
-    };
-  }
-  if (chart.overlayRenderMode === "step_fast") {
-    return { fill: true, geometry: true, dynamic: true, outerLabel: true };
-  }
-  return {
-    fill: false,
-    geometry: true,
-    dynamic: true,
-    outerLabel: chart.overlayRenderMode === "full",
-  };
+  // The fill canvas follows its own input signature (fillSignature and
+  // solarFillSignature in the paint effect), never the step mode.
+  return snapshotDirtyLayers({ plan, mode: chart.overlayRenderMode, traditional });
 }
 
 function bodyLayoutSignature(regions: readonly ChartHitRegion[]): string {
@@ -632,7 +695,12 @@ function hitToHoverObject(hit: ChartHitRegion): HoverRegion | null {
     };
   }
   if (hit.kind === "declination") {
-    return { kind: "declination", seId: hit.seId, ...(hit.partner != null ? { partner: hit.partner } : {}) };
+    return {
+      kind: "declination",
+      seId: hit.seId,
+      ...(hit.partner != null ? { partner: hit.partner } : {}),
+      ...(hit.scope ? { scope: hit.scope } : {}),
+    };
   }
   if (hit.kind === "drishti") {
     return {
@@ -730,6 +798,7 @@ export function ChartCanvas(props: {
   paintEffectsActive?: boolean;
   appControlsEnabled?: boolean;
   inheritAppTheme?: boolean;
+  exportRegistrationEnabled?: boolean;
   wheelVerticalAlignment?: WheelVerticalAlignment;
 }) {
   if ((props.chart.rings?.length ?? 0) >= 3) {
@@ -744,6 +813,7 @@ function WheelChartCanvas({
   paintEffectsActive,
   appControlsEnabled = true,
   inheritAppTheme = true,
+  exportRegistrationEnabled = true,
   wheelVerticalAlignment = "center",
 }: {
   chart: ChartRenderSnapshot;
@@ -751,6 +821,7 @@ function WheelChartCanvas({
   paintEffectsActive?: boolean;
   appControlsEnabled?: boolean;
   inheritAppTheme?: boolean;
+  exportRegistrationEnabled?: boolean;
   wheelVerticalAlignment?: WheelVerticalAlignment;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -759,7 +830,7 @@ function WheelChartCanvas({
   const dynamicRef = useRef<HTMLCanvasElement>(null);
   const outerLabelRef = useRef<HTMLCanvasElement>(null);
   const dashboardRef = useRef<HTMLCanvasElement>(null);
-  const paintedDashboardRef = useRef<readonly unknown[] | null>(null);
+  const paintedDashboardRef = useRef<{ keys: DashboardPaintKeys; extents: Partial<Record<DashModule, DashRect>> } | null>(null);
   // Resolved module colours and rule widths for one theme scope. Stepping
   // repaints the modules with new data but the same theme, so it reuses them.
   const dashboardThemeScopeRef = useRef<{
@@ -771,7 +842,13 @@ function WheelChartCanvas({
   const t = useT();
   // The wheel's largest size in its pane (WheelRimLimit); the design tuner moves it live.
   const frameTune = useWheelFrameTuneStore((state) => state.tune);
+  const crossGridSide = useCrossGridTuneStore((state) => state.side);
+  const crossGridBand = useCrossGridTuneStore((state) => state.band);
   const designTunerOpen = useDesignTunerStore((state) => state.open);
+  // Square figure dev-panel tune (drawing, cusps, fit, sizes, lines, centre); it repaints live.
+  const squareTune = useSquareFigureTuneStore((state) => state.tune);
+  // Classic / Hamburg bi-wheel values; the design tuner moves them live.
+  const biwheelTune = useBiwheelTuneStore((state) => state.tune);
   const rafRef = useRef<number | null>(null);
   const deferTimerRef = useRef<number | null>(null);
   const resizeSettleTimerRef = useRef<number | null>(null);
@@ -784,11 +861,16 @@ function WheelChartCanvas({
   const paintedChartRef = useRef<ChartRenderSnapshot | null>(null);
   const paintedSettingsColorRef = useRef<SettingsColorPreview | null>(null);
   const paintedAspectInteractionKeyRef = useRef<string | null>(null);
+  const paintedBiwheelTuneRef = useRef(biwheelTune);
+  const paintedSquareTuneRef = useRef(squareTune);
   const paintedStyleTargetModeRef = useRef<boolean | null>(null);
   const hitRegionsRef = useRef<ChartHitRegion[]>([]);
+  const squarePlanRef = useRef<SquareFigurePlan | null>(null);
   const wheelRegionsRef = useRef<ChartHitRegion[]>([]);
   /** The plain wheel's painted corner text, measured on full paints (outer-label obstacles). */
   const plainCornersRef = useRef<DashboardCorners | null>(null);
+  /** The outer-label canvas holds paint (false: it is clear). */
+  const outerLabelPaintedRef = useRef(false);
   const styleSceneRef = useRef<WheelStyleScene | null>(null);
   const styleHandleDragRef = useRef<{
     handle: StyleSceneHandle;
@@ -912,13 +994,13 @@ function WheelChartCanvas({
   const geometryProfile = useChartStyleEditorStore((s) => s.geometryProfile);
   const storeGeometryOverrides = useChartStyleEditorStore((s) => s.geometryOverrides);
   const geometryOverrides = styleDragPreview?.geometryOverrides ?? storeGeometryOverrides;
-  const syncedGeometryOverrides = useChartStyleEditorStore((s) => s.syncedGeometryOverrides);
-  const wheelGeometryReceipts = useChartStyleEditorStore((s) => s.wheelGeometryReceipts);
+  const wheelDesigns = useChartStyleEditorStore((s) => s.wheelDesigns);
+  const syncedWheelDesigns = useChartStyleEditorStore((s) => s.syncedWheelDesigns);
+  const wheelRevision = useChartStyleEditorStore((s) => s.wheelRevision);
+  const wheelDocumentSource = useChartStyleEditorStore((s) => s.remoteSourceThemeName);
   const wheelAppearanceBaseline = useChartStyleEditorStore(s => s.wheelAppearanceBaseline);
   const styleTokenMetadata = useChartStyleEditorStore(s => s.tokenMetadata);
-  const pendingWheelCompositions = useChartStyleEditorStore((s) => s.pendingWheelCompositions);
-  const wheelContextSource = useChartStyleEditorStore((s) => s.wheelPresetState?.context?.sourceThemeName);
-  const wheelContextRevision = useChartStyleEditorStore((s) => s.wheelPresetState?.revision ?? -1);
+  const wheelPresetMetadata = useChartStyleEditorStore((s) => s.wheelPresetState);
   const styleAuthoringEditScope = useChartStyleEditorStore((s) => s.authoringEditScope);
   const selectedStyleElement = useChartStyleEditorStore((s) => s.selectedElement);
   // Non-null only while a value is actively being changed. For colour
@@ -1076,36 +1158,9 @@ function WheelChartCanvas({
   const chartTextFont = wheelTextFont && !wheelTextFont.startsWith("var(")
     ? wheelTextFont
     : inheritedChartTextFont;
-  const inheritedChartSymbolFont =
-    effectiveTheme?.appTokens?.["--aries-font-symbols"]?.trim() || '"AriesMorinus"';
-  const wheelSymbolFont = effectiveTheme?.chartPalette?.["--aries-wheel-font-symbols"]?.trim();
-  const chartSymbolFont = wheelSymbolFont && !wheelSymbolFont.startsWith("var(")
-    ? wheelSymbolFont
-    : inheritedChartSymbolFont;
-  const resolveRoleFont = (cssVar: string, fallback: string) => {
-    const value = effectiveTheme?.chartPalette?.[cssVar]?.trim();
-    return value && !value.startsWith("var(") ? value : fallback;
-  };
-  const chartBodySymbolFont = resolveRoleFont(
-    "--aries-wheel-font-body-symbols",
-    chartSymbolFont,
-  );
-  const chartSignSymbolFont = resolveRoleFont(
-    "--aries-wheel-font-sign-symbols",
-    chartSymbolFont,
-  );
-  const chartTermSymbolFont = resolveRoleFont(
-    "--aries-wheel-font-term-symbols",
-    chartSymbolFont,
-  );
-  const chartDecanSymbolFont = resolveRoleFont(
-    "--aries-wheel-font-decan-symbols",
-    chartSymbolFont,
-  );
-  const chartAspectSymbolFont = resolveRoleFont(
-    "--aries-wheel-font-aspect-symbols",
-    chartSymbolFont,
-  );
+  // The one app-wide glyph stack (Chart Style, Application tab) paints every
+  // symbol role; caches and the render effect key on this resolved value.
+  const chartSymbolFont = resolveSymbolFont(effectiveTheme?.appTokens);
   // Stepped snapshots carry an equal but new presets object; key on content
   // so the render style survives time steps (see chartPaletteKey).
   const wheelGeometryPresetsKey = JSON.stringify(chart.primaryChart.options.wheelGeometryPresets ?? null);
@@ -1123,9 +1178,8 @@ function WheelChartCanvas({
         semanticOverrides: authoredOverrides,
         resolvedOverrides: styleSemanticOverrides, tokenMetadata: styleTokenMetadata, wheelAppearanceBaseline,
         liveAppThemePreview: styleWorkingPreviewActive,
-        geometryProfile, geometryOverrides, syncedGeometryOverrides,
-        wheelPresetState: {revision: wheelContextRevision, context: wheelContextSource ? {sourceThemeName: wheelContextSource} : undefined},
-        wheelGeometryReceipts, pendingWheelCompositions,
+        geometryProfile, geometryOverrides, wheelDesigns, syncedWheelDesigns, wheelRevision,
+        remoteSourceThemeName: wheelDocumentSource, wheelPresetState: wheelPresetMetadata,
         revision: styleEditorRevision,
         gestureStart: styleGestureActive ? true : null,
       }),
@@ -1144,11 +1198,11 @@ function WheelChartCanvas({
       wheelAppearanceBaseline,
       geometryProfile,
       geometryOverrides,
-      syncedGeometryOverrides,
-      wheelGeometryReceipts,
-      pendingWheelCompositions,
-      wheelContextSource,
-      wheelContextRevision,
+      wheelDesigns,
+      syncedWheelDesigns,
+      wheelRevision,
+      wheelDocumentSource,
+      wheelPresetMetadata,
       styleGestureActive,
       styleEditorRevision,
     ],
@@ -1219,11 +1273,6 @@ function WheelChartCanvas({
           palette,
           revision: `${styleRevision}:editor-${styleEditorRevision}:fonts-${fontAssetRevision}`,
           fontSymbols: chartSymbolFont,
-          fontBodySymbols: chartBodySymbolFont,
-          fontSignSymbols: chartSignSymbolFont,
-          fontTermSymbols: chartTermSymbolFont,
-          fontDecanSymbols: chartDecanSymbolFont,
-          fontAspectSymbols: chartAspectSymbolFont,
           fontUi: chartTextFont,
         },
         wheelPresetInput,
@@ -1237,11 +1286,6 @@ function WheelChartCanvas({
       wheelPresetInput,
       chartTextFont,
       chartSymbolFont,
-      chartBodySymbolFont,
-      chartSignSymbolFont,
-      chartTermSymbolFont,
-      chartDecanSymbolFont,
-      chartAspectSymbolFont,
       fontAssetRevision,
       effectiveTheme?.chartPalette,
     ],
@@ -1432,6 +1476,29 @@ function WheelChartCanvas({
       }
     };
 
+    // Square figure: the decided style with the dev-panel tune on top, resolved once per effect run on the first square paint.
+    let squareStyleCache: SquareFigureStyle | null = null;
+    const squareStyle = () => squareStyleCache ??= applySquareFigureTune(readSquareFigureStyle(wrap), squareTune);
+    const squareFonts = { ui: chartTextFont, symbols: chartSymbolFont };
+    const squareMode = Boolean(renderSnapshot.squareChart);
+    // Colours by CSS expression and module line widths, retained while the theme scope is unchanged.
+    const themeScope = () => {
+      const scopeKey = [renderStyle, effectiveTheme] as const;
+      let scope = dashboardThemeScopeRef.current;
+      if (!scope || scope.key.some((value, index) => value !== scopeKey[index])) {
+        scope = {
+          key: scopeKey,
+          colors: new Map(),
+          widths: {
+            rule: cssPixels(wrap, "--aries-chart-module-rule-width", 1),
+            frame: cssPixels(wrap, "--aries-chart-module-frame-width", 2),
+          },
+        };
+        dashboardThemeScopeRef.current = scope;
+      }
+      return scope;
+    };
+
     const primary = renderSnapshot.primaryChart;
     const outerPaintEnvelope = resolveChartOuterPaintEnvelope(
       renderSnapshot,
@@ -1454,13 +1521,33 @@ function WheelChartCanvas({
       primary.options.signColors?.join(",") ?? "",
       primary.options.showOuterHouseLines !== false,
       renderSnapshot.document?.compoundKind ?? "",
+      primary.options.biwheelStyle ?? "",
+      primary.options.theme,
+      primary.options.houseLinesAvailable !== false,
+      renderSnapshot.rings?.length ?? 0,
+      // The ring-set inputs the fill radii are solved from (outer ring mode,
+      // positions band, comparison bands); the size comes from the target.
+      JSON.stringify(wheelGeometryInputForSnapshot(renderSnapshot, 0)),
     ].join("|");
-    // Solar direction is part of the fill identity. Live step frames repaint
-    // the material canvas, and the matching settled frame can then retain it.
+    // Solar direction is part of the fill identity: the Sun's drawing angle
+    // against the drawing Ascendant, as the fill paints it. A step repaints
+    // the fill only while a fill paint follows the Sun.
     const solarFillSignature =
       wheelFillUsesSolarDirection(renderStyle, fillProfile)
-        ? String(pointAngle(primary.planets.find((planet) => planet.id === "sun")))
+        ? solarFillKey(pointAngle(primary.planets.find((planet) => planet.id === "sun")), drawingAngles(primary).asc)
         : null;
+
+    // What draw-chart paints on the outer-label layer (drawSnapshotLayer
+    // "outer-label"; activeBiwheelStyle returns before it for Classic / Hamburg).
+    const outerLabelContent = outerLabelHasContent({
+      biwheelStyleActive: Boolean(renderSnapshot.comparisonChart)
+        && !(renderSnapshot.rings?.length)
+        && !primary.coordinateFrame
+        && normalizeBiwheelStyle(primary.options.biwheelStyle) !== "standard",
+      comparison: Boolean(renderSnapshot.comparisonChart),
+      outerRingMode: renderSnapshot.outerRingMode,
+      surveilMarks: primary.surveilMarks?.length ?? 0,
+    });
 
     // Chart dashboard: modules are placed first and the wheel takes the
     // solver's circle instead of the centred square (lib/chart/dashboard-layout.ts).
@@ -1470,8 +1557,40 @@ function WheelChartCanvas({
       dashboardLayout: DashboardLayout | null;
       corners?: DashboardCorners;
       inset?: number;
+      /** The square figure's composition ("Four corners", or the figure alone). */
+      square?: SquareComposition;
+    };
+    // The square figure: its frame is the target square (resize scales it
+    // uniformly); with the dashboard, the composition places the modules.
+    // Phones and the dashboard off show the figure alone.
+    const resolveSquareTarget = (rect: DOMRect): ResolvedTarget => {
+      const shown = dashboardShown(dashboard) && !mobileLayoutMatches() ? dashboard : null;
+      const band = chartTitlebarDashboardBand(rect);
+      const ctx = dashboardDraw.ctx;
+      const scaleFonts = { ui: chartTextFont, symbols: chartSymbolFont, body: chartSymbolFont, aspect: chartSymbolFont };
+      const square = solveSquareComposition({
+        width: rect.width,
+        height: rect.height,
+        top: band ? band.y + band.h : 0,
+        style: squareStyle(),
+        dashboard: shown ? {
+          modules: shown.modules,
+          bodies: aspectGridBodies(shown).length,
+          moonRows: moonListRowCount(shown),
+          mirrored: shown.declinationMirrored,
+          textAscent: moduleTextAscent(ctx, chartTextFont),
+          stripWidth: (g) => g * 3 + measureScaleMetrics(ctx, { fonts: scaleFonts, t, dashboard: shown }, g).widestLabel,
+          declinationHorizontal: Boolean(shown.declinationHorizontal),
+        } : null,
+      });
+      return {
+        target: { x: square.frame.x0, y: square.frame.y0, side: square.frame.S },
+        dashboardLayout: square.layout,
+        square,
+      };
     };
     const resolveTarget = (rect: DOMRect): ResolvedTarget => {
+      if (squareMode) return resolveSquareTarget(rect);
       const centred = chartTargetRect(
         rect.width,
         rect.height,
@@ -1488,11 +1607,19 @@ function WheelChartCanvas({
       if (!dashboardShown(dashboard) || mobileLayoutMatches()) {
         return { target: centred, dashboardLayout: null };
       }
-      const titlebar = chartTitlebarCollisionBounds(rect);
+      const titlebarBand = chartTitlebarDashboardBand(rect);
       const inset = resolveWheelOverlayMetrics(renderStyle.overlays, { width: rect.width, height: rect.height }).edgeInset;
-      // Wheel-first: the solver sees reserved corner areas from stable inputs,
-      // never the measured corner text (which only clips and yields).
-      const dashboardLayout = solveDashboardSurface(dashboard, rect, renderStyle.overlays, titlebar ? [titlebar] : []);
+      // Wheel-first: the solver sees reserved corner areas and the title bar's
+      // row band from stable inputs, never measured corner or title text
+      // (corner text only clips and yields).
+      const surfaceInputs = {
+        obstacles: titlebarBand ? [titlebarBand] : [],
+        crossOptions: { side: crossGridSide, reach: crossGridReach(outerPaintEnvelope, crossGridBand) },
+        otherData: hasRelationshipCornerInformation(renderSnapshot.primaryChart),
+      };
+      // A viewport copy of this chart solves the same layout (chart-export-dashboard).
+      recordScreenDashboardInputs(renderSnapshot.document?.documentId, rect, surfaceInputs);
+      const dashboardLayout = solveDashboardSurface(dashboard, rect, renderStyle.overlays, surfaceInputs.obstacles, surfaceInputs.crossOptions, surfaceInputs.otherData);
       const target = dashboardWheelTarget(dashboardLayout, outerPaintEnvelope);
       // One measurement pass: the painted corner text, for the Moon text's
       // obstacles and for the modules to yield to. Never fed back into the
@@ -1501,7 +1628,7 @@ function WheelChartCanvas({
       return { target: target ?? centred, dashboardLayout: fitModulesToCornerText(dashboardLayout, corners), corners, inset };
     };
 
-    const paintDashboardLayer = (rect: DOMRect, dashboardLayout: DashboardLayout | null, obstacles?: DashObstacles) => {
+    const paintDashboardLayer = (rect: DOMRect, dashboardLayout: DashboardLayout | null, obstacles?: DashObstacles, square?: SquareComposition) => {
       dashboardLayoutRef.current = dashboardLayout;
       // Without a dashboard the layer stays hidden and untouched: plain wheels
       // pay no paint or compositing for it on any step frame.
@@ -1512,46 +1639,76 @@ function WheelChartCanvas({
         }
         return;
       }
-      // Module paint follows the daemon payload, the layout, the theme and the
-      // language; anything else leaves the retained layer as it is. Obstacles
-      // are rebuilt every render, so they compare by value.
-      const inputs = [
-        dashboard, dashboardLayout, dashboardObstaclesKey(obstacles), renderStyle, effectiveTheme, t,
-        chartTextFont, chartSymbolFont, chartBodySymbolFont, chartAspectSymbolFont,
-      ] as const;
-      const painted = paintedDashboardRef.current;
-      if (painted && inputs.every((value, index) => painted[index] === value)) return;
-      paintedDashboardRef.current = inputs;
+      // Module paint follows the module's own daemon data, the layout, the
+      // theme, the language, the fonts and the backing store; anything else
+      // leaves the retained layer as it is. Payloads arrive as new objects on
+      // every step, so modules compare by content key (retained-paint-plan).
       dashboardCanvas.style.display = "block";
       dashboardDraw.resize(rect.width, rect.height);
-      dashboardDraw.ctx.clearRect(0, 0, rect.width, rect.height);
-      const scopeKey = [renderStyle, effectiveTheme] as const;
-      let scope = dashboardThemeScopeRef.current;
-      if (!scope || scope.key.some((value, index) => value !== scopeKey[index])) {
-        scope = {
-          key: scopeKey,
-          colors: new Map(),
-          widths: {
-            rule: cssPixels(wrap, "--aries-chart-module-rule-width", 1),
-            frame: cssPixels(wrap, "--aries-chart-module-frame-width", 2),
-          },
-        };
-        dashboardThemeScopeRef.current = scope;
+      const ctx = dashboardDraw.ctx;
+      const transform = ctx.getTransform();
+      // Square mode: the modules take the figure's line weights ("Match figure").
+      const squareWidths = square?.widths ? JSON.stringify(square.widths) : "";
+      const keys = dashboardPaintKeys(dashboard, dashboardLayout, dashboardObstaclesKey(obstacles), [
+        renderStyle, effectiveTheme, t, chartTextFont, chartSymbolFont,
+        dashboardCanvas.width, dashboardCanvas.height,
+        transform.a, transform.b, transform.c, transform.d, transform.e, transform.f, squareWidths,
+      ]);
+      const painted = paintedDashboardRef.current;
+      const repaint = dashboardRepaintPlan(painted?.keys ?? null, keys);
+      if (repaint.kind === "none") {
+        paintedDashboardRef.current = { keys, extents: painted?.extents ?? {} };
+        return;
       }
+      const scope = themeScope();
+      // Square mode: the figure's line ink (palette.frame) as well as its weights.
+      const lineInk = renderStyle.palette.frame;
+      const widths = square?.widths
+        ? { ...scope.widths, modules: {
+          grid: { ...square.widths.grid, color: lineInk },
+          scale: { ...square.widths.scale, color: lineInk },
+          moon: { ...square.widths.moon, color: lineInk },
+        } }
+        : scope.widths;
       const resolver = cssColorResolver(wrap, scope.colors);
       try {
-        paintDashboard(
-          {
-            ctx: dashboardDraw.ctx,
-            dashboard,
-            color: resolver.color,
-            fonts: { ui: chartTextFont, symbols: chartSymbolFont, body: chartBodySymbolFont, aspect: chartAspectSymbolFont },
-            t,
-            obstacles,
-          },
-          dashboardLayout,
-          scope.widths,
-        );
+        const paint = {
+          ctx,
+          dashboard,
+          color: resolver.color,
+          fonts: { ui: chartTextFont, symbols: chartSymbolFont, body: chartSymbolFont, aspect: chartSymbolFont },
+          t,
+          obstacles,
+        };
+        if (repaint.kind === "modules" && painted) {
+          // Changed modules only: clear and repaint, clipped, the whole device
+          // pixels of each module's previous and next ink, provided no other
+          // module paints there; otherwise the full repaint below.
+          const only = new Set<DashModule>(repaint.modules);
+          const nextExtents = { ...painted.extents, ...dashboardModuleExtents(paint, dashboardLayout, only) };
+          const bounds = { width: dashboardCanvas.width, height: dashboardCanvas.height };
+          const regions = moduleRepaintRegions(
+            repaint.modules, painted.extents, nextExtents, (box) => deviceRect(box, transform, bounds),
+          );
+          if (regions) {
+            for (const { id, region } of regions) {
+              ctx.save();
+              ctx.setTransform(1, 0, 0, 1, 0, 0);
+              ctx.clearRect(region.x0, region.y0, region.x1 - region.x0, region.y1 - region.y0);
+              ctx.beginPath();
+              ctx.rect(region.x0, region.y0, region.x1 - region.x0, region.y1 - region.y0);
+              ctx.clip();
+              ctx.setTransform(transform);
+              paintDashboard(paint, dashboardLayout, widths, undefined, new Set([id]));
+              ctx.restore();
+            }
+            paintedDashboardRef.current = { keys, extents: nextExtents };
+            return;
+          }
+        }
+        ctx.clearRect(0, 0, rect.width, rect.height);
+        paintDashboard(paint, dashboardLayout, widths);
+        paintedDashboardRef.current = { keys, extents: dashboardModuleExtents(paint, dashboardLayout) };
       } finally {
         resolver.dispose();
       }
@@ -1596,8 +1753,8 @@ function WheelChartCanvas({
         return false;
       }
       const previous = renderedSizeRef.current;
-      const titlebarBounds = chartTitlebarCollisionBounds(rect);
-      const { target, dashboardLayout, corners: dashboardCorners, inset: dashboardInset } = resolveTarget(rect);
+      const titlebarBounds = chartTitleTextCollisionBounds(rect);
+      const { target, dashboardLayout, corners: dashboardCorners, inset: dashboardInset, square: squareComposition } = resolveTarget(rect);
       // A layout-only move must repaint every retained layer together, even
       // when the daemon snapshot only invalidates overlay facts.
       const effectiveDirty: DirtyState =
@@ -1607,6 +1764,7 @@ function WheelChartCanvas({
           ? { fill: true, geometry: true, dynamic: true, outerLabel: true }
           : {
               ...dirty,
+              // Same decision as retained-paint-plan fillLayerDirty (tested there).
               fill:
                 dirty.fill
                 || paintedFillSignatureRef.current !== fillSignature
@@ -1615,12 +1773,36 @@ function WheelChartCanvas({
                   && paintedSolarFillSignatureRef.current !== solarFillSignature
                 ),
             };
+      // An outer-label layer with nothing to paint (no outer ring, Classic /
+      // Hamburg bi-wheel) whose canvas is already clear keeps it untouched:
+      // no clear, no layer setup.
+      const outerLabelRequested = effectiveDirty.outerLabel;
+      effectiveDirty.outerLabel = outerLabelPaintNeeded({
+        requested: outerLabelRequested,
+        hasContent: outerLabelContent,
+        paintedContent: outerLabelPaintedRef.current,
+        sameChart: paintedChartRef.current === chart,
+        geometry: effectiveDirty.geometry,
+        dynamic: effectiveDirty.dynamic,
+      });
+      // The square drawing is one small layer: any change repaints all of it
+      // and clears the wheel layers it replaces.
+      const squareChart = renderSnapshot.squareChart ?? null;
+      if (squareChart && (effectiveDirty.fill || effectiveDirty.geometry || effectiveDirty.dynamic || outerLabelRequested)) {
+        Object.assign(effectiveDirty, { fill: true, geometry: true, dynamic: true, outerLabel: true });
+      }
+      const outerLabelSkipped = outerLabelRequested && !effectiveDirty.outerLabel;
       // Corner text and the surface edges (plus, with the dashboard, its
       // modules and corner reservations) abbreviate outer word labels that
-      // would cross them. The plain wheel measures its corner text only when
-      // the outer-label layer repaints (deferred after stepping), so step
-      // frames never read layout; the moving layer reuses the last boxes.
-      if (!dashboardLayout && (effectiveDirty.outerLabel || !plainCornersRef.current)) {
+      // would cross them. The plain wheel measures its corner text when the
+      // outer-label layer repaints; the moving layer reuses the last boxes.
+      // A skipped empty layer measures only when another consumer of the
+      // boxes (geometry/dynamic paint, hit regions) runs in this paint.
+      const measureCorners = outerLabelRequested && (
+        effectiveDirty.outerLabel || effectiveDirty.geometry || effectiveDirty.dynamic
+        || paintedStyleTargetModeRef.current !== styleEditorActive
+      );
+      if (!dashboardLayout && (measureCorners || !plainCornersRef.current)) {
         plainCornersRef.current = measureCornerBoxes(wrap, rect);
       }
       const outerLabelCollisionBounds: OuterLabelCollisionBounds[] = [
@@ -1644,6 +1826,44 @@ function WheelChartCanvas({
       let dynamicMs = 0;
       let outerLabelMs = 0;
       let dynamicProfile: ReturnType<CanvasDraw["endProfile"]> = null;
+    if (squareChart && squareComposition) {
+        const layerStartedAt = perfNow();
+        for (const draw of [fillDraw, dynamicDraw, outerLabelDraw]) {
+          draw.resize(rect.width, rect.height);
+          draw.clear();
+        }
+        geometryDraw.resize(rect.width, rect.height);
+        geometryDraw.clear();
+        // The figure (and the signals list, which shares its type and
+        // weights) is one small layer: any change repaints all of it from a
+        // plan memoised on its rows, frame, style and centre mode.
+        const ctx = geometryDraw.ctx;
+        const style = squareStyle();
+        const chartData = renderSnapshot.primaryChart;
+        const plan = squareFigurePlan(ctx, {
+          chart: chartData, frame: squareComposition.frame, style,
+          styleRevision: String(renderStyle.revision), centreMode: squareTune.centre, drawing: squareTune.drawing, fonts: squareFonts,
+        });
+        squarePlanRef.current = plan;
+        const resolver = cssColorResolver(wrap, themeScope().colors);
+        try {
+          paintSquareFigure(ctx, { plan, chart: chartData, style, wheel: renderStyle, fonts: squareFonts, color: resolver.color });
+          if (squareComposition.plate) paintSquarePlate(ctx, { rect: squareComposition.plate, style, S: squareComposition.frame.S, ink: renderStyle.palette.frame });
+          if (squareComposition.signals && squareComposition.widths) {
+            paintSquareSignals(ctx, {
+              box: squareComposition.signals, rows: squareSignalRows(chartData),
+              ruleWidth: squareComposition.widths.signals, textAscent: moduleTextAscent(ctx, chartTextFont),
+              chart: chartData, palette: renderStyle.palette, fonts: squareFonts, color: resolver.color,
+            });
+          }
+        } finally {
+          resolver.dispose();
+        }
+        paintedFillSignatureRef.current = null;
+        paintedSolarFillSignatureRef.current = null;
+        outerLabelPaintedRef.current = false;
+        geometryMs = perfNow() - layerStartedAt;
+      } else {
     if (effectiveDirty.fill) {
         const layerStartedAt = perfNow();
         fillDraw.resize(rect.width, rect.height);
@@ -1704,7 +1924,9 @@ function WheelChartCanvas({
           renderStyle,
           outerLabelCollisionBounds,
         });
+        outerLabelPaintedRef.current = outerLabelContent;
         outerLabelMs = perfNow() - layerStartedAt;
+      }
       }
       const hitStartedAt = perfNow();
       // Hit regions and the editable scene are for pointing, not for seeing:
@@ -1717,7 +1939,9 @@ function WheelChartCanvas({
         || paintedStyleTargetModeRef.current !== styleEditorActive
       );
       if (refreshHitRegions) {
-        const wheelRegions = computeHitRegions(renderSnapshot, {
+        const wheelRegions = squareChart
+          ? (squarePlanRef.current ? squareFigureHitRegions(squarePlanRef.current, renderSnapshot.primaryChart) : [])
+          : computeHitRegions(renderSnapshot, {
           width: rect.width,
           height: rect.height,
           chartSize: target.side,
@@ -1743,12 +1967,12 @@ function WheelChartCanvas({
             dashboard,
             wheelRegions,
             new Map(renderSnapshot.primaryChart.planets.map((planet) => [planet.seId, planet.id])),
-            measureScaleMetrics(dashboardDraw.ctx, { fonts: { ui: chartTextFont, symbols: chartSymbolFont, body: chartBodySymbolFont, aspect: chartAspectSymbolFont }, t, dashboard }, dashboardLayout.glyph),
+            measureScaleMetrics(dashboardDraw.ctx, { fonts: { ui: chartTextFont, symbols: chartSymbolFont, body: chartSymbolFont, aspect: chartSymbolFont }, t, dashboard }, dashboardLayout.glyph),
           )]
           : wheelRegions;
         paintedAspectInteractionKeyRef.current = aspectInteractionPaintKey;
         paintedStyleTargetModeRef.current = styleEditorActive;
-        if (styleEditorActive) {
+        if (styleEditorActive && !squareChart) {
           const primary = renderSnapshot.primaryChart;
           const profile = wheelTypographyProfileForTheme(primary.options.theme);
           const styleGeometryInput = {
@@ -1849,16 +2073,24 @@ function WheelChartCanvas({
       paintDashboardLayer(
         rect,
         dashboardLayout,
-        dashboardLayout && dashboardCorners
+        squareComposition
+          // The Moon text stays in its wing, clear of the left numerals.
+          ? squareModuleObstacles(squareComposition, squarePlanRef.current)
+          : dashboardLayout && dashboardCorners
           ? dashboardTextObstacles(wheelRegionsRef.current, dashboardLayout, dashboardCorners, {
             width: rect.width,
             inset: dashboardInset ?? 0,
           })
           : undefined,
+        squareComposition,
       );
       const hitMs = perfNow() - hitStartedAt;
       const totalMs = perfNow() - paintStartedAt;
       if (refreshHitRegions) {
+        acknowledgePaintedDocumentSnapshot(chart.document?.documentId, chart);
+        notifyChartPainted();
+      } else if (outerLabelSkipped) {
+        // A skipped empty layer acknowledges like the paint it replaces.
         acknowledgePaintedDocumentSnapshot(chart.document?.documentId, chart);
         notifyChartPainted();
       }
@@ -1918,9 +2150,14 @@ function WheelChartCanvas({
       ? { fill: false, geometry: false, dynamic: false, outerLabel: false }
       : dirtyStateFromSnapshot(chart);
     // A local view change moves the wheel even when a settled snapshot's plan is empty.
-    if (paintedChartRef.current?.dashboard?.enabled !== chart.dashboard?.enabled) {
+    if (paintedChartRef.current?.dashboard?.enabled !== chart.dashboard?.enabled
+      || Boolean(paintedChartRef.current?.squareChart) !== Boolean(chart.squareChart)) {
       Object.assign(dirty, { fill: true, geometry: true, dynamic: true, outerLabel: true });
     }
+    // The square figure's one layer also carries the overlay facts (centre
+    // day and hour, signals list): every new snapshot repaints it, which an
+    // unchanged plan makes cheap (no layout).
+    if (squareMode && paintedChartRef.current !== chart) dirty.geometry = true;
     // The snapshot plan covers daemon-owned chart-frame changes only. Style
     // Lab edits are synchronous local paint inputs and may affect any retained
     // layer (including glyph metrics and the editable hit scene), so a new
@@ -1946,6 +2183,19 @@ function WheelChartCanvas({
     // overlay-only settle's zero-dirty plan and wait for an unrelated redraw.
     // Repaint just the dynamic layer; geometry and outer labels stay retained.
     if (paintedAspectInteractionKeyRef.current !== aspectInteractionPaintKey) {
+      dirty.dynamic = true;
+    }
+    // The square figure's tune is a local paint input (its dev panel).
+    if (paintedSquareTuneRef.current !== squareTune) {
+      paintedSquareTuneRef.current = squareTune;
+      dirty.geometry = true;
+    }
+    // Bi-wheel tuner moves are local paint inputs of the Classic / Hamburg
+    // layout, which owns the field fills, the geometry and the body layer.
+    if (paintedBiwheelTuneRef.current !== biwheelTune) {
+      paintedBiwheelTuneRef.current = biwheelTune;
+      dirty.fill = true;
+      dirty.geometry = true;
       dirty.dynamic = true;
     }
 
@@ -1974,13 +2224,10 @@ function WheelChartCanvas({
     };
 
     const fontWaitStartedAt = perfNow();
-    const roleFonts = [
-      chartBodySymbolFont,
-      chartSignSymbolFont,
-      chartTermSymbolFont,
-      chartDecanSymbolFont,
-      chartAspectSymbolFont,
-    ];
+    // A text face chosen for one part in the Chart Style editor is fetched
+    // only when something asks for it; the first paint waits for it. Symbol
+    // parts always paint the app-wide glyph stack loaded with chartSymbolFont.
+    const roleFonts = authoredWheelFontFamilies(renderStyle);
     const fontsAlreadyReady = chartFontsAreReady(
       chartTextFont,
       chartSymbolFont,
@@ -2023,12 +2270,18 @@ function WheelChartCanvas({
       if (!rendered || sameHostSize(rendered, rect.width, rect.height)) {
         return;
       }
+      // The square figure is one small layer: it repaints for the new pane
+      // in the next frame, never a stretched copy of the old one.
+      if (renderSnapshot.squareChart) {
+        schedule({ fill: true, geometry: true, dynamic: true, outerLabel: true });
+        return;
+      }
       const resized = resolveTarget(rect);
       scaleRetainedCanvases(resized.target);
       // Modules keep their own size; they repaint at once for the new surface
       // (Moon text inside its box until the settled paint knows the wheel).
       applyCanvasPaintRect(dashboardCanvas, rect.width, rect.height);
-      paintDashboardLayer(rect, resized.dashboardLayout);
+      paintDashboardLayer(rect, resized.dashboardLayout, undefined, resized.square);
       if (resizeSettleTimerRef.current != null) {
         window.clearTimeout(resizeSettleTimerRef.current);
       }
@@ -2056,7 +2309,7 @@ function WheelChartCanvas({
         window.clearTimeout(resizeSettleTimerRef.current);
       }
     };
-  }, [chart, renderSnapshot, chartTextFont, chartSymbolFont, chartBodySymbolFont, chartSignSymbolFont, chartTermSymbolFont, chartDecanSymbolFont, chartAspectSymbolFont, renderStyle, wheelVerticalAlignment, frameTune, selectedAspectBody, hideAllAspects, minorOnlyAspects, aspectInteractionPaintKey, styleEditorActive, styleAuthoringEditScope, effectiveWheelAuthoringOverrides, styleWorkingPreviewActive, settingsColorPreview, effectiveTheme, setHoveredRegion, setTrackedFlagAnchor, mapRenderedPointToViewport, updateHoverFromClientPoint, t]);
+  }, [chart, renderSnapshot, chartTextFont, chartSymbolFont, renderStyle, wheelVerticalAlignment, frameTune, biwheelTune, selectedAspectBody, hideAllAspects, minorOnlyAspects, aspectInteractionPaintKey, styleEditorActive, styleAuthoringEditScope, effectiveWheelAuthoringOverrides, styleWorkingPreviewActive, settingsColorPreview, effectiveTheme, setHoveredRegion, setTrackedFlagAnchor, mapRenderedPointToViewport, updateHoverFromClientPoint, t, squareTune, crossGridSide, crossGridBand]);
 
   const stylePointFromClient = useCallback((clientX: number, clientY: number): StyleScenePoint | null => {
     const wrap = wrapRef.current;
@@ -2430,6 +2683,45 @@ function WheelChartCanvas({
   // reliably over the <canvas> children (Next 16 / React 19 / base-ui 1.4.1).
   // base-ui merges (does not replace) handlers, so our onPointerMove /
   // onPointerLeave / onClick below continue to run for hover + pin as before.
+  // This renderer owns the square figure's clipboard and file exports.
+  const squareExportChart = renderSnapshot.squareChart ? renderSnapshot.primaryChart : null;
+  const squareExportDocumentId = chart.document?.documentId ?? "";
+  useLayoutEffect(() => {
+    const host = wrapRef.current;
+    if (!exportRegistrationEnabled || !squareExportChart || !host) return;
+    return registerChartExportRenderer(squareExportDocumentId, (request) => {
+      const figure = geometryRef.current;
+      const modules = dashboardRef.current;
+      const painted = paintedChartRef.current;
+      if (request.clipboard && figure && modules && paintedDashboardRef.current
+        && painted?.squareChart && painted.document?.documentId === squareExportDocumentId) {
+        return renderSquareDashboardCopy(figure, modules, renderStyle.palette.background, request);
+      }
+      const side = SQUARE_EXPORT_SIDE;
+      const source = document.createElement("canvas");
+      source.width = side;
+      source.height = side;
+      const ctx = source.getContext("2d");
+      if (!ctx) throw new Error("visible square chart renderer unavailable");
+      // The figure alone with its numerals, as on screen without the dashboard.
+      const style = applySquareFigureTune(readSquareFigureStyle(host), squareTune);
+      const fonts = { ui: chartTextFont, symbols: chartSymbolFont };
+      const { frame } = solveSquareComposition({ width: side, height: side, top: 0, style, dashboard: null });
+      ctx.fillStyle = renderStyle.palette.background;
+      ctx.fillRect(0, 0, side, side);
+      const plan = squareFigurePlan(ctx, {
+        chart: squareExportChart, frame, style, styleRevision: String(renderStyle.revision), centreMode: squareTune.centre, drawing: squareTune.drawing, fonts,
+      });
+      const resolver = cssColorResolver(host);
+      try {
+        paintSquareFigure(ctx, { plan, chart: squareExportChart, style, wheel: renderStyle, fonts, color: resolver.color });
+      } finally {
+        resolver.dispose();
+      }
+      return renderCanvasChartExport(source, request);
+    });
+  }, [exportRegistrationEnabled, squareExportChart, squareExportDocumentId, renderStyle, chartTextFont, chartSymbolFont, squareTune]);
+
   const canvas = (
     <div
         ref={wrapRef}
@@ -2566,6 +2858,13 @@ function WheelChartCanvas({
             renders daemon JSON verbatim. */}
         {styleEditorActive ? null : <ChartHoverFlag anchor={flagAnchor} chart={chart} />}
         {DESIGN_TUNERS_ENABLED && designTunerOpen && appControlsEnabled ? <WheelFrameTuner /> : null}
+        {DESIGN_TUNERS_ENABLED && designTunerOpen && appControlsEnabled && renderSnapshot?.dashboard?.kind === "biwheel"
+          ? <CrossGridTuner /> : null}
+        {DESIGN_TUNERS_ENABLED && designTunerOpen && appControlsEnabled && renderSnapshot?.squareChart ? <SquareFigureTuner /> : null}
+        {DESIGN_TUNERS_ENABLED && designTunerOpen && appControlsEnabled && renderSnapshot?.comparisonChart
+          && !(renderSnapshot.rings?.length) && normalizeBiwheelStyle(renderSnapshot.primaryChart.options.biwheelStyle) !== "standard"
+          ? <BiwheelTuner style={normalizeBiwheelStyle(renderSnapshot.primaryChart.options.biwheelStyle) as "classic" | "hamburg"} />
+          : null}
         {/* Corner labels (date/time, place/coords, house-system, overlay)
             are rendered by `workspace-content.tsx` as siblings to ChartCanvas —
             see CornerLines + OverlayCorner. Already chart-size-aware. */}

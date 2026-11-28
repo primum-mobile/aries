@@ -29,6 +29,7 @@ import {
 import type { AstrolabeInformation, AstrolabePdEvent, ThemeState } from "@/lib/daemon/client";
 import { useStyleRevision } from "@/hooks/use-style-revision";
 import { useThemeStore } from "@/stores/theme-store";
+import { resolveSymbolFont } from "@/lib/chart/symbol-font";
 
 export type AstrolabeCornerStyle = {
   wheelStyle: WheelRenderStyle;
@@ -49,7 +50,7 @@ export function resolveAstrolabeCornerStyle(
     {
       palette,
       revision: styleRevision,
-      fontSymbols: '"AriesMorinus"',
+      fontSymbols: resolveSymbolFont(theme?.appTokens),
       fontUi: morinusTextFontFromTokens(theme?.appTokens),
     },
   );

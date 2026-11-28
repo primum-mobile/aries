@@ -10,7 +10,24 @@ import houses
 import fortune
 import arabicparts
 import planets
+import untimed_chart
 import util
+
+
+def _daytime(chrt):
+	"""Day chart (with the day/night orb when selected), or None when the sect
+	cannot be known (untimed chart): every sect-dependent score component is
+	then left out instead of guessing day or night."""
+	if not untimed_chart.sect_supported(chrt):
+		return None
+	daytime = chrt.planets.planets[astrology.SE_SUN].abovehorizon
+	if chrt.options.usedaynightorb:
+		daytime = chrt.fortune.abovehorizon
+	return daytime
+
+
+def _supported(chrt, family):
+	return untimed_chart.point_unsupported_reason(chrt, family) is None
 
 
 class Essentials:
@@ -37,12 +54,18 @@ class Essentials:
 		self.exals = [0, 1, -1, 5, -1, 2, 6, -1, -1, 4, -1, 3]
 		self.tripls = [0, 3, 1, 2, 0, 3, 1, 2, 0, 3, 1, 2]
 
-		collections = (chrt.planets.planets[astrology.SE_SUN].data[planets.Planet.LONG], chrt.planets.planets[astrology.SE_MOON].data[planets.Planet.LONG], chrt.houses.ascmc[houses.Houses.ASC], chrt.fortune.fortune[fortune.Fortune.LON], chrt.syzygy.lon)
+		# An untimed chart has no Ascendant and no Lot of Fortune: their
+		# collection slots stay empty and score nothing (untimed_chart).
+		collections = (
+			chrt.planets.planets[astrology.SE_SUN].data[planets.Planet.LONG],
+			chrt.planets.planets[astrology.SE_MOON].data[planets.Planet.LONG],
+			chrt.houses.ascmc[houses.Houses.ASC] if _supported(chrt, 'asc') else None,
+			chrt.fortune.fortune[fortune.Fortune.LON] if _supported(chrt, 'fortune') else None,
+			chrt.syzygy.lon,
+		)
 
 		#check if it is a daytime chart with taking into account the day/night orb
-		daytime = chrt.planets.planets[astrology.SE_SUN].abovehorizon
-		if chrt.options.usedaynightorb:
-			daytime = chrt.fortune.abovehorizon
+		daytime = _daytime(chrt)
 		
 		numcoll = len(collections)
 		for i in range(astrology.SE_SATURN+1):
@@ -50,6 +73,8 @@ class Essentials:
 			scoretxt = ['', '', '', '', '']
 			for j in range(numcoll):
 				lon = collections[j]
+				if lon is None:
+					continue
 
 				s, st, sh = self.getData(i, lon, daytime)
 				score[j] += s
@@ -108,8 +133,8 @@ class Essentials:
 
 			self.essentials2.append(((scoretxt[0], score[0]), (scoretxt[1], score[1]), (scoretxt[2], score[2]), (scoretxt[3], score[3]), (scoretxt[4], score[4])))
 
-		#MC
-		for i in range(astrology.SE_SATURN+1):
+		#MC (none for an untimed chart)
+		for i in range(astrology.SE_SATURN+1 if _supported(chrt, 'mc') else 0):
 			score = 0
 			scoretxt = ''
 			lon = self.chart.houses.ascmc[houses.Houses.MC]
@@ -131,8 +156,8 @@ class Essentials:
 
 			self.essentialsmc.append((scoretxt, score))
 
-		#housecusps
-		for i in range(astrology.SE_SATURN+1):
+		#housecusps (none for an untimed chart)
+		for i in range(astrology.SE_SATURN+1 if _supported(chrt, 'cusp') else 0):
 			score = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 			scoretxt = ['', '', '', '', '', '', '', '', '', '', '', '']
 			for j in range(houses.Houses.HOUSE_NUM):
@@ -183,9 +208,13 @@ class Essentials:
 				scoretxt += add+str(sc)
 				share += 1
 		if self.chart.options.oneruler:
+			# The single (sect) triplicity ruler is left out when the sect is
+			# unknown (daytime None).
 			tr = self.tripls[sign]
-			tripl = 0
-			if daytime:
+			tripl = -1
+			if daytime is None:
+				pass
+			elif daytime:
 				tripl = self.chart.options.trips[self.chart.options.seltrip][tr][0]
 			else:
 				tripl = self.chart.options.trips[self.chart.options.seltrip][tr][1]
@@ -256,7 +285,8 @@ class Accidentals:
 		self.inphases = [0, 0, 0] #mars, jupiter and saturn only
 		self.scores = [0, 0, 0, 0, 0, 0, 0] #the seven planets
 
-		for i in range(astrology.SE_SATURN+1):
+		# An untimed chart has no house positions (untimed_chart).
+		for i in range(astrology.SE_SATURN+1 if _supported(chrt, 'house') else 0):
 			pllon = chrt.planets.planets[i].data[planets.Planet.LONG]
 			housenum = chrt.houses.getHousePos(pllon, chrt.options, True)
 			self.inhouses[i] += chrt.options.housescores[housenum]
@@ -279,9 +309,12 @@ class Accidentals:
 					elif j == 2:
 						self.inphases[i-astrology.SE_MARS] += chrt.options.sunphases[0]	
 
-		ar = (1, 4, 2, 5, 3, 6, 0)
-		self.dayruler[ar[chrt.time.ph.weekday]] += chrt.options.dayhourscores[0]
-		self.hourruler[chrt.time.ph.planetaryhour] += chrt.options.dayhourscores[1]
+		# The planetary day (from sunrise) and hour of an untimed chart are
+		# unknown, like its sect: both scores are left out.
+		if untimed_chart.sect_supported(chrt):
+			ar = (1, 4, 2, 5, 3, 6, 0)
+			self.dayruler[ar[chrt.time.ph.weekday]] += chrt.options.dayhourscores[0]
+			self.hourruler[chrt.time.ph.planetaryhour] += chrt.options.dayhourscores[1]
 
 		for i in range(astrology.SE_SATURN+1):
 			self.scores[i] += self.inhouses[i]
@@ -346,9 +379,7 @@ class Topicals:
 		self.tripls = [0, 3, 1, 2, 0, 3, 1, 2, 0, 3, 1, 2]
 
 		#check if it is a daytime chart with taking into account the day/night orb
-		daytime = chrt.planets.planets[astrology.SE_SUN].abovehorizon
-		if chrt.options.usedaynightorb:
-			daytime = chrt.fortune.abovehorizon
+		daytime = _daytime(chrt)
 
 		self.names = []
 		self.collections = []
@@ -448,16 +479,21 @@ class Topicals:
 			if ok:
 				lons.append(lon)
 		elif typ == Topicals.PLANETS:
-			for i in range(astrology.SE_SATURN+1):
+			# Planets in a house: none for an untimed chart (no houses).
+			for i in range(astrology.SE_SATURN+1 if _supported(chrt, 'house') else 0):
 				pllon = chrt.planets.planets[i].data[planets.Planet.LONG]
 				housenum = chrt.houses.getHousePos(pllon, chrt.options, True)
 				if housenum == val:
 					lons.append(pllon)
 		elif typ == Topicals.HOUSECUSP:
+			if not _supported(chrt, 'cusp'):
+				return False, lons
 			ok, lon = self.getLonSub(chrt, chrt.houses.cusps[val+1], rul, daytime)
 			if ok:
 				lons.append(lon)
 		elif typ == Topicals.ARABICPART:
+			if not _supported(chrt, 'fortune' if val == 0 else 'lot'):
+				return False, lons
 			longitude = chrt.fortune.fortune[fortune.Fortune.LON]
 			if val > 0:
 				longitude = chrt.parts.parts[val-1][arabicparts.ArabicParts.LONG]
@@ -469,6 +505,9 @@ class Topicals:
 			if ok:
 				lons.append(lon)
 		elif typ == Topicals.LIGHTOFTHETIME:
+			if daytime is None:
+				# The light of the time is the sect light: unknown when untimed.
+				return False, lons
 			abovehorizonSun = chrt.planets.planets[astrology.SE_SUN].abovehorizon
 			if chrt.options.usedaynightorb:
 				abovehorizonSun = chrt.abovehorizonwithorb
@@ -494,6 +533,9 @@ class Topicals:
 		elif rul == Topicals.EXALTATION:
 			sign = int(lon/chart.Chart.SIGN_DEG)
 			lon = chrt.planets.planets[self.exals[sign]].data[planets.Planet.LONG]
+		elif rul in (Topicals.TRIPLICITY1, Topicals.TRIPLICITY2) and daytime is None:
+			# The first and second triplicity rulers follow the sect.
+			ok = False
 		elif rul == Topicals.TRIPLICITY1:
 			sign = int(lon/chart.Chart.SIGN_DEG)
 			tr = self.tripls[sign]
@@ -571,9 +613,13 @@ class Topicals:
 				scoretxt += add+str(sc)
 				share += 1
 		if self.chart.options.oneruler:
+			# The single (sect) triplicity ruler is left out when the sect is
+			# unknown (daytime None).
 			tr = self.tripls[sign]
-			tripl = 0
-			if daytime:
+			tripl = -1
+			if daytime is None:
+				pass
+			elif daytime:
 				tripl = self.chart.options.trips[self.chart.options.seltrip][tr][0]
 			else:
 				tripl = self.chart.options.trips[self.chart.options.seltrip][tr][1]

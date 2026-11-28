@@ -12,7 +12,6 @@ export const EDITOR_WINDOW_MAX_HEIGHT = 540;
 export type EditorWindowContext = {id: string; editTarget: EditTarget | null};
 export type EditorWindowAction =
   | {kind: 'context'}
-  | {kind: 'flush-notes'}
   | {kind: 'notes-changed'}
   | {kind: 'saved'; name: string; collection: string; recordIndex: number | null};
 export type EditorWindowRequest = {id: string; action: EditorWindowAction};

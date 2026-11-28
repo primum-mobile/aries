@@ -57,6 +57,11 @@ export function currentWorkspaceManifest(): WorkspaceManifest {
   return workspaceManifestCache;
 }
 
+/** The daemon's manifest, once it answered (the fallback is never returned). */
+export function whenWorkspaceManifestLive(): Promise<WorkspaceManifest> {
+  return loadWorkspaceManifest();
+}
+
 function isPermanentManifestFailure(err: unknown): boolean {
   return err instanceof Error && /workspace manifest failed: (401|403)\b/.test(err.message);
 }
@@ -172,9 +177,9 @@ export function supplementaryActionIds(
         continue;
       // Charts-group enabled actions other than synastry/astrocart are the
       // supplementary children opened via openSupplementaryChild. The Research
-      // group (workspace_model Research section: solar_average) is built by the
-      // same supplementary daemon path, so its enabled launchers dispatch the
-      // same way.
+      // group's chart launchers (solar_average) are built by the same
+      // supplementary daemon path; its lists (table:…) are tables, not charts.
+      if (action.id.startsWith("table:")) continue;
       if (group.id === "charts" || group.id === "research") ids.add(action.id);
     }
   }

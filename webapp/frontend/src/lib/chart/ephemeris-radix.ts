@@ -5,26 +5,20 @@
 // at their folded longitude, labelled in a column beyond the degree ruler,
 // and a ring wherever a transit curve crosses one (a hard aspect on the
 // plate's modulus). Planet contacts: the aspect glyph wherever two transit
-// curves cross, with or without the radix. The daemon owns every point and
-// crossing (ephemeris_service.natal_points / natal_crossings /
-// planet_contacts); this module decodes, filters by the scene's toggles and
-// paints.
+// curves cross, with or without the radix. The daemon owns the points
+// (ephemeris_service.natal_points); crossings and contacts are derived from
+// the resident curves (ephemeris-derived.ts). This module decodes the
+// points, filters by the scene's toggles and paints.
 
-import type { EphemerisBlockStore } from "./ephemeris-block-store";
-import { calendarOfJd, cameraEndJd, type EphemerisCamera } from "./ephemeris-camera";
+import type { EphemerisCamera } from "./ephemeris-camera";
+import { measureUiText } from "./canvas-typography";
 import { mapEphemerisY, norm360, PlateRules, PlateText, type EphemerisGeometry } from "./ephemeris-geometry";
 import { ephemerisInkTable, ephemerisPlanetInk, legibleInk } from "./ephemeris-ink";
 import { ephemerisRecedeFactor, type EphemerisRadixRecede } from "./ephemeris-recede-fade";
 import { EPHEMERIS_BODY_COLOR_VARS, EPHEMERIS_DIGNITY_COLOR_VARS, type EphemerisRenderStyle } from "./ephemeris-render-style";
 import type { EphemerisDignity, EphemerisScene, EphemerisSurface } from "./ephemeris-scene";
-import { decodeFloat64Base64 } from "./ephemeris-wire";
 import { aspectGlyph, ASP_CONJUNCTION, ASP_OPPOSITION, ASP_QUINCUNX, ASP_SEMISEXTILE, ASP_SEMISQUARE, ASP_SESQUIQUADRATE, ASP_SEXTILE, ASP_SQUARE, ASP_TRINE } from "./glyphs";
-import type {
-  EphemerisContactsWire,
-  EphemerisNatalCrossingsWire,
-  EphemerisNatalPoint,
-  EphemerisNatalWire,
-} from "@/lib/daemon/client";
+import type { EphemerisNatalPoint, EphemerisNatalWire } from "@/lib/daemon/client";
 
 export type EphemerisRadixPoint = Readonly<{
   key: string;
@@ -67,7 +61,7 @@ export function settledRadixRecede(scene: Pick<EphemerisScene, "radixFocusKey" |
   return { amount: pinned ? 1 : 0, key: pinned ? scene.radixFocusKey ?? null : null };
 }
 
-export function decodeEphemerisRadixPoints(wire: EphemerisNatalWire): { radixKey: string; points: EphemerisRadixPoint[]; orb: number } {
+export function decodeEphemerisRadixPoints(wire: EphemerisNatalWire): { radixKey: string; points: EphemerisRadixPoint[]; orb: number; birthJd: number | null } {
   const points = (Array.isArray(wire?.points) ? wire.points : [])
     .filter((p: EphemerisNatalPoint) => typeof p?.key === "string" && Number.isFinite(p.lon))
     .map((p) => Object.freeze({
@@ -94,137 +88,13 @@ export function decodeEphemerisRadixPoints(wire: EphemerisNatalWire): { radixKey
       ...(Number.isInteger(p.seId) ? { seId: Number(p.seId) } : {}),
     }));
   const orb = Number(wire?.orb);
-  return { radixKey: String(wire?.radixKey ?? ""), points, orb: Number.isFinite(orb) && orb > 0 ? orb : 0 };
-}
-
-export function decodeEphemerisRadixYear(wire: EphemerisNatalCrossingsWire): EphemerisRadixCrossing[] {
-  const jds = decodeFloat64Base64(wire?.jd);
-  const keys = Array.isArray(wire?.points) ? wire.points : [];
-  const out: EphemerisRadixCrossing[] = [];
-  for (let i = 0; i < jds.length; i++) {
-    const pointKey = keys[wire.point?.[i] ?? -1];
-    const planet = Number(wire.planet?.[i]);
-    const aspect = Number(wire.aspect?.[i]);
-    if (typeof pointKey !== "string" || !Number.isFinite(planet) || !Number.isFinite(aspect)) continue;
-    out.push({ jd: jds[i], planet, pointKey, aspect });
-  }
-  return out;
-}
-
-export function decodeEphemerisContactsYear(wire: EphemerisContactsWire): EphemerisPlanetContact[] {
-  const jds = decodeFloat64Base64(wire?.jd);
-  const lons = decodeFloat64Base64(wire?.lon);
-  const out: EphemerisPlanetContact[] = [];
-  for (let i = 0; i < jds.length && i < lons.length; i++) {
-    const a = Number(wire.a?.[i]);
-    const b = Number(wire.b?.[i]);
-    const aspect = Number(wire.aspect?.[i]);
-    if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(aspect)) continue;
-    out.push({ jd: jds[i], lon: norm360(lons[i]), a, b, aspect });
-  }
-  return out;
-}
-
-/** Calendar years the camera touches. */
-export function radixYearsOf(camera: EphemerisCamera): number[] {
-  const first = calendarOfJd(camera.startJd).year;
-  const last = calendarOfJd(cameraEndJd(camera)).year;
-  const years: number[] = [];
-  for (let y = first; y <= last; y++) years.push(y);
-  return years;
-}
-
-type Fetcher<W> = (year: number, signal: AbortSignal) => Promise<W>;
-
-/** Per-year rows (radix crossings, planet contacts) as a year layer of the
- * plate's one loader (`EphemerisBlockStore`): the loader schedules them with
- * the curves (visible years after the visible months, then the pan
- * direction), within the same in-flight bound and byte budget, pins what a
- * view needs and backs off after a failure, waking the plate itself. This
- * handle owns the layer's key and decoding; the view declares the layer in
- * its interest and reads `rows`. */
-export class EphemerisYearStore<W, R> {
-  constructor(
-    protected readonly loader: EphemerisBlockStore,
-    readonly layerId: string,
-    fetchYear: Fetcher<W>,
-    decode: (wire: W) => R[],
-  ) {
-    loader.defineYearLayer(layerId, {
-      fetchYear: (year, signal) => fetchYear(year, signal),
-      decode: (wire) => (this.accept(wire as W) ? Object.freeze(decode(wire as W)) : null),
-    });
-  }
-
-  /** A new radix point set or data key: the old years are no longer drawn. */
-  setKey(key: string) {
-    this.loader.setLayerKey(this.layerId, key);
-  }
-
-  /** Whether a fetched year belongs to the current key; a store that can
-   * tell (the radix store, by the wire's radixKey) refuses a stale one. */
-  protected accept(wire: W): boolean {
-    return wire != null;
-  }
-
-  /** Ask for years outside any view's range (they go first). */
-  want(years: readonly number[]) {
-    this.loader.askLayerYears(this.layerId, years);
-  }
-
-  /** Wants `years` and settles once each has loaded or failed (an export
-   * paints the rows a settled frame would show). */
-  ready(years: readonly number[]): Promise<void> {
-    return this.loader.whenLayerSettled(this.layerId, years);
-  }
-
-  /** Resident rows over `years`; the same array while nothing changed. */
-  rows(years: readonly number[]): readonly R[] {
-    return this.loader.layerRows(this.layerId, years) as readonly R[];
-  }
-
-  subscribe(listener: () => void): () => void {
-    return this.loader.subscribe(listener);
-  }
-}
-
-/** Crossings with one radix's lines, keyed by the radix's point set
- * (radixKey) and the block data key. A year computed for another point set
- * (the radix was recalculated or the daemon reloaded under the same
- * document id) is refused and reported, so the view refetches the lines. */
-export class EphemerisRadixStore extends EphemerisYearStore<EphemerisNatalCrossingsWire, EphemerisRadixCrossing> {
-  private radixKey = "";
-  private readonly staleListeners = new Set<(radixKey: string) => void>();
-
-  constructor(loader: EphemerisBlockStore, layerId: string, fetchYear: Fetcher<EphemerisNatalCrossingsWire>) {
-    super(loader, layerId, fetchYear, decodeEphemerisRadixYear);
-  }
-
-  /** The lines on screen (their radixKey) and the block data key. */
-  setRadix(radixKey: string, dataKey: string) {
-    this.radixKey = radixKey;
-    this.setKey(radixKey && dataKey ? `${radixKey}|${dataKey}` : "");
-  }
-
-  protected override accept(wire: EphemerisNatalCrossingsWire): boolean {
-    const served = typeof wire?.radixKey === "string" ? wire.radixKey : "";
-    if (!served || !this.radixKey || served === this.radixKey) return true;
-    for (const listener of this.staleListeners) listener(served);
-    return false;
-  }
-
-  /** Called with the daemon's radixKey when it no longer matches the lines. */
-  onStaleRadix(listener: (radixKey: string) => void): () => void {
-    this.staleListeners.add(listener);
-    return () => this.staleListeners.delete(listener);
-  }
-}
-
-/** Planet-to-planet contacts: chart independent, keyed by the data key. */
-export class EphemerisContactStore extends EphemerisYearStore<EphemerisContactsWire, EphemerisPlanetContact> {
-  constructor(loader: EphemerisBlockStore, layerId: string, fetchYear: Fetcher<EphemerisContactsWire>) {
-    super(loader, layerId, fetchYear, decodeEphemerisContactsYear);
-  }
+  const birthJd = Number(wire?.birthJd);
+  return {
+    radixKey: String(wire?.radixKey ?? ""),
+    points,
+    orb: Number.isFinite(orb) && orb > 0 ? orb : 0,
+    birthJd: Number.isFinite(birthJd) ? birthJd : null,
+  };
 }
 
 /** The lines and crossings this frame shows: visible points, visible curves,
@@ -543,13 +413,17 @@ export function paintEphemerisRadixBands(
   const focus = scene.radixFocusKey ?? null;
   const radix = style.radix;
   const others = ephemerisRecedeFactor(recede.amount, radix.radixRecedeOpacity);
+  // "Colour orb bands": each band in its point's ink-mode colour (a
+  // midpoint's half and half, as radixLabelColors); else the radix ink.
+  const byKey = scene.colorRadixBands ? new Map(layer.points.map((p) => [p.key, p])) : null;
+  const ink = radixInk(style);
   ctx.save();
   for (const point of layer.points) {
     const y = mapEphemerisY(geo, "longitude", point.lon, modulus);
     const top = Math.max(geo.yTop, y - half);
     const bottom = Math.min(geo.yBottom, y + half);
     if (bottom <= top) continue;
-    const inks = [radixInk(style)];
+    const inks = byKey ? radixLabelColors(point, byKey, scene, style) : [ink];
     // Only a pinned (clicked) line recedes the others; hover never dims.
     const weight = point.key === focus ? radix.radixFocusBandScale : point.key === recede.key ? 1 : others;
     ctx.globalAlpha = (radix.radixBandOpacity * weight) / inks.length;
@@ -578,7 +452,9 @@ function radixMarkRuns(
     const color = separator ? style.colors.muted : inks[mark++] ?? style.colors.ink;
     const size = part.font === "morinus" ? glyphSize : Math.min(glyphSize, textSize);
     ctx.font = PlateText.fontSpec(size, part.font === "morinus" ? style.typography.fontSymbols : style.typography.fontUi);
-    return { text: part.text, font: part.font, color, size, width: ctx.measureText(part.text).width };
+    // Text runs are painted with the Typography panel's spacing (PlateText), so measured with it.
+    const spacing = part.font === "morinus" ? undefined : style.typography.uiSpacing;
+    return { text: part.text, font: part.font, color, size, width: measureUiText(ctx, part.text, Math.max(1, Math.round(size)), spacing) };
   });
 }
 
@@ -628,7 +504,7 @@ export function paintEphemerisRadix(
   const others = ephemerisRecedeFactor(recede.amount, radix.radixRecedeOpacity);
   const alphaOf = (key: string, base: number) => (key === focus ? 1 : key === recede.key ? base : base * others);
   const symbols = new PlateText(ctx, style.typography.fontSymbols, 1);
-  const text = new PlateText(ctx, style.typography.fontUi, 1);
+  const text = new PlateText(ctx, style.typography.fontUi, 1, style.typography.uiSpacing);
 
   // Lines, under the rings, clipped to the plot.
   const lines = new PlateRules(ctx, colors.ink, dpr);

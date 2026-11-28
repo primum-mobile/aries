@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 
 import { migrateLegacyStyleTokens, waitForDaemonStartup, type ThemeState } from "@/lib/daemon/client";
 import {
-  loadStoredStyleLabFonts,
+  loadThemeFontAssets,
   STYLE_FONT_ASSETS_READY_EVENT,
 } from "@/lib/style-lab/fonts";
 import {
@@ -15,6 +15,8 @@ import {
   fetchWorkingStyleLabDraft,
   StyleLabApiError,
 } from "@/lib/style-lab/client";
+import { subscribeStyleDraftChanges } from "@/lib/style-lab/draft-events";
+import { applyOutsideThemeDraft, paintThemeDraft } from "@/lib/style-lab/theme-draft-paint";
 import {
   LEGACY_STYLE_TOKEN_MIGRATION_ACK_KEY,
   LEGACY_STYLE_TOKEN_STORAGE_KEY,
@@ -34,6 +36,8 @@ import { replaceThemeTokens, styleRevisionKey } from "@/lib/theme/style-state.mj
 import { revealMainWindow, syncMainWindowTheme } from "@/lib/shell/main-window";
 import { useLicenseStateStore } from "@/stores/license-state-store";
 import { resolveShellHost } from "@/lib/shell-host";
+import { uiFaceFamily, uiFaceSlug } from "@/lib/typeface-text";
+import { useTypefaceTuneStore } from "@/stores/typeface-tune-store";
 import {
   createThemeWindowPublisher,
   resolveWindowThemeAppearance,
@@ -108,6 +112,15 @@ function applyThemeToRoot(appearance: WindowThemeAppearance): void {
   root.dataset.styleRevision = String(appearance.styleRevision);
   root.dataset.styleHash = appearance.styleHash;
   root.dataset.presentationCursor = appearance.presentationCursor ? "glow" : "system";
+  // The UI face, for per-face text setting in globals.css (lib/typeface-text.ts).
+  const uiFamily = uiFaceFamily(appTokens["--aries-font-ui"]);
+  const uiFace = uiFaceSlug(uiFamily);
+  if (uiFace) root.dataset.uiFace = uiFace;
+  else delete root.dataset.uiFace;
+  // Every window (main and pop-outs) puts its face's tuned values on the root.
+  if (useTypefaceTuneStore.getState().face !== uiFamily) {
+    useTypefaceTuneStore.getState().setFace(uiFamily);
+  }
   const materialSignature = JSON.stringify([appearance.appAuthoring, appTokens]);
   if (installedMaterialSignature !== materialSignature) {
     try {
@@ -216,6 +229,15 @@ export function ThemeProvider({ children, mainWindow = false }: { children: Reac
     };
   }, [mainWindow]);
 
+  // The main window paints the active theme's working copy when another
+  // surface edits it (a Settings typeface for a theme with its own font),
+  // with or without the Chart Style Lab open.
+  useEffect(() => {
+    if (!mainWindow) return;
+    return subscribeStyleDraftChanges(change =>
+      applyOutsideThemeDraft(change, useThemeStore.getState().theme));
+  }, [mainWindow]);
+
   if (mainWindow && licenseNeedsInput && !startupSettled) setStartupSettled(true);
   useEffect(() => {
     if (mainWindow && licenseNeedsInput) return;
@@ -233,25 +255,7 @@ export function ThemeProvider({ children, mainWindow = false }: { children: Reac
           controller.signal,
         );
         if (controller.signal.aborted || !draft.modifiedFromBaseline) return;
-        // Keep the sizeable editor catalog and colour parser out of ordinary
-        // app startup. They are needed only when recovery actually found a
-        // working draft to resolve.
-        const { STYLE_LAB_TOKEN_METADATA } = await import(
-          "@/lib/style-lab/token-metadata"
-        );
-        if (controller.signal.aborted) return;
-        const editor = useChartStyleEditorStore.getState();
-        editor.setTokenMetadata(STYLE_LAB_TOKEN_METADATA);
-        editor.setStyleLabBaseTheme({
-          sourceThemeName: next.activePreset,
-          mode: next.mode,
-          appTokens: next.appTokens,
-          chartPalette: next.chartPalette,
-          chartData: next.profileOverrides.chartData,
-          appAuthoring: next.profileOverrides.appAuthoring,
-        });
-        editor.acceptRemoteDraft(draft, { clearHistory: true });
-        editor.setLiveAppThemePreview(true);
+        await paintThemeDraft(draft, next);
       } catch (error) {
         if (
           controller.signal.aborted
@@ -397,20 +401,17 @@ export function ThemeProvider({ children, mainWindow = false }: { children: Reac
   }, [mainWindow, startupSettled, theme]);
 
   useEffect(() => {
-    const appOverrides = theme?.profileOverrides.appTokens;
-    const chartOverrides = theme?.profileOverrides.chartPalette;
-    if (
-      !appOverrides?.["--aries-font-ui"] &&
-      !appOverrides?.["--aries-font-symbols"] &&
-      !chartOverrides?.["--aries-wheel-font-text"] &&
-      !chartOverrides?.["--aries-wheel-font-symbols"]
-    ) {
-      return undefined;
-    }
+    // Load only the uploaded faces and imported glyph sets the active font
+    // stacks name (UI, glyph stack, wheel text, authored text parts); bundled
+    // faces load on use. Canvas surfaces repaint once, only when a face was
+    // actually added.
+    if (!theme) return undefined;
     const controller = new AbortController();
-    void loadStoredStyleLabFonts(controller.signal)
-      .then(() => {
-        if (!controller.signal.aborted) {
+    void loadThemeFontAssets(theme, controller.signal)
+      .then((added) => {
+        // A face that finished loading is announced even if the theme moved
+        // on meanwhile, so retained canvases repaint with it.
+        if (added) {
           document.dispatchEvent(new Event(STYLE_FONT_ASSETS_READY_EVENT));
         }
       })
@@ -418,11 +419,7 @@ export function ThemeProvider({ children, mainWindow = false }: { children: Reac
         if (!controller.signal.aborted) console.error("[style-font-assets]", error);
       });
     return () => controller.abort();
-  }, [
-    theme?.profileOverrides.appTokens,
-    theme?.profileOverrides.chartPalette,
-    theme?.styleRevision,
-  ]);
+  }, [theme]);
 
   useEffect(() => {
     if (!optionsChange) return;

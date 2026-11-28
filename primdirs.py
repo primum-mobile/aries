@@ -23,6 +23,7 @@ import secmotion
 import customerpd
 import mtexts
 import util
+import untimed_chart
 from engine import morin_aspects as _morin_aspects
 
 
@@ -306,6 +307,34 @@ class TraditionalConverseUnsupported(ValueError):
 	def __init__(self, reason):
 		ValueError.__init__(self, reason)
 		self.reason = reason
+
+
+class PrimaryDirectionsUnavailable(ValueError):
+	'''Primary directions are unavailable for this chart as a whole.
+
+	Every PD system needs the RAMC, poles and semi-arcs of the birth moment,
+	so a radix whose birth time is unknown (``untimed_chart``) has none: no
+	system computes from the noon/sunrise cast. ``reason`` is the rule's
+	machine token (``untimed_chart.UNSUPPORTED_REASON``); consumers check
+	``unsupported_reason`` first and present their unavailable state, so this
+	is the backstop, never a row filter.'''
+
+	def __init__(self, reason):
+		ValueError.__init__(self, reason)
+		self.reason = reason
+
+
+def unsupported_reason(chrt):
+	'''The reason primary directions are unavailable for *chrt* (a chart, or a
+	session/context holding its radix), else None.'''
+	return untimed_chart.technique_unsupported_reason(chrt, 'primary_directions')
+
+
+def require_supported(chrt):
+	'''Raise ``PrimaryDirectionsUnavailable`` when *chrt* has no PDs.'''
+	reason = unsupported_reason(chrt)
+	if reason is not None:
+		raise PrimaryDirectionsUnavailable(reason)
 
 
 class PrimDirs:
@@ -639,6 +668,8 @@ class PrimDirs:
 				chrt.options = original_options
 
 	def __init__(self, chrt, options, pdrange, direction, abort):
+		# Backstop for every system (all subclasses come through here).
+		require_supported(chrt)
 		# The engine re-reads the bodies with its own node and Moon parallax
 		# (_refresh_chart_pd_dependencies), so it works on a copy: the caller's
 		# chart keeps the chart's own positions.
@@ -946,7 +977,7 @@ class PrimDirs:
 		# The private displayed-ring path follows the chart display. "Angles
 		# only" has no visible intermediate cusps, but normal PD calculations
 		# still use the selected engine's own P/R/C/T house geometry.
-		if getattr(self.options, 'hsys', None) == 'N' and not bool(getattr(self.options, 'housesystem', False)):
+		if getattr(self.options, 'hsys', None) in houses.Houses.NO_CUSP_SYSTEMS and not bool(getattr(self.options, 'housesystem', False)):
 			return False
 		return True
 

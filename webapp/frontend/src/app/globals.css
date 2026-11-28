@@ -289,11 +289,9 @@
   --aries-astrolabe-circle-label-offset-x: 4px;
   --aries-astrolabe-circle-label-offset-y: 2px;
   --aries-astrolabe-collision-iterations: 40;
+  --aries-astrolabe-collision-label-fade: 0.5px;
   --aries-astrolabe-collision-margin-scale: 0.15;
-  --aries-astrolabe-collision-min-delta: 0.5px;
-  --aries-astrolabe-collision-move-scale: 0.5;
-  --aries-astrolabe-collision-push-scale: 0.5;
-  --aries-astrolabe-collision-tie-delta: 1px;
+  --aries-astrolabe-collision-sticky-scale: 0.3;
   --aries-astrolabe-connector-dash-off: 3px;
   --aries-astrolabe-connector-dash-on: 1px;
   --aries-astrolabe-connector-opacity: 0.42;
@@ -381,6 +379,8 @@
   --aries-astrolabe-tropic-dash-on: 1px;
   --aries-astrolabe-zoom-glyph-cap: 2.5px;
   --aries-astrolabe-zoom-glyph-exponent: 0.4px;
+  --aries-astrolabe-zoom-grab-cap: 2.5px;
+  --aries-astrolabe-zoom-grab-exponent: 0.5px;
   --aries-astrolabe-zoom-house-number-cap: 2.6px;
   --aries-astrolabe-zoom-house-number-exponent: 0.5px;
   --aries-astrolabe-zoom-lattice-fade: 0.55px;
@@ -392,6 +392,8 @@
   --aries-astrolabe-zoom-star-exponent: 0.2px;
   --aries-astrolabe-zoom-star-label-cap: 1.3px;
   --aries-astrolabe-zoom-star-label-exponent: 0.12px;
+  --aries-astrolabe-zoom-stroke-cap: 1.5px;
+  --aries-astrolabe-zoom-stroke-exponent: 0.15px;
   --aries-mundane-arrow-scale: 0.04;
   --aries-mundane-ascmc-configured-default: 5px;
   --aries-mundane-ascmc-configured-max: 5px;
@@ -508,26 +510,29 @@
   --aries-sphere-width-scale-min: 0.55;
   --aries-sphere-wire: #ffffff;
   --aries-sphere-wire-faint: rgba(255,255,255,0.22);
-  --aries-square-frame-inner-width-large: 3px;
-  --aries-square-frame-inner-width-medium: 2px;
-  --aries-square-frame-inner-width-small: 1px;
-  --aries-square-frame-medium-max: 600px;
-  --aries-square-frame-outer-width-large: 4px;
-  --aries-square-frame-outer-width-medium: 3px;
-  --aries-square-frame-outer-width-small: 2px;
-  --aries-square-frame-small-max: 400px;
-  --aries-square-info-radius-divisor: 3;
-  --aries-square-inner-frame-pixel-adjustment: 1px;
-  --aries-square-motion-baseline-scale: 0.5;
-  --aries-square-radius-scale: 0.9;
-  --aries-square-small-symbol-font-divisor: 18;
-  --aries-square-small-symbol-font-min: 6px;
-  --aries-square-small-text-scale: 0.75;
-  --aries-square-smaller-text-scale: 0.5;
-  --aries-square-space-font-divisor: 5;
-  --aries-square-symbol-font-divisor: 16;
-  --aries-square-symbol-font-min: 8px;
-  --aries-square-text-font-min: 6px;
+  --aries-square-cell-margin-share: 0.005;
+  --aries-square-centre-line-height: 1.17;
+  --aries-square-centre-share: 0.035;
+  --aries-square-cusp-gap-factor: 0;
+  --aries-square-degree-share: 0.034;
+  --aries-square-diagonal-stroke-share: 0.0021;
+  --aries-square-edge-share: 0.041;
+  --aries-square-frame-stroke-share: 0.0028;
+  --aries-square-glyph-scale: 1.72;
+  --aries-square-grid-share: 0.4;
+  --aries-square-gutter-share: 0.04;
+  --aries-square-list-inset-share: 0.03;
+  --aries-square-mid-stroke-share: 0.0028;
+  --aries-square-minutes-scale: 0.63;
+  --aries-square-module-text-share: 0.022;
+  --aries-square-numeral-gap-share: 0.04;
+  --aries-square-numeral-scale: 1.3;
+  --aries-square-row-line-height: 1.34;
+  --aries-square-scale-glyph-scale: 1.8;
+  --aries-square-signals-share: 0.18;
+  --aries-square-strip-share: 0.81;
+  --aries-square-title-scale: 1;
+  --aries-square-wing-share: 0.36;
   --aries-strip-axis: #2e2f32;
   --aries-strip-axis-stroke-width: 1px;
   --aries-strip-background: #232428;
@@ -1099,10 +1104,40 @@
 }
 @font-face {
   font-family: 'AriesMorinus';
-  src: url('/fonts/Morinus.ttf?v=armillary-20260708') format('truetype');
+  src: url('/fonts/Morinus.ttf?v=sunfaces-20261117') format('truetype');
   font-weight: 400;
   font-style: normal;
   font-display: block;
+}
+/* Glyph sets (Chart Style > Application > Glyphs; webapp/daemon/glyph_set_service.py).
+   Each set face covers only its kind's Morinus slots, so it stacks before
+   AriesMorinus in --aries-font-symbols and every other glyph falls back per
+   character. NASA's Solar System Symbols: planets (scripts/fonts/build_nasa_symbols.py). */
+@font-face {
+  font-family: 'AriesGlyphs NASA Planets';
+  src: url('/fonts/glyphs/NASAPlanets.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+  unicode-range: U+36-39, U+41-4C, U+7D;
+}
+/* Hershey's own astrology symbols in the Hershey Simplex pen
+   (scripts/fonts/build_hershey_glyphs.py); notice in HersheyFonts-NOTICE.txt. */
+@font-face {
+  font-family: 'AriesGlyphs Hershey Planets';
+  src: url('/fonts/glyphs/HersheyPlanets.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+  unicode-range: U+36-39, U+41-4C, U+7D;
+}
+@font-face {
+  font-family: 'AriesGlyphs Hershey Zodiac';
+  src: url('/fonts/glyphs/HersheyZodiac.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+  unicode-range: U+61-78;
 }
 @font-face {
   font-family: 'AriesArabicAcademic';
@@ -1123,6 +1158,51 @@
   font-family: 'M PLUS 1 Code';
   src: url('/fonts/MPLUS1Code.woff2') format('woff2');
   font-weight: 100 700;
+  font-style: normal;
+  font-display: block;
+}
+/* Hershey single-stroke lettering drawn with a round pen
+ * (scripts/fonts/build_hershey_faces.py); notice in HersheyFonts-NOTICE.txt.
+ * Medium (500) and Bold (700) are the same strokes drawn with broader pens. */
+@font-face {
+  font-family: 'Hershey Simplex';
+  src: url('/fonts/HersheySimplex-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: 'Hershey Simplex';
+  src: url('/fonts/HersheySimplex-Medium.woff2?v=broad-pen-20261125') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: 'Hershey Simplex';
+  src: url('/fonts/HersheySimplex-Bold.woff2?v=broad-pen-20261125') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: 'Hershey Simplex Mono';
+  src: url('/fonts/HersheySimplexMono-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: 'Hershey Simplex Mono';
+  src: url('/fonts/HersheySimplexMono-Medium.woff2?v=broad-pen-20261125') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: 'Hershey Simplex Mono';
+  src: url('/fonts/HersheySimplexMono-Bold.woff2?v=broad-pen-20261125') format('woff2');
+  font-weight: 700;
   font-style: normal;
   font-display: block;
 }
@@ -1204,15 +1284,23 @@ html {
   background: #232428;
   /* Aries shell style tokens. These are the editable React GUI defaults. */
   --font-ui: var(--aries-font-ui);
-  --aries-font-ui: 'FreeSans', ui-sans-serif, system-ui, sans-serif;
+  --aries-font-ui: 'Hershey Simplex', 'FreeSans', ui-sans-serif, system-ui, sans-serif;
   --aries-font-heading: var(--aries-font-ui);
   --aries-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  /* The daemon sets the mono table face to match the active UI face. */
+  --aries-font-table-mono: 'Hershey Simplex Mono', var(--aries-font-mono);
   --aries-font-symbols: 'AriesMorinus', ui-sans-serif;
   --morinus-font-text: var(--aries-font-ui);
   --aries-font-size-micro: 9px;
   --aries-font-size-base: 12px;
   --aries-font-size-reading: 13px;
   --aries-font-line-height-reading: 20px;
+  /* Per-typeface text setting (lib/typeface-text.ts): neutral shipped values;
+     a face's baked values go in a :root[data-ui-face="<slug>"] rule, and the
+     Typeface dev panel tunes the current face live. */
+  --aries-font-face-tracking: 0em;
+  --aries-font-face-word-spacing: 0em;
+  --aries-font-face-leading: 1;
   --aries-font-size-small: 11px;
   --aries-font-size-section: 10px;
   --aries-font-size-header: 12px;
@@ -1506,6 +1594,12 @@ html {
   --aries-ephem-lunation-disc-max: 9px;
   --aries-ephem-lunation-disc-outline-width: 1px;
   --aries-ephem-eclipse-letter-scale: 0.72;
+  --aries-ephem-lunation-vanish-scale: 0.4;
+  --aries-ephem-station-turn-window-scale: 3;
+  --aries-ephem-station-turn-flat-scale: 0.5;
+  --aries-ephem-station-turn-clear-scale: 1.25;
+  --aries-ephem-station-min-zoom: 0.75;
+  --aries-ephem-station-full-zoom: 1.25;
   --aries-ephem-hover-offset-x: 12px;
   --aries-ephem-hover-offset-y: 48px;
   --aries-ephem-hover-edge-inset: 4px;
@@ -1532,6 +1626,8 @@ html {
   --aries-pane-drawer-list-max-height: 192px;
   --aries-pane-state-padding: 24px;
   --aries-pane-rule-size: 1px;
+  /* The bottom table pane's two action icons in a row (pane-action-rail.tsx). */
+  --aries-pane-actions-width: calc(2 * var(--aries-control-height-compact) + var(--aries-control-gap-compact));
   --aries-notes-padding: 8px;
   --aries-notes-gap: 4px;
   --aries-notes-header-gap: 8px;
@@ -1638,7 +1734,6 @@ html {
   /* Floating panels stand in for native tool windows in the browser, so they
    * carry the soft macOS window shadow the OS draws around Tauri windows. */
   --aries-material-window-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.25), 0 18px 48px rgb(0 0 0 / 0.45);
-  --aries-dialog-list-max-height: 224px;
   --aries-form-section-gap: var(--aries-section-gap);
   --aries-form-group-gap: 10px;
   --aries-form-row-gap: 12px;
@@ -1968,6 +2063,1486 @@ html[data-theme-ready="pending"] body {
   display: inline;
 }
 
+/* A sectioned table of a workspace tab in its wrapping flow (flow-table.tsx;
+ * the bottom pane has its own, `.aries-pane-*` below): the
+ * group (title and column bands) sits at its natural width beside other
+ * tables while it fits, and takes the whole row once it gives way (any fit
+ * step, or bands), so widening the pane reaches it and undoes every step.
+ * Its bands are not size-contained: their natural width is the group's. */
+.aries-flow-group {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.aries-flow-group:has(> [data-fit-headings="true"]),
+.aries-flow-group:has(> [data-flow-band]) {
+  flex-basis: 100%;
+}
+
+.aries-flow-group .aries-flow-table {
+  contain: none;
+}
+
+/* The list table's pane-width floor (`.aries-list` min-width: 100%) would
+ * make a band's natural width its parent's; the band is the boundary here,
+ * and the table still fills it (width: 100%). */
+.aries-flow-group .aries-flow-table > table {
+  min-width: 0;
+}
+
+.aries-flow-group > .aries-flow-table + .aries-flow-table {
+  margin-top: var(--aries-pane-content-padding);
+}
+
+/* Rows that would scroll continue in equal blocks beside the first. */
+.aries-flow-group[data-flow-rows] {
+  flex-basis: 100%;
+}
+
+.aries-flow-row-blocks {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--aries-pane-content-padding);
+}
+
+.aries-flow-row-blocks > .aries-flow-table {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* The bottom pane is as tall as its table, up to its cap: the dragged
+ * height, else 219 px (the header and five rows), and never more than 30%
+ * of the chart area. A graphic
+ * (no height of its own) and a restored pane still loading take the cap.
+ * The hidden cap probe carries the same height for the table flow's block
+ * decision (pane-text-flow.tsx), so the decision never reads the pane's
+ * own, content-sized height (30% at most). */
+.bottom-pane-column > [data-bottom-pane] {
+  max-height: min(var(--bottom-pane-height, 219px), 30%, calc(100% - var(--titlebar-h)));
+}
+
+.bottom-pane-column > [data-bottom-pane]:has([data-pane-fill]) {
+  height: min(var(--bottom-pane-height, 219px), 30%, calc(100% - var(--titlebar-h)));
+}
+
+/* Full screen (the Speculum's action): over the chart frame below the title
+ * bar. The chart frame stays mounted but unpainted, so none of its layers
+ * (corner text, labels, the stepping bar) shows through or above it.  */
+.bottom-pane-column:has(> [data-bottom-pane][data-bottom-pane-full]) > [data-workspace-focus-anchor] {
+  visibility: hidden;
+}
+
+.bottom-pane-column > [data-bottom-pane][data-bottom-pane-full] {
+  position: absolute;
+  inset: var(--titlebar-h) 0 0 0;
+  z-index: 30;
+  height: auto;
+  max-height: none;
+}
+
+.bottom-pane-column > [data-bottom-pane-cap] {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  height: min(var(--bottom-pane-height, 219px), 30%, calc(100% - var(--titlebar-h)));
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* The bottom pane uses plain tables at the
+ * list text size: nothing here follows the pane's width, so a resize frame
+ * re-lays out no text. */
+.aries-pane-corner-host,
+.aries-pane-scroller,
+.aries-pane-measure,
+.aries-pane-doc {
+  /* 4px, 8px, 8px and 31px at the 12px base (--aries-list-cell-y,
+   * --aries-list-cell-x, the aspect matrix's section gap,
+   * --aries-list-header-height). */
+  --aries-table-pane-cell-y: 0.3333em;
+  --aries-table-pane-cell-x: 0.6667em;
+  /* A short table's comfortable cell padding in a wide pane (20px at the
+   * 12px base: 40px between columns). */
+  --aries-table-pane-cell-x-spread: 1.6667em;
+  --aries-table-pane-group-gap: 0.6667em;
+  --aries-table-pane-header-height: 2.5833em;
+  /* The pane's fixed side margin to the first text, at the chart's corner
+   * labels on a typical wheel: a plain value, nothing
+   * measured, so no resize frame or first open moves it. */
+  --aries-table-pane-inline-inset: 32px;
+  /* The bottom-pane document's tab rail; the Speculum's sticky header sits under it. */
+  --aries-table-pane-rail-height: 28px;
+}
+
+.aries-pane-scroller {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  /* A scroll bar only when the table overflows: no reserved gutter, which
+   * would narrow the tables and could force a sideways bar. */
+  overflow: auto;
+  padding: var(--aries-pane-header-padding-y);
+  padding-inline: calc(var(--aries-table-pane-inline-inset) - var(--aries-table-pane-cell-x));
+  /* A resize of the chart beside it re-lays out nothing inside it. Not
+   * size containment: the Speculum's scroller takes its size from its table. */
+  contain: layout paint;
+}
+
+/* A table's header row is the pane's top edge: one compact height that never
+ * changes on scroll (table-fit-policy, "Table chrome"), so no inset above it. */
+.aries-pane-scroller:has(.aries-pane-table > thead) {
+  padding-top: 0;
+}
+
+/* Tables flow side by side while they fit and wrap onto further rows; each
+ * row of them fills the width in proportion to their natural widths (flex
+ * written inline from the measure). A short row of tables sits centred at
+ * the comfortable padding instead (`data-spread`). */
+.aries-pane-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--aries-pane-content-padding);
+  /* A table wider than the pane widens the flow, so the sideways scroll
+   * keeps the inset after it. */
+  min-width: min-content;
+}
+
+.aries-pane-scroller[data-spread] > .aries-pane-flow {
+  justify-content: center;
+}
+
+.aries-pane-item {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+
+.aries-pane-scroller[data-spread] .aries-pane-item {
+  flex: 0 0 auto;
+}
+
+/* Rows that would scroll continue in equal blocks beside the first. */
+.aries-pane-blocks {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--aries-pane-content-padding);
+}
+
+.aries-pane-blocks > * {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* The last block holds the pane's actions: its columns stay as wide as the
+ * other blocks' columns. */
+.aries-pane-blocks > [data-pane-corner-block] {
+  flex-basis: var(--aries-pane-actions-width);
+}
+
+.aries-pane-item-title {
+  /* One header-row height, centred, as a table's own header row. */
+  display: flex;
+  align-items: center;
+  height: calc(var(--aries-table-pane-header-height) - var(--aries-pane-header-padding-y));
+  padding: 0 var(--aries-table-pane-cell-x);
+  color: var(--aries-text-muted);
+  font-weight: 500;
+  line-height: normal;
+}
+
+.aries-pane-item-title > span,
+.aries-pane-table tr[data-pane-title] > td > span {
+  font-size: 0.9167em;
+}
+
+.aries-pane-table {
+  width: 100%;
+  table-layout: auto;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 1em;
+  line-height: normal;
+  color: var(--aries-text-primary);
+}
+
+.aries-pane-scroller[data-spread] .aries-pane-table {
+  width: auto;
+}
+
+.aries-pane-table :is(th, td) {
+  padding-block: var(--aries-table-pane-cell-y);
+  padding-inline: var(--aries-table-pane-cell-x);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+}
+
+.aries-pane-scroller[data-spread] .aries-pane-table :is(th, td),
+.aries-pane-measure > [data-pane-measure="spread"] .aries-pane-table :is(th, td) {
+  padding-inline: var(--aries-table-pane-cell-x-spread);
+}
+
+/* The header rides up the inset, then holds at the pane top. */
+/* The header is the compact row a scrolled table showed (the list header
+ * height less the pane inset it used to ride up), at rest and scrolled alike. */
+.aries-pane-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: calc(var(--aries-table-pane-header-height) - var(--aries-pane-header-padding-y));
+  background: var(--aries-background);
+  font-weight: 500;
+  /* The header rule, shown only while the table is scrolled (below); the
+   * transparent 1px keeps the header one height either way. */
+  border-bottom: 1px solid transparent;
+}
+
+/* Bottom-pane tables have no row rules: the hovered row lights, a group gap breaks a long list, and the
+ * sticky header shows its rule only while the rows scroll beneath it.
+ * use-pane-scrolled-flag.ts sets `data-pane-scrolled` from one
+ * IntersectionObserver on the 1px sentinel at the scroller's top; a scroll
+ * frame runs no script, and the flip repaints only this colour. */
+.aries-pane-scroll-sentinel {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.aries-pane-scroller[data-pane-scrolled] .aries-pane-table th:not(.aries-pane-corner) {
+  border-bottom-color: var(--aries-list-rule-color);
+}
+
+/* The corner column: the pane's actions at the trailing end of the header
+ * row, which ends where they begin (no rule beneath them); the rows run on
+ * beneath it. Its width is the icons' and never grows. */
+.aries-pane-table :is(th, td).aries-pane-corner {
+  width: var(--aries-pane-actions-width);
+  min-width: var(--aries-pane-actions-width);
+  padding: 0;
+}
+
+.aries-pane-table th.aries-pane-corner {
+  border-bottom-color: transparent;
+}
+
+.aries-pane-table td.aries-pane-corner {
+  position: relative;
+}
+
+.aries-pane-table tr[data-pane-gap] > td {
+  height: var(--aries-table-pane-group-gap);
+  padding: 0;
+  border: 0;
+}
+
+.aries-pane-table tr[data-pane-title] > td {
+  color: var(--aries-text-muted);
+}
+
+/* Names wrap at spaces only (CJK names are words too). */
+/* Every row at least as tall as the tallest measured (pane-text-flow.tsx
+ * writes it in the table's em), so a glyph or value from another face never
+ * changes a row's height while the values step. */
+.aries-pane-table tr[data-pane-row] {
+  height: var(--aries-table-pane-row-height, auto);
+}
+
+/* The column reserves (pane-reserve.ts): one row of no height and no ink
+ * whose cells stack every width form of their column's values, so a column
+ * is as wide as its widest form whatever the values are. */
+.aries-pane-table tr[data-pane-reserve] > td {
+  height: 0;
+  padding-block: 0;
+  border: 0;
+  line-height: 0;
+  visibility: hidden;
+}
+
+.aries-pane-reserve {
+  display: inline-grid;
+  justify-items: end;
+}
+
+.aries-pane-reserve > * {
+  grid-area: 1 / 1;
+}
+
+.aries-pane-table td.aries-pane-name {
+  white-space: normal;
+  word-break: keep-all;
+  overflow-wrap: normal;
+}
+
+.aries-pane-table td.aries-pane-arabic {
+  font-size: 1.4167em;
+}
+
+.aries-pane-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3333em;
+}
+
+.aries-pane-message {
+  padding: var(--aries-list-cell-y-standard) var(--aries-list-cell-x-standard);
+  color: var(--aries-text-muted);
+}
+
+.aries-pane-notes {
+  margin-top: var(--aries-pane-header-padding-y);
+  padding-inline: var(--aries-list-cell-x-standard);
+  font-size: var(--aries-font-size-small);
+  line-height: calc(1.5 * var(--aries-font-face-leading));
+  color: var(--aries-text-muted);
+}
+
+/* The measure host (beside the scroller): copies of the tables at their
+ * natural width with the list padding and with the comfortable padding,
+ * laid out apart from the page, once per content. The probe changes size
+ * only with the text size or a font. */
+.aries-pane-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  contain: strict;
+}
+
+.aries-pane-measure > [data-pane-measure],
+.aries-pane-probe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  max-width: none;
+  font-size: var(--aries-font-size-base);
+}
+
+.aries-pane-probe::before {
+  content: "Mm 0°";
+}
+
+.aries-pane-measure > .aries-pane-actions-probe {
+  position: absolute;
+  width: var(--aries-pane-actions-width);
+  height: 0;
+}
+
+/* The pane's actions (pane-action-rail.tsx): in a table's corner cell, at
+ * its trailing end and centred on the header row; otherwise in the pane's
+ * top-right corner, one pane inset from both edges, with the content
+ * keeping clear of them. */
+.aries-pane-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--aries-control-gap-compact);
+}
+
+.aries-pane-corner > .aries-pane-actions {
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+}
+
+/* The Speculum's header (speculum-pane-table.tsx): the pane's actions in a
+ * compact band of their own, sticky at the pane's top and leading edge, so
+ * neither scroll moves them; the column names stick beneath the band, so no
+ * name runs under the icons and no column is reserved for them. */
+.aries-pane-scroller {
+  --aries-table-pane-actions-band: max(var(--aries-control-height-compact), calc(var(--aries-table-pane-header-height) - var(--aries-pane-header-padding-y)));
+}
+
+.aries-pane-header-actions {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  height: var(--aries-table-pane-actions-band);
+  background: var(--aries-background);
+  font-size: var(--aries-font-size-base);
+}
+
+/* The quiet band title (design tuner): which chart the table belongs to, on
+ * the table's leading text edge, in the muted text role. */
+.aries-pane-band-title {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  color: var(--aries-text-muted);
+  white-space: nowrap;
+}
+
+.aries-pane-header-actions > .aries-pane-actions {
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+}
+
+.aries-pane-scroller:has(> .aries-pane-header-actions) .aries-pane-table th {
+  top: var(--aries-table-pane-actions-band);
+}
+
+/* A thin line where a coordinate frame begins (column `group`). */
+.aries-pane-table :is(th, td).aries-pane-group-start {
+  box-shadow: inset 1px 0 0 var(--aries-list-rule-color);
+}
+
+/* A later section of further points (outer ring, extra significators): one
+ * thin rule, the group line's, across its first row, inside the row's own
+ * height, in place of a title row. */
+.aries-pane-table tbody[data-pane-section-rule] > tr:first-child > td {
+  box-shadow: inset 0 1px 0 var(--aries-list-rule-color);
+}
+
+.aries-pane-table tbody[data-pane-section-rule] > tr:first-child > td.aries-pane-group-start {
+  box-shadow:
+    inset 1px 0 0 var(--aries-list-rule-color),
+    inset 0 1px 0 var(--aries-list-rule-color);
+}
+
+/* The Speculum's body glyph column stays put on a sideways scroll (the first
+ * column: sticky at the leading edge). Its right edge carries a thin line. */
+.aries-pane-table :is(th, td).aries-pane-frozen {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--aries-background);
+  /* Sticky holds the column at the scroller's padding edge: the solid shadow
+   * paints the pane background over the inset strip beside it (the scroller
+   * clips it at its own edge), so no scrolled value shows through there. */
+  box-shadow:
+    inset -1px 0 0 var(--aries-list-rule-color),
+    calc(-1 * var(--aries-table-pane-inline-inset)) 0 0 0 var(--aries-background);
+}
+
+.aries-pane-table tbody[data-pane-section-rule] > tr:first-child > td.aries-pane-frozen {
+  box-shadow:
+    inset -1px 0 0 var(--aries-list-rule-color),
+    inset 0 1px 0 var(--aries-list-rule-color),
+    calc(-1 * var(--aries-table-pane-inline-inset)) 0 0 0 var(--aries-background);
+}
+
+.aries-pane-table th.aries-pane-frozen {
+  z-index: 2;
+}
+
+/* The body column's reserve (speculum.bodyReserve): its widest forms stacked
+ * invisibly under the heading, so the column keeps one width whatever rows
+ * it shows. The reserve is the column's whole width: `width: 0` holds it at
+ * its content (nowrap, so the widest form plus the cell padding) and the
+ * table spends its spare width on the value columns. Names sit right-aligned
+ * against the first value column. The column has no
+ * leading padding: the pane's text margin already sets the table off from
+ * the chart, so the reserve starts on that margin. */
+.aries-pane-table :is(th, td).aries-speculum-body,
+.aries-pane-scroller[data-spread] .aries-pane-table :is(th, td).aries-speculum-body,
+.aries-pane-measure > [data-pane-measure="spread"] .aries-pane-table :is(th, td).aries-speculum-body {
+  width: 0;
+  padding-inline-start: 0;
+}
+
+.aries-speculum-body-reserve {
+  display: inline-grid;
+  justify-items: end;
+  /* Room for a long name: tables_service.SPECULUM_NAME_CAP character widths
+   * (longer names end in "…"; full name on hover). */
+  min-inline-size: 9ch;
+}
+
+.aries-speculum-body-reserve > * {
+  grid-area: 1 / 1;
+}
+
+/* Design tuner choices (speculum-label-tune-store; defaults = the rules above). */
+.aries-pane-table[data-body-align="left"] .aries-speculum-body-reserve {
+  justify-items: start;
+}
+
+.aries-pane-table[data-body-align="center"] .aries-speculum-body-reserve {
+  justify-items: center;
+}
+
+.aries-speculum-body-slot {
+  display: inline-block;
+  inline-size: 1.4em;
+  margin-inline-end: 0.35em;
+  text-align: center;
+}
+
+.aries-speculum-body-reserve > [data-form] {
+  visibility: hidden;
+  font-weight: 400;
+}
+
+.aries-speculum-body-reserve > [data-form]::before {
+  content: attr(data-form);
+}
+
+.aries-pane-table tr.aries-list-row--hover:hover > td.aries-pane-frozen {
+  background: linear-gradient(var(--aries-list-hover-bg), var(--aries-list-hover-bg)), var(--aries-background);
+}
+
+/* A value's side letter (N/D, M/I, A/D) and the longitude's sign glyph in
+ * narrow columns of their own, so the numbers align on the degree sign. */
+.aries-pane-table td.aries-pane-lead {
+  padding-inline-end: 0;
+  color: var(--aries-text-muted);
+  text-align: center;
+}
+
+.aries-pane-table td.aries-pane-after-lead {
+  padding-inline-start: 0.25em;
+}
+
+.aries-pane-table td.aries-pane-before-sign {
+  padding-inline-end: 0.25em;
+}
+
+.aries-pane-table td.aries-pane-sign {
+  padding-inline-start: 0;
+  text-align: left;
+}
+
+/* A table with more action glyphs (the Asteroids search and settings) widens
+ * its corner to hold them. */
+.aries-pane-corner-host[data-pane-action-count="3"] {
+  --aries-pane-actions-width: calc(3 * var(--aries-control-height-compact) + 2 * var(--aries-control-gap-compact));
+}
+
+.aries-pane-corner-host[data-pane-action-count="4"] {
+  --aries-pane-actions-width: calc(4 * var(--aries-control-height-compact) + 3 * var(--aries-control-gap-compact));
+}
+
+.aries-pane-corner-host {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  min-width: 0;
+  min-height: 0;
+}
+
+.aries-pane-corner-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.aries-pane-corner-home {
+  position: absolute;
+  top: var(--aries-pane-header-padding-y);
+  right: var(--aries-pane-header-padding-y);
+  z-index: 2;
+}
+
+.aries-pane-corner-host:has(> .aries-pane-corner-home > .aries-pane-actions):not(:has(.aries-pane-scroller[data-spread])) > .aries-pane-corner-body {
+  margin-right: calc(var(--aries-pane-actions-width) + var(--aries-pane-header-padding-y));
+}
+
+/* A centred row of tables keeps the pane's actions in the pane's corner,
+ * centred on the header row, in the slack beside the row (the content keeps
+ * its width, so the decision never flips on its own margin). */
+.aries-pane-corner-host:has(.aries-pane-scroller[data-spread]) > .aries-pane-corner-home {
+  top: 0;
+  display: flex;
+  align-items: center;
+  height: calc(var(--aries-table-pane-header-height) - var(--aries-pane-header-padding-y));
+  font-size: var(--aries-font-size-base);
+}
+
+.aries-pane-measure > [data-pane-measure] .aries-pane-table tr[data-pane-gap] > td {
+  padding: 0;
+}
+
+/* The bottom pane uses one
+ * vertical scroller, a sticky tab rail with the pane's actions, the Speculum
+ * unchanged, then the tables as framed tiles of one form kit on one grid of
+ * equal tracks. Moved from the design lab's `dl-bp-*` rules (the Framed
+ * variant, its defaults): only the kit draws lines (frame, band rule, block
+ * dividers, group-start lines, sum lines); every line starts and ends on
+ * another line. */
+.aries-pane-doc {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--background);
+  color: var(--aries-text-primary);
+  font-size: var(--aries-font-size-base);
+}
+
+/* One scroller for both axes: only the Speculum is ever
+ * wider than the pane, so it scrolls sideways under the same scroller that
+ * scrolls the document down, as the old pane's own scroller did; its sticky
+ * header and frozen glyph column hold against this scroller. The rail and
+ * the tiles are pinned at the leading edge (sticky) at the scroller's visible
+ * width (a block child's own width: the Speculum's overflow never widens it),
+ * so they never move sideways and the masonry never sees the Speculum's
+ * overflow width. No query container and no container units: a container's
+ * width change restyles its whole subtree, so every frame of a sidebar,
+ * window or pane drag restyled the document. Layout and paint contained, as
+ * the single-table pane's scroller: a resize beside it re-lays out nothing
+ * inside it. */
+.aries-pane-doc-scroller {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: none;
+  scrollbar-gutter: stable;
+  contain: layout paint;
+}
+
+/* Tab rail: sticky at the pane top; its rule shows only while content scrolls beneath. */
+.aries-pane-doc-rail {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: var(--aries-table-pane-rail-height);
+  padding-inline: calc(var(--aries-table-pane-inline-inset) - var(--aries-table-pane-cell-x)) calc(var(--aries-pane-header-padding-y) - 1px);
+  background: var(--background);
+  border-bottom: 1px solid transparent;
+}
+
+.aries-pane-doc-scroller[data-scrolled] > .aries-pane-doc-rail {
+  border-bottom-color: var(--aries-list-rule-color);
+}
+
+/* While the Speculum's header is stuck beneath the rail, its own rule is the
+ * one rule there. */
+.aries-pane-doc-scroller[data-scrolled]:has(> .aries-pane-doc-spec .aries-pane-scroller[data-pane-scrolled]) > .aries-pane-doc-rail {
+  border-bottom-color: transparent;
+}
+
+/* The chart the document shows, at the rail's leading end: name · kind ·
+ * date in the quiet text role. It keeps its width up to half the rail (the
+ * tabs scroll beside it); short of that the name gives way first, then the
+ * kind; the date never, its reserve holding one width across steps. */
+.aries-pane-doc-context {
+  display: flex;
+  flex: none;
+  align-items: center;
+  max-width: 50%;
+  height: 100%;
+  padding-inline: var(--aries-table-pane-cell-x);
+  color: var(--aries-text-muted);
+  font-size: var(--aries-font-size-base);
+  white-space: nowrap;
+}
+
+.aries-pane-doc-context > [data-part] + [data-part]::before {
+  content: "\00b7";
+  padding-inline: var(--aries-control-gap-compact);
+}
+
+.aries-pane-doc-context > [data-part="name"] {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.aries-pane-doc-context > [data-part="kind"] {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.aries-pane-doc-context > [data-part="date"] {
+  flex: none;
+}
+
+.aries-pane-doc-context-date {
+  display: inline-grid;
+  font-variant-numeric: tabular-nums;
+}
+
+.aries-pane-doc-context-date > * {
+  grid-area: 1 / 1;
+}
+
+.aries-pane-doc-context-date > [data-form] {
+  visibility: hidden;
+}
+
+.aries-pane-doc-context-date > [data-form]::before {
+  content: attr(data-form);
+}
+
+.aries-pane-doc-tabs {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.aries-pane-doc-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.aries-pane-doc-tab {
+  position: relative;
+  flex: none;
+  height: 100%;
+  margin: 0;
+  padding: 0 var(--aries-table-pane-cell-x);
+  border: 0;
+  background: transparent;
+  color: var(--aries-text-muted);
+  font: inherit;
+  font-size: var(--aries-font-size-base);
+  font-weight: 500;
+  line-height: normal;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.aries-pane-doc-tab:hover,
+.aries-pane-doc-tab[aria-selected="true"] {
+  color: var(--aries-text-primary);
+}
+
+.aries-pane-doc-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: var(--aries-table-pane-cell-x);
+  right: var(--aries-table-pane-cell-x);
+  bottom: 0;
+  height: 2px;
+  background: currentColor;
+}
+
+.aries-pane-doc-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--aries-control-gap-compact);
+  margin-left: var(--aries-table-pane-cell-x);
+}
+
+/* The Speculum: its own look, but the document scrolls it. It is as wide as
+ * the pane until its columns reach their natural width, then wider (the
+ * document scrolls sideways). Its scroller becomes a plain box, so its
+ * header sticks beneath the rail and its glyph column at the text margin
+ * where the old pane's scroller held them. */
+.aries-pane-doc-spec {
+  position: relative;
+  width: max-content;
+  min-width: 100%;
+}
+
+.aries-pane-doc-spec .aries-pane-scroller {
+  overflow: visible;
+  contain: none;
+}
+
+.aries-pane-doc-spec .aries-pane-table th {
+  top: var(--aries-table-pane-rail-height);
+}
+
+.aries-pane-doc-spec .aries-pane-table :is(th, td).aries-pane-frozen {
+  left: calc(var(--aries-table-pane-inline-inset) - var(--aries-table-pane-cell-x));
+}
+
+/* The grid's gutter (12 px, document.tsx GUTTER) above it, the pane inset at its sides and below. */
+.aries-pane-doc-section {
+  position: sticky;
+  left: 0;
+  box-sizing: border-box;
+  padding: 12px calc(var(--aries-table-pane-inline-inset) - var(--aries-table-pane-cell-x)) calc(var(--aries-table-pane-inline-inset) - var(--aries-table-pane-cell-x));
+}
+
+/* The kit's lengths. The row unit and header are the Speculum's own in CSS
+ * (its face's normal line and the cell padding, rounded down to the layout's
+ * 1/64 px as the Speculum's are), resolved on each row in that row's face, so
+ * nothing is measured. A track is 340 px at the 12 px base (3 at 1100 px, 5
+ * at 1800 px), in em so it follows the text size; tiles are 12 px apart. */
+.aries-pane-doc-grid,
+.aries-pane-doc-tile {
+  --pane-doc-row: calc(1lh + 2 * round(down, var(--aries-table-pane-cell-y), 0.015625px));
+  --pane-doc-head: max(calc(var(--pane-doc-row) + 1px), round(down, calc(var(--aries-table-pane-header-height) - var(--aries-pane-header-padding-y)), 0.015625px));
+  /* A narrow track (160 px at the 12 px base): a tile takes as many as its content needs (placer.ts). */
+  --pane-doc-track-fixed: calc(160em / 12);
+  /* The custom tiles' width (Lunar mansions scale, Almuten boxes): two tracks of the first design. */
+  --pane-doc-wide: calc(2 * 340em / 12 + 12px);
+  --pane-doc-gap: 12px;
+}
+
+/* A tile's place (placer.ts writes it on the tile, the tile alone reads it):
+ * not inherited, so moving a tile (a tile above it re-wrapping during a drag,
+ * as Midpoints does) restyles the tile, not every cell of its table. Syntax
+ * `*` keeps the `var(…, fallback)` forms below working. */
+@property --pane-doc-col { syntax: "*"; inherits: false; }
+@property --pane-doc-span { syntax: "*"; inherits: false; }
+@property --pane-doc-top { syntax: "*"; inherits: false; }
+@property --pane-doc-h { syntax: "*"; inherits: false; }
+@property --pane-doc-w { syntax: "*"; inherits: false; }
+
+/* Masonry (placer.ts): each tile absolutely placed at its column and top,
+ * its width its tracks. Fixed tracks (shipped): a resize moves no tile within
+ * a track count and lays nothing out inside one. Stretch (the dev panel's
+ * variant): tracks share the grid's width. The placer writes the track count
+ * on the grid and each tile's column, span and top. */
+.aries-pane-doc-grid {
+  --pane-doc-track: min(var(--pane-doc-track-fixed), 100%);
+  position: relative;
+}
+
+.aries-pane-doc-grid[data-track="stretch"] {
+  --pane-doc-track: calc((100% - (var(--pane-doc-n, 1) - 1) * var(--pane-doc-gap)) / var(--pane-doc-n, 1));
+}
+
+.aries-pane-doc-grid > [data-doc-tile] {
+  position: absolute;
+  box-sizing: border-box;
+  top: var(--pane-doc-top, 0px);
+  left: calc(var(--pane-doc-col, 0) * (var(--pane-doc-track) + var(--pane-doc-gap)));
+  width: calc(var(--pane-doc-span, 1) * var(--pane-doc-track) + (var(--pane-doc-span, 1) - 1) * var(--pane-doc-gap));
+  margin: 0;
+}
+
+/* The app's document: no tile scrolls inside its frame. A
+ * tile wider than every track keeps its natural width; one wider than the
+ * grid (`data-doc-wide`, placer.ts) the document's one scroller scrolls sideways, as the
+ * Speculum, its first column frozen at the text margin; every other tile
+ * stays put. Each tile pins itself: the section and grid generate no box,
+ * so a tile is an in-flow child of the scroller, sticky at its own left
+ * (its column) against the scroller's whole scroll width, as the rail and
+ * the Speculum's glyph column are. Its margins place it at its packed top and
+ * cancel its own height (the placer writes both), so tiles never push each
+ * other; the grid's ::after holds the packed height. A wide tile has no left
+ * inset and scrolls with the document. Nothing here reads the pane's width:
+ * a drag lays out nothing inside a tile. */
+.aries-pane-doc-scroller > .aries-pane-doc-section,
+.aries-pane-doc-scroller > .aries-pane-doc-section > .aries-pane-doc-grid {
+  display: contents;
+}
+
+/* In flow, the tiles would be the browser's scroll anchors: the document keeps its own anchor (document.tsx). */
+.aries-pane-doc-scroller {
+  overflow-anchor: none;
+}
+
+.aries-pane-doc-scroller > .aries-pane-doc-section::before {
+  content: "";
+  display: block;
+  height: 12px;
+}
+
+.aries-pane-doc-scroller .aries-pane-doc-grid {
+  --pane-doc-inset: calc(var(--aries-table-pane-inline-inset) - var(--aries-table-pane-cell-x));
+  /* The tiles' containing block is the scroller: its width less the insets is the grid's. */
+  --pane-doc-track: min(var(--pane-doc-track-fixed), 100% - 2 * var(--pane-doc-inset));
+}
+
+.aries-pane-doc-scroller .aries-pane-doc-grid[data-track="stretch"] {
+  --pane-doc-track: calc((100% - 2 * var(--pane-doc-inset) - (var(--pane-doc-n, 1) - 1) * var(--pane-doc-gap)) / var(--pane-doc-n, 1));
+}
+
+.aries-pane-doc-scroller .aries-pane-doc-grid::after {
+  content: "";
+  display: block;
+  height: calc(var(--pane-doc-height, 0px) + var(--pane-doc-inset));
+}
+
+.aries-pane-doc-scroller .aries-pane-doc-grid > .aries-pane-doc-probe[data-probe="width"] {
+  left: var(--pane-doc-inset);
+  right: var(--pane-doc-inset);
+}
+
+.aries-pane-doc-scroller .aries-pane-doc-grid > [data-doc-tile] {
+  position: sticky;
+  top: auto;
+  left: calc(var(--pane-doc-inset) + var(--pane-doc-col, 0) * (var(--pane-doc-track) + var(--pane-doc-gap)));
+  /* Wider than every track: its natural width (the placer's --pane-doc-w). */
+  width: var(--pane-doc-w, calc(var(--pane-doc-span, 1) * var(--pane-doc-track) + (var(--pane-doc-span, 1) - 1) * var(--pane-doc-gap)));
+  margin: var(--pane-doc-top, 0px) 0 calc(-1 * (var(--pane-doc-top, 0px) + var(--pane-doc-h, 0px))) var(--pane-doc-inset);
+}
+
+.aries-pane-doc-scroller .aries-pane-doc-grid > [data-doc-wide] {
+  left: auto;
+}
+
+/* Each tile paints inside its own box: a column's right line drawn as a
+ * shadow past the box left stale lines behind on a drag (WebKit repaints
+ * the box, not the shadow beside it). */
+.aries-pane-doc-scroller .aries-pane-doc-grid > [data-doc-tile] {
+  contain: paint;
+}
+
+.aries-pane-doc-scroller :is(.aries-pane-doc-body, .aries-pane-doc-lm-rows) {
+  overflow: visible;
+}
+
+/* The first column holds at the frame's inner edge, as the Speculum's glyph column at the text margin. */
+.aries-pane-doc-scroller :is(.aries-pane-doc-body, .aries-pane-doc-lm-rows) .aries-pane-doc-table tr > :first-child {
+  left: calc(var(--pane-doc-inset) + 1px);
+}
+
+/* The placer's two empty probes: the grid's width and one fixed track. */
+.aries-pane-doc-probe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.aries-pane-doc-probe[data-probe="width"] {
+  right: 0;
+}
+
+.aries-pane-doc-probe[data-probe="track"] {
+  width: var(--pane-doc-track-fixed);
+}
+
+/* A tile not loaded yet, never seen in this document: about a dozen rows. */
+.aries-pane-doc-tile[data-doc-reserve] {
+  height: calc(var(--aries-table-pane-header-height) + 13 * 2em);
+}
+
+/* Tile shell: one title band (the .aries-pane-item-title role), the table's
+ * own controls, the close x (shown while the tile is hovered or focused). */
+.aries-pane-doc-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.aries-pane-doc-band {
+  display: flex;
+  flex: none;
+  align-items: center;
+  box-sizing: border-box;
+}
+
+.aries-pane-doc-band > .aries-pane-item-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: calc(var(--aries-table-pane-header-height) - var(--aries-pane-header-padding-y));
+}
+
+.aries-pane-doc-controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--aries-control-gap-compact);
+}
+
+.aries-pane-doc-close {
+  flex: none;
+  margin-right: 1px;
+  transition: opacity 80ms;
+}
+
+.aries-pane-doc-tile:not(:hover):not(:focus-within) .aries-pane-doc-close {
+  opacity: 0;
+}
+
+.aries-pane-doc-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--aries-table-pane-group-gap);
+  min-height: 0;
+}
+
+/* The design lab's grids: a tile wider than its tracks scrolls sideways
+ * inside its frame. In the app's document no tile does (`data-doc-wide`
+ * above: the document scrolls it). The first column stays put, as the
+ * Speculum's glyph column does: sticky at the leading edge, the tile's
+ * background behind it, no line (at rest nothing changes). */
+.aries-pane-doc-body,
+.aries-pane-doc-lm-rows {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.aries-pane-doc-lm-rows {
+  flex: none;
+  min-width: 0;
+}
+
+:is(.aries-pane-doc-body, .aries-pane-doc-lm-rows) .aries-pane-doc-table tr > :first-child {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--aries-background);
+}
+
+/* In the document only a tile wider than the pane (`data-doc-wide`, placer.ts)
+ * scrolls sideways, so only its first column holds: a sticky cell in every
+ * row of every table was positioned again on each frame of a drag. */
+.aries-pane-doc-scroller .aries-pane-doc-grid > :not([data-doc-wide]) :is(.aries-pane-doc-body, .aries-pane-doc-lm-rows) .aries-pane-doc-table tr > :first-child {
+  position: static;
+}
+
+:is(.aries-pane-doc-body, .aries-pane-doc-lm-rows) .aries-pane-doc-table tr.aries-list-row--hover:hover > :first-child,
+.aries-pane-doc-lm-rows .aries-pane-doc-table tr.aries-pane-doc-lm-focus > :first-child {
+  background: linear-gradient(var(--aries-list-hover-bg), var(--aries-list-hover-bg)), var(--aries-background);
+}
+
+:is(.aries-pane-doc-body, .aries-pane-doc-lm-rows) .aries-pane-doc-table tr.aries-list-row--current > :first-child {
+  background: linear-gradient(var(--aries-list-current-bg), var(--aries-list-current-bg)), var(--aries-background);
+}
+
+.aries-pane-doc-sec {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.aries-pane-doc-blocks {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--aries-pane-content-padding);
+  min-width: 0;
+}
+
+/* A block clips the group-start lines (drawn down from their heading) at its own bottom. */
+.aries-pane-doc-block {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-x: visible;
+  overflow-y: clip;
+}
+
+.aries-pane-doc-divider {
+  display: none;
+}
+
+/* Without a text column a block keeps its table's width: spare stays on the trailing side. */
+.aries-pane-doc-sec:not([data-fill]) .aries-pane-doc-block {
+  flex: none;
+}
+
+/* Kit tables: the pane's table (.aries-pane-table), its header row and cell
+ * padding unchanged; rows exactly one row unit (the Speculum's, measured). */
+.aries-pane-doc-table th {
+  position: relative;
+  top: auto;
+}
+
+.aries-pane-doc-table tr[data-k-row] {
+  height: var(--pane-doc-row);
+}
+
+.aries-pane-doc-table thead > tr {
+  height: var(--pane-doc-head);
+}
+
+/* Spare width: text columns take it (table 100%, the other atoms width 0);
+ * without a text column the table keeps its natural width and the spare
+ * stays at the tile's end. */
+.aries-pane-doc-table :is(th, td).aries-pane-doc-fit {
+  width: 0;
+}
+
+.aries-pane-doc-table:not([data-fill]) {
+  width: auto;
+}
+
+.aries-pane-doc-table :is(th, td)[data-g] {
+  padding-inline-start: var(--aries-table-pane-cell-x);
+}
+
+.aries-pane-doc-table td.aries-pane-sign {
+  padding-inline-start: 0;
+}
+
+/* pair (Midpoints): first glyph, slash, second glyph, each in its own
+ * column (glyphs centred), so all three align down a column. */
+.aries-pane-doc-table td.aries-pane-doc-pair-a {
+  padding-inline-end: 0;
+}
+
+.aries-pane-doc-table td.aries-pane-doc-pair-slash {
+  padding-inline: 0.125em;
+}
+
+.aries-pane-doc-table td.aries-pane-doc-pair-b {
+  padding-inline-start: 0;
+}
+
+/* lead: the Speculum body column's alignment (right, against the first value). */
+.aries-pane-doc-table td.aries-pane-doc-lead {
+  text-align: right;
+}
+
+/* One line per cell: content in a 1em box centred in the row, the cell's own
+ * line box without height, so no face or fallback font makes a row taller. */
+.aries-pane-doc-table :is(tr[data-k-row] > td, thead th) {
+  line-height: 0;
+}
+
+.aries-pane-doc-c {
+  display: inline-block;
+  height: 1em;
+  line-height: 1em;
+  vertical-align: middle;
+}
+
+/* Arabic script in the payload's face, a little larger, still one row unit. */
+.aries-pane-doc-table td.aries-pane-doc-arabic > :is(.aries-pane-doc-c, .aries-pane-reserve) {
+  font-size: 1.25em;
+}
+
+/* Numeric atoms stay regular in a strong row (aligned figures). */
+.aries-pane-doc-table td.aries-pane-doc-num {
+  font-weight: 400;
+}
+
+/* Group-start line: from its heading's top to the block's bottom (clipped there). */
+.aries-pane-doc-table th.aries-pane-doc-start::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 100000px;
+  pointer-events: none;
+  background: var(--aries-list-rule-color);
+}
+
+/* The blocks' width reserve: widths only, no height. */
+.aries-pane-doc-table tr[data-pane-reserve] .aries-pane-reserve {
+  display: grid;
+  height: 0;
+  overflow: hidden;
+}
+
+/* Ledger sum line: on the score cells, vertical line to vertical line. */
+.aries-pane-doc-table td.aries-pane-doc-sum {
+  box-shadow: inset 0 1px 0 var(--aries-list-rule-color);
+}
+
+/* Framed: each tile a 1 px frame with a title band; blocks divided. */
+.aries-pane-doc-tile[data-framed] {
+  border: 1px solid var(--aries-list-rule-color);
+}
+
+.aries-pane-doc-tile[data-framed] > .aries-pane-doc-band {
+  border-bottom: 1px solid var(--aries-list-rule-color);
+}
+
+.aries-pane-doc-tile[data-framed] > .aries-pane-doc-body,
+.aries-pane-doc-tile[data-framed] .aries-pane-doc-sec:last-child {
+  flex: 1 1 auto;
+}
+
+.aries-pane-doc-tile[data-framed] .aries-pane-doc-sec:last-child > .aries-pane-doc-blocks {
+  flex: 1 1 auto;
+  align-items: stretch;
+}
+
+.aries-pane-doc-tile[data-framed] .aries-pane-doc-blocks {
+  gap: 0;
+}
+
+.aries-pane-doc-tile[data-framed] .aries-pane-doc-divider {
+  display: block;
+  flex: none;
+  width: 1px;
+  align-self: stretch;
+  background: var(--aries-list-rule-color);
+}
+
+/* Group columns (Midpoints, every track): a column per group in reading
+ * order, each at its natural width (the same for all: the kit's reserve),
+ * as many side by side as fit the tile's width, the next line starting again
+ * on the left; blank space only at a line's right end. The tile's width
+ * changes only with the track count, so a drag lays out nothing in here.
+ * Framed: a line before and after each column and under each line of
+ * columns; the first column's left and the last line's bottom lie on the
+ * frame (clipped by the body), a line-end column's right line on the frame
+ * when it reaches it (a shadow: no overflow), so every line runs frame or
+ * line to line. */
+.aries-pane-doc-blocks[data-columns] {
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 0;
+}
+
+.aries-pane-doc-blocks[data-columns] > .aries-pane-doc-block {
+  flex: none;
+}
+
+.aries-pane-doc-tile[data-framed] .aries-pane-doc-blocks[data-columns] {
+  margin: 0 0 -1px -1px;
+}
+
+.aries-pane-doc-tile[data-framed] .aries-pane-doc-blocks[data-columns] > .aries-pane-doc-block {
+  border-bottom: 1px solid var(--aries-list-rule-color);
+  border-left: 1px solid var(--aries-list-rule-color);
+  box-shadow: 1px 0 0 var(--aries-list-rule-color);
+}
+
+.aries-pane-doc-tile:not([data-framed]) .aries-pane-doc-blocks[data-columns] {
+  column-gap: var(--aries-pane-content-padding);
+}
+
+/* Custom tile (one component owning its shell): the grid item is the kit's wrapper. */
+.aries-pane-doc-custom {
+  min-width: 0;
+}
+
+/* Almuten chart (tiles/almuten-chart-legacy.tsx): three framed boxes inside
+ * the tile frame, one group gap from it, side by side while they fit, then
+ * wrapped. Each box: a title band in the pane title role, its own tables in
+ * the kit's grammar (row unit, padding, lines). */
+.aries-pane-doc-alm-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--aries-table-pane-group-gap) var(--aries-pane-content-padding);
+  padding: var(--aries-table-pane-group-gap);
+}
+
+.aries-pane-doc-alm-box {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  box-sizing: border-box;
+  border: 1px solid var(--aries-list-rule-color);
+}
+
+.aries-pane-doc-alm-box-title {
+  height: calc(var(--aries-table-pane-header-height) - var(--aries-pane-header-padding-y));
+  border-bottom: 1px solid var(--aries-list-rule-color);
+}
+
+.aries-pane-doc-alm-box-body {
+  display: flex;
+  flex-direction: column;
+}
+
+/* A block clips the group-start lines (drawn down from their heading) at its own bottom. */
+.aries-pane-doc-alm-block {
+  flex: none;
+  min-width: 0;
+  overflow: clip;
+}
+
+/* The Accidental box's 2x2: two columns of mini-tables. */
+.aries-pane-doc-alm-two {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0 var(--aries-pane-content-padding);
+}
+
+/* A mini-table's planet header: one row unit, in the body. */
+.aries-pane-doc-table tr.aries-pane-doc-alm-minihead {
+  height: var(--pane-doc-row);
+}
+
+.aries-pane-doc-table tr.aries-pane-doc-alm-minihead > td {
+  line-height: 0;
+}
+
+/* Lunar mansions (tiles/lunar-scale.tsx): the Moon line in the title band;
+ * the scale flush to the tile frame (its lines are the frame line, the band
+ * rule its top); a header and three rows under it. Every row one unit. */
+.aries-pane-doc-lm .aries-pane-doc-band > .aries-pane-item-title {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--aries-table-pane-cell-x));
+}
+
+.aries-pane-doc-lm-moon {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--aries-table-pane-cell-x);
+  overflow: hidden;
+  font-size: var(--aries-font-size-base);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.aries-pane-doc-lm-moon-glyph {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-end: 0.25em;
+}
+
+.aries-pane-doc-lm-ar {
+  display: inline-block;
+  height: 1em;
+  font-size: 1.25em;
+  line-height: 1em;
+}
+
+.aries-pane-doc-lm-muted {
+  color: var(--aries-text-muted);
+}
+
+.aries-pane-doc-lm-tab {
+  font-variant-numeric: tabular-nums;
+}
+
+.aries-pane-doc-lm-glyphs {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3333em;
+}
+
+.aries-pane-doc-lm-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The scale: bands of the row unit (its height is rows x --pane-doc-row,
+ * resolved here, so the line height is the face's normal one); every cell,
+ * glyph and line at a share of its width and height. */
+.aries-pane-doc-lm-scale {
+  position: relative;
+  flex: none;
+  line-height: normal;
+}
+
+.aries-pane-doc-lm-scale > span {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  line-height: 0;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.aries-pane-doc-lm-scale > :is(.aries-pane-doc-lm-num, .aries-pane-doc-lm-sign) {
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.aries-pane-doc-lm-scale > .aries-pane-doc-lm-glyph {
+  transform: translateX(-50%);
+}
+
+.aries-pane-doc-lm-scale > .aries-pane-doc-lm-cur {
+  background: var(--aries-list-current-bg);
+}
+
+.aries-pane-doc-lm-scale > .aries-pane-doc-lm-hover {
+  background: var(--aries-list-hover-bg);
+}
+
+.aries-pane-doc-lm-scale > .aries-pane-doc-lm-hit {
+  pointer-events: auto;
+}
+
+.aries-pane-doc-lm-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.aries-pane-doc-lm-measure > * {
+  flex: none;
+}
+
+/* The packing reference: two fixed tracks inside the tile frame, one row unit tall. */
+.aries-pane-doc-lm-reference {
+  display: block;
+  width: calc(var(--pane-doc-wide, calc(2 * 340em / 12 + 12px)) - 2px);
+  height: var(--pane-doc-row);
+  line-height: normal;
+}
+
+.aries-pane-doc-lm-glyph-box {
+  display: inline-flex;
+  align-items: center;
+  line-height: 0;
+}
+
+/* Lines: band rules (top edge in the rule colour), mansion, quarter and sign
+ * dividers (left edge), each a box at its share, so they snap with the cells. */
+.aries-pane-doc-lm-scale > .aries-pane-doc-lm-rule {
+  left: 0;
+  right: 0;
+  box-sizing: border-box;
+  height: 0;
+  border-top: 1px solid var(--aries-list-rule-color);
+}
+
+.aries-pane-doc-lm-scale > .aries-pane-doc-lm-rule[data-edge="bottom"] {
+  bottom: 0;
+}
+
+.aries-pane-doc-lm-scale > .aries-pane-doc-lm-divider {
+  box-sizing: border-box;
+  width: 0;
+  border-left: 1px solid var(--aries-list-rule-color);
+}
+
+.aries-pane-doc-table.aries-pane-doc-lm-table {
+  margin-top: var(--aries-table-pane-group-gap);
+}
+
+.aries-pane-doc-table.aries-pane-doc-lm-table thead > tr {
+  height: var(--pane-doc-row);
+}
+
+.aries-pane-doc-lm tr.aries-pane-doc-lm-focus {
+  background: var(--aries-list-hover-bg);
+}
+
+/* A tile's content at its natural width (placer.ts reads it once for the
+ * tracks the tile takes; a drag never changes it). Every tile is laid out
+ * once, also off screen: its natural width decides its place. Fixed tracks
+ * never change a tile's width, so a drag lays out nothing inside one. */
+.aries-pane-doc-natural {
+  width: max-content;
+}
+
+/* A custom tile's width probe (Lunar mansions, Almuten chart): their constant width, no height. */
+.aries-pane-doc-natural-wide {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--pane-doc-wide);
+  height: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* The probe never widens the document where the tile is narrower (a narrow pane). */
+.aries-pane-doc-custom {
+  overflow-x: clip;
+}
+
 /* keep-all: CJK names ("天王星") are words too, not a break between every
  * character, so they reach the fit steps instead of absorbing the squeeze. */
 .aries-inspector-speculum-body-label {
@@ -2000,38 +3575,48 @@ html[data-theme-ready="pending"] body {
 /* Each coordinate column drops precision on its own (latitude, declination,
  * then longitude), so one step frees only the width the pane needs. Seconds
  * go before any minutes; the cell title keeps the full value. */
-.aries-inspector-speculum[data-lon-precision="minutes"] [data-speculum-angle="lon"] .aries-inspector-speculum-full-angle,
-.aries-inspector-speculum[data-lat-precision="minutes"] [data-speculum-angle="lat"] .aries-inspector-speculum-full-angle,
-.aries-inspector-speculum[data-ra-precision="minutes"] [data-speculum-angle="ra"] .aries-inspector-speculum-full-angle,
-.aries-inspector-speculum[data-decl-precision="minutes"] [data-speculum-angle="decl"] .aries-inspector-speculum-full-angle,
-.aries-inspector-speculum[data-lon-precision="degrees"] [data-speculum-angle="lon"] .aries-inspector-speculum-full-angle,
-.aries-inspector-speculum[data-lat-precision="degrees"] [data-speculum-angle="lat"] .aries-inspector-speculum-full-angle,
-.aries-inspector-speculum[data-ra-precision="degrees"] [data-speculum-angle="ra"] .aries-inspector-speculum-full-angle,
-.aries-inspector-speculum[data-decl-precision="degrees"] [data-speculum-angle="decl"] .aries-inspector-speculum-full-angle,
-.aries-inspector-speculum[data-lon-precision="degrees"] [data-speculum-angle="lon"] .aries-inspector-speculum-compact-angle,
-.aries-inspector-speculum[data-lat-precision="degrees"] [data-speculum-angle="lat"] .aries-inspector-speculum-compact-angle,
-.aries-inspector-speculum[data-ra-precision="degrees"] [data-speculum-angle="ra"] .aries-inspector-speculum-compact-angle,
-.aries-inspector-speculum[data-decl-precision="degrees"] [data-speculum-angle="decl"] .aries-inspector-speculum-compact-angle {
+:is(.aries-inspector-speculum, .aries-pane-item)[data-lon-precision="minutes"] [data-speculum-angle="lon"] .aries-inspector-speculum-full-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-lat-precision="minutes"] [data-speculum-angle="lat"] .aries-inspector-speculum-full-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-ra-precision="minutes"] [data-speculum-angle="ra"] .aries-inspector-speculum-full-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-decl-precision="minutes"] [data-speculum-angle="decl"] .aries-inspector-speculum-full-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-azm-precision="minutes"] [data-speculum-angle="azm"] .aries-inspector-speculum-full-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-elv-precision="minutes"] [data-speculum-angle="elv"] .aries-inspector-speculum-full-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-lon-precision="degrees"] [data-speculum-angle="lon"] .aries-inspector-speculum-full-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-lat-precision="degrees"] [data-speculum-angle="lat"] .aries-inspector-speculum-full-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-ra-precision="degrees"] [data-speculum-angle="ra"] .aries-inspector-speculum-full-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-decl-precision="degrees"] [data-speculum-angle="decl"] .aries-inspector-speculum-full-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-azm-precision="degrees"] [data-speculum-angle="azm"] .aries-inspector-speculum-full-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-elv-precision="degrees"] [data-speculum-angle="elv"] .aries-inspector-speculum-full-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-lon-precision="degrees"] [data-speculum-angle="lon"] .aries-inspector-speculum-compact-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-lat-precision="degrees"] [data-speculum-angle="lat"] .aries-inspector-speculum-compact-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-ra-precision="degrees"] [data-speculum-angle="ra"] .aries-inspector-speculum-compact-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-decl-precision="degrees"] [data-speculum-angle="decl"] .aries-inspector-speculum-compact-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-azm-precision="degrees"] [data-speculum-angle="azm"] .aries-inspector-speculum-compact-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-elv-precision="degrees"] [data-speculum-angle="elv"] .aries-inspector-speculum-compact-angle {
   display: none;
 }
 
-.aries-inspector-speculum[data-lon-precision="minutes"] [data-speculum-angle="lon"] .aries-inspector-speculum-compact-angle,
-.aries-inspector-speculum[data-lat-precision="minutes"] [data-speculum-angle="lat"] .aries-inspector-speculum-compact-angle,
-.aries-inspector-speculum[data-ra-precision="minutes"] [data-speculum-angle="ra"] .aries-inspector-speculum-compact-angle,
-.aries-inspector-speculum[data-decl-precision="minutes"] [data-speculum-angle="decl"] .aries-inspector-speculum-compact-angle,
-.aries-inspector-speculum[data-lon-precision="degrees"] [data-speculum-angle="lon"] .aries-inspector-speculum-degree-angle,
-.aries-inspector-speculum[data-lat-precision="degrees"] [data-speculum-angle="lat"] .aries-inspector-speculum-degree-angle,
-.aries-inspector-speculum[data-ra-precision="degrees"] [data-speculum-angle="ra"] .aries-inspector-speculum-degree-angle,
-.aries-inspector-speculum[data-decl-precision="degrees"] [data-speculum-angle="decl"] .aries-inspector-speculum-degree-angle {
+:is(.aries-inspector-speculum, .aries-pane-item)[data-lon-precision="minutes"] [data-speculum-angle="lon"] .aries-inspector-speculum-compact-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-lat-precision="minutes"] [data-speculum-angle="lat"] .aries-inspector-speculum-compact-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-ra-precision="minutes"] [data-speculum-angle="ra"] .aries-inspector-speculum-compact-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-decl-precision="minutes"] [data-speculum-angle="decl"] .aries-inspector-speculum-compact-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-azm-precision="minutes"] [data-speculum-angle="azm"] .aries-inspector-speculum-compact-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-elv-precision="minutes"] [data-speculum-angle="elv"] .aries-inspector-speculum-compact-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-lon-precision="degrees"] [data-speculum-angle="lon"] .aries-inspector-speculum-degree-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-lat-precision="degrees"] [data-speculum-angle="lat"] .aries-inspector-speculum-degree-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-ra-precision="degrees"] [data-speculum-angle="ra"] .aries-inspector-speculum-degree-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-decl-precision="degrees"] [data-speculum-angle="decl"] .aries-inspector-speculum-degree-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-azm-precision="degrees"] [data-speculum-angle="azm"] .aries-inspector-speculum-degree-angle,
+:is(.aries-inspector-speculum, .aries-pane-item)[data-elv-precision="degrees"] [data-speculum-angle="elv"] .aries-inspector-speculum-degree-angle {
   display: inline;
 }
 
 /* Daily speed drops its seconds like a coordinate column, before it may wrap. */
-.aries-inspector-speculum[data-speed-precision="minutes"] .aries-inspector-speculum-full-speed {
+:is(.aries-inspector-speculum, .aries-pane-item)[data-speed-precision="minutes"] .aries-inspector-speculum-full-speed {
   display: none;
 }
 
-.aries-inspector-speculum[data-speed-precision="minutes"] .aries-inspector-speculum-compact-speed {
+:is(.aries-inspector-speculum, .aries-pane-item)[data-speed-precision="minutes"] .aries-inspector-speculum-compact-speed {
   display: inline;
 }
 
@@ -2043,6 +3628,41 @@ html[data-theme-ready="pending"] body {
 .aries-inspector-speculum[data-wrap-speed="true"] .aries-inspector-speculum-wrapped-speed {
   display: inline;
   white-space: normal;
+}
+
+/* A speed word holds the width of the widest word its column can show (all
+ * of them stacked, invisible, under the shown one), so a body changing from
+ * "Slow" to "Normal" moves no other column. */
+.aries-speculum-speed-word {
+  display: inline-grid;
+  justify-items: end;
+  white-space: nowrap;
+}
+
+.aries-speculum-speed-word > * {
+  grid-area: 1 / 1;
+}
+
+.aries-speculum-speed-reserve {
+  visibility: hidden;
+}
+
+.aries-speculum-speed-reserve::before {
+  content: attr(data-word);
+}
+
+/* The first data step, right after headings: a word never takes width from
+ * other columns. The column keeps only its shortest word's width, and longer
+ * words ellipsize into it; the cell title keeps the full word. */
+:is(.aries-inspector-speculum, .aries-pane-item)[data-speed-words="compact"] .aries-speculum-speed-reserve:not([data-shortest]) {
+  display: none;
+}
+
+:is(.aries-inspector-speculum, .aries-pane-item)[data-speed-words="compact"] .aries-speculum-speed-word-text {
+  width: 0;
+  min-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 [data-aries-surface="overlay"] {
@@ -2140,11 +3760,29 @@ html[data-theme-ready="pending"] body {
     -webkit-user-select: text;
     user-select: text;
   }
+  /* Native <select> popups. Chromium on Windows (WebView2) paints the open
+   * list from the options' own colours and ignores color-scheme, so the
+   * selects' transparent background left light option text on a white list.
+   * macOS draws the list as a native menu and ignores these. */
+  :where(select) :where(option, optgroup) {
+    background-color: var(--popover);
+    color: var(--popover-foreground);
+  }
   html,
   body {
     height: 100%;
     min-height: 100%;
     background: #232428;
+  }
+  /* The app frame and the standalone chart picker are viewport-sized with
+   * their own inner scrollers: lock the root so a wheel/trackpad gesture at a
+   * scroller's end cannot rubber-band the document. `clip` (not `hidden`)
+   * keeps focus()/scrollIntoView from scrolling the document. Routes that
+   * scroll as a page (conference) have neither marker and are untouched.  */
+  html:has(.app-shell, [data-aries-surface="popover"]),
+  html:has(.app-shell, [data-aries-surface="popover"]) body {
+    overflow: clip;
+    overscroll-behavior: none;
   }
   body {
     @apply bg-background text-foreground;
@@ -2184,9 +3822,54 @@ html[data-theme-ready="pending"] body {
 .font-morinus-text {
   font-family: var(--morinus-font-text);
 }
+
+/* A table in the system monospace face (right-click, the Speculum first):
+ * every character one width, so its columns line up like a console table.
+ * Under a Hershey UI face the daemon's --aries-font-table-mono names the
+ * monospaced Hershey Simplex instead.
+ * Glyph runs keep AriesMorinus (they set their own face). */
+[data-table-font="mono"],
+[data-table-font="mono"] :is(table, th, td) {
+  font-family: var(--aries-font-table-mono);
+}
 }
 
 @layer components {
+  /* Graphic Ephemeris header controls: printed type on the plate, in the
+     header's face, size and ink (set from the plate geometry and palette);
+     no pill, fill or border. */
+  .aries-ephem-header-control {
+    appearance: none;
+    background: none;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    font: inherit;
+    font-size: var(--aries-ephemeris-header-font-size, 14px);
+    line-height: 1;
+    color: var(--ephem-header-ink, currentColor);
+    cursor: default;
+    display: inline-grid;
+    align-items: center;
+    text-underline-offset: 0.2em;
+    text-decoration-thickness: 1px;
+  }
+  .aries-ephem-header-control > svg {
+    width: 1em;
+    height: 1em;
+    color: var(--ephem-header-muted, currentColor);
+  }
+  .aries-ephem-header-control:hover:not(:disabled) > svg,
+  .aries-ephem-header-control[data-pressed] > svg {
+    color: var(--ephem-header-ink, currentColor);
+  }
+  .aries-ephem-header-control:disabled {
+    color: var(--ephem-header-muted, currentColor);
+  }
+  .aries-ephem-header-control:focus-visible {
+    outline: 1px solid var(--ephem-header-ink, currentColor);
+    outline-offset: 2px;
+  }
   .aries-list {
     --aries-list-font-size: var(--aries-list-font-size-standard);
     --aries-list-row-height: var(--aries-list-row-height-standard);
@@ -2310,12 +3993,16 @@ html[data-theme-ready="pending"] body {
    * thumb for unstyled parts and reserve a classic-width vertical gutter.
    * There a horizontal bar appears only on real overflow, which the table
    * fit policy rules out, and the Fluent overlay bar takes no width. */
-  :root:not([data-aries-os="windows"]) .aries-list-scroller::-webkit-scrollbar,
+  /* Styling any part also turns WebKit's vertical bar into an unpainted custom
+   * one (no thumb, an empty gutter). A list that cannot overflow sideways
+   * opts out with `aries-list-scroller--native` (x axis hidden instead)
+   * and keeps the native macOS overlay scrollbar. */
+  :root:not([data-aries-os="windows"]) .aries-list-scroller:not(.aries-list-scroller--native)::-webkit-scrollbar,
   :root:not([data-aries-os="windows"]) .aries-search-results-scroller::-webkit-scrollbar {
     height: 0;
   }
 
-  :root:not([data-aries-os="windows"]) .aries-list-scroller::-webkit-scrollbar:horizontal,
+  :root:not([data-aries-os="windows"]) .aries-list-scroller:not(.aries-list-scroller--native)::-webkit-scrollbar:horizontal,
   :root:not([data-aries-os="windows"]) .aries-search-results-scroller::-webkit-scrollbar:horizontal {
     display: none;
   }
@@ -2526,6 +4213,23 @@ html[data-theme-ready="pending"] body {
   pointer-events: none;
 }
 
+/* Drags write their live size as custom properties high in the tree (the
+ * sidebar sash on the app shell, the right pane's split, the bottom pane's
+ * column). Custom properties inherit, so every frame of a drag restyled every
+ * element below them: with the bottom pane's document open, thousands of
+ * table cells (about 120 ms a frame in WebKit). Nothing inside the bottom
+ * pane or the right pane (its lists: eclipses, transits, …) reads them, so
+ * each holds its own constant values and a drag stops at its edge (the
+ * bottom pane element itself still reads --bottom-pane-height; the right
+ * pane's grid track and sash sit outside the aside). */
+.aries-pane-doc,
+.aries-pane-corner-host,
+aside[data-right-pane-module] {
+  --sidebar-width: 0px;
+  --right-pane-width: 0px;
+  --bottom-pane-height: 0px;
+}
+
 /* While the sash is dragged, <html> carries data-sidebar-resizing (set
  * synchronously at pointer-down by sidebar-sash.tsx). Kill transitions
  * so the panel tracks the pointer 1:1 from the first frame — a React state flag
@@ -2581,7 +4285,9 @@ html[data-theme-ready="pending"] body {
   left: 50%;
   z-index: 70;
   display: inline-flex;
-  max-width: min(calc(100% - 24px), 560px);
+  /* The bar's own width, so « ‹ date › » fits beside Minute · Hour · Day;
+     the pane edge is the only cap. */
+  max-width: calc(100% - 24px);
   flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
@@ -2646,6 +4352,67 @@ html[data-theme-ready="pending"] body {
    one toolbar gap after the last toolbar box, top-aligned, and the same box —
    height, radius, fill and outline. Inner controls match the toolbar
    buttons: 1px border + 2px padding on each side. */
+/* In a surface's own control row (the Graphic Ephemeris header beside
+   Birth/Current): in flow, at that row's height and type size, never dragged. */
+.aries-mode-hint.aries-mode-hint--inline {
+  --aries-mode-hint-control-height: calc(var(--aries-ephemeris-header-font-size, 14px) * 1.5);
+  --aries-mode-hint-font-size: var(--aries-ephemeris-header-font-size, 14px);
+  position: relative;
+  left: auto;
+  top: auto;
+  bottom: auto;
+  z-index: auto;
+  max-width: none;
+  align-items: stretch;
+  gap: calc(var(--aries-ephemeris-header-font-size, 14px) * 0.9);
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+  transform: none;
+  cursor: default;
+}
+
+/* The Graphic Ephemeris header row's controls: the navbar's segments,
+   Birth/Current and the view-controls glyph, spaced by one gap, each with the
+   navbar's own rounded hover box at the control height; the glyph centred in
+   the band's square at the frame. */
+.aries-ephem-header-cells {
+  --aries-mode-hint-control-height: calc(var(--aries-ephemeris-header-font-size, 14px) * 1.5);
+  align-items: center;
+  gap: calc(var(--aries-ephemeris-header-font-size, 14px) * 0.9);
+}
+
+.aries-ephem-header-cells .aries-ephem-header-cell--square {
+  width: var(--aries-mode-hint-control-height);
+  padding: 0;
+  margin-right: calc((var(--ephem-header-band-px, 2em) - var(--aries-mode-hint-control-height)) / 2);
+}
+
+.aries-ephem-header-cells .aries-mode-hint-button:disabled {
+  border-color: transparent;
+  background: transparent;
+}
+
+/* Step groups take the row's height with no box of their own; their arrows
+   keep the navbar's hover boxes. */
+.aries-mode-hint--inline .aries-step-hint-group {
+  align-self: stretch;
+  height: auto;
+  border: 0;
+  border-radius: 0;
+  padding-inline: 0;
+}
+
+.aries-mode-hint--inline .aries-step-hints {
+  align-items: stretch;
+  gap: calc(var(--aries-ephemeris-header-font-size, 14px) * 0.9);
+}
+
+.aries-mode-hint--inline .aries-step-arrows {
+  height: var(--aries-mode-hint-control-height);
+}
+
 .aries-mode-hint--astrocart.aries-mode-hint--docked {
   --aries-mode-hint-bg: var(--aries-navbar-dock-bg);
   --aries-mode-hint-stroke: var(--aries-navbar-dock-border);
@@ -2875,8 +4642,133 @@ html[data-theme-ready="pending"] body {
   text-align: center;
 }
 
+/* The chevron bar's date field: plain text with a caret, sized by its own
+   text. A hidden copy (data-value) in the same grid cell sets the width.
+   No box on hover or focus; a rejected entry shows only as destructive text. */
+.aries-chart-date-field {
+  position: relative;
+  display: inline-grid;
+  flex: 0 0 auto;
+  height: 100%;
+}
+
+.aries-chart-date-field::after,
+.aries-chart-date-input {
+  grid-area: 1 / 1;
+  padding: 0 6px;
+  font-family: var(--aries-font-ui);
+  font-size: var(--aries-mode-hint-font-size);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.aries-chart-date-field::after {
+  content: attr(data-value) " ";
+  visibility: hidden;
+  white-space: pre;
+}
+
+.aries-chart-date-input,
+.aries-chart-date-input:hover,
+.aries-chart-date-input:focus,
+.aries-chart-date-input:focus-visible {
+  /* Out of flow, so the input's default width (about 20 characters in the
+     theme's font) never widens the field: the hidden copy alone sizes it. */
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  appearance: none;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  color: var(--aries-navbar-text);
+  text-align: center;
+  cursor: text;
+}
+
+.aries-chart-date-input[aria-invalid="true"] {
+  color: var(--aries-destructive);
+}
+
+/* In the titlebar the field takes the title's own type and colour. */
+/* In the title the hidden copy alone sizes the field and the input lies over
+   it, so the input's own default width never widens the centred title. */
+.aries-chart-date-field--title {
+  position: relative;
+  display: inline-block;
+  height: auto;
+  vertical-align: baseline;
+  /* The title's text runs ignore the pointer; the field takes it back. */
+  pointer-events: auto;
+}
+
+.aries-chart-date-field--title > .aries-chart-date-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Same type, digits and alignment as the title text it replaces, and no
+   extra space: double-clicking changes nothing but the caret. */
+.aries-chart-date-field--title::after,
+.aries-chart-date-field--title > .aries-chart-date-input,
+.aries-chart-date-field--title > .aries-chart-date-input:hover,
+.aries-chart-date-field--title > .aries-chart-date-input:focus {
+  padding: 0 1px 0 0;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  font-variant-numeric: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
+  text-align: left;
+  color: var(--aries-titlebar-text);
+}
+
+.aries-chart-date-field--title::after {
+  content: attr(data-value);
+  display: inline;
+}
+
 .aries-harmonic-value:hover,
+/* The step size field over a unit's name (double-click the name): the name
+   stays in the box, hidden, and sets its width; the field fills that box, so
+   the bar keeps its width while digits are typed. */
+.aries-step-size-entry {
+  position: relative;
+}
+
+.aries-step-size-reserve {
+  visibility: hidden;
+}
+
+.aries-step-size-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  border: 1px solid transparent;
+  border-radius: var(--aries-radius-control);
+  appearance: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--aries-navbar-text);
+  font-family: var(--aries-font-ui);
+  font-size: var(--aries-mode-hint-font-size);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  padding: 0;
+  text-align: center;
+}
+
 .aries-harmonic-value:focus-visible,
+.aries-step-size-input:focus,
 .aries-harmonic-input:focus {
   border-color: var(--aries-navbar-border);
   background: var(--aries-navbar-hover-bg);
@@ -2939,6 +4831,43 @@ html[data-theme-ready="pending"] body {
   font-size: var(--aries-font-size-small);
   font-weight: 400;
   line-height: 1;
+}
+
+/* A vertical scroll pane (windows, dialogs, menus, lists) never scrolls
+ * sideways: overflow-y alone computes overflow-x to auto, so a stray pixel of
+ * width or a trackpad swipe would shift the whole pane. Panes that genuinely
+ * scroll both ways say so with overflow-auto or an explicit overflow-x class. */
+/* Tables are calm: their scrollers never rubber-band or hand a scroll on to
+ * the page, either axis (table-fit-policy, "Table chrome"). */
+.aries-pane-scroller,
+.aries-list-scroller,
+[data-flow-scroller] {
+  overscroll-behavior: none;
+}
+
+/* An event row that just landed (a chart dropped into Events) lights up once,
+ * like the chart tab that takes dragged events (event-row-drag.tsx flash). */
+@keyframes aries-event-landed {
+  from { background-color: color-mix(in oklab, var(--primary) 25%, transparent); }
+  to { background-color: transparent; }
+}
+
+[data-event-landed] {
+  animation: aries-event-landed 420ms ease-out;
+}
+
+/* Native scrollbar list (see the scrollbar rules above): rows never overflow
+ * sideways, and the list's window anchors its own scroll position. */
+.aries-list-scroller--native {
+  overflow-x: hidden;
+  overflow-anchor: none;
+}
+
+.overflow-y-auto:not(.overflow-x-auto, .overflow-x-scroll, .overflow-x-visible),
+.overflow-y-scroll:not(.overflow-x-auto, .overflow-x-scroll, .overflow-x-visible),
+.aries-mobile-menu-sheet {
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
 }
 
 [data-settings-surface] [data-slot="tabs-trigger"] {
@@ -3080,7 +5009,7 @@ html[data-theme-ready="pending"] body {
   font-family: var(--aries-font-ui);
   font-size: var(--aries-spotlight-font-size);
   font-weight: 400;
-  line-height: 1.15;
+  line-height: calc(1.15 * var(--aries-font-face-leading));
 }
 
 .aries-ambient-spotlight-secondary {
@@ -3089,7 +5018,7 @@ html[data-theme-ready="pending"] body {
   font-family: var(--aries-font-ui);
   font-size: var(--aries-spotlight-secondary-font-size);
   font-weight: 400;
-  line-height: 1.15;
+  line-height: calc(1.15 * var(--aries-font-face-leading));
 }
 
 .aries-ambient-spotlight-kind {
@@ -3808,7 +5737,7 @@ html[data-aries-mobile] [data-aries-surface="inspector"] > button:first-child {
 .aries-web-splash__label {
   font-size: var(--aries-font-size-reading, 14px);
   color: var(--aries-text-muted);
-  letter-spacing: 0.02em;
+  letter-spacing: calc(0.02em + var(--aries-font-face-tracking));
 }
 
 .aries-web-splash__track {
@@ -3862,4 +5791,39 @@ html[data-aries-mobile] [data-aries-surface="inspector"] > button:first-child {
   50% {
     opacity: 1;
   }
+}
+
+/* Running text in the UI face (per-typeface setting, lib/typeface-text.ts):
+   tracking and word spacing inherit from the body and add to the tracking-* utilities; leading scales the body, the
+   text-size and leading-* utilities and reading prose (the
+   leading-[--aries-font-line-height-reading] utility). Rows and chrome with a
+   literal line height (leading-none, line-height: 1 or normal) keep it. At the
+   shipped values every rule reproduces the plain value.  */
+body {
+  letter-spacing: var(--aries-font-face-tracking);
+  word-spacing: var(--aries-font-face-word-spacing);
+  line-height: calc(1.5 * var(--aries-font-face-leading));
+  --text-xs--line-height: calc(1 / 0.75 * var(--aries-font-face-leading));
+  --text-sm--line-height: calc(1.25 / 0.875 * var(--aries-font-face-leading));
+  --text-base--line-height: calc(1.5 * var(--aries-font-face-leading));
+  --text-lg--line-height: calc(1.75 / 1.125 * var(--aries-font-face-leading));
+  --text-xl--line-height: calc(1.75 / 1.25 * var(--aries-font-face-leading));
+  /* The leading-* and tracking-* utilities (Inspector rows, titles, cards). */
+  --leading-tight: calc(1.25 * var(--aries-font-face-leading));
+  --leading-snug: calc(1.375 * var(--aries-font-face-leading));
+  --leading-normal: calc(1.5 * var(--aries-font-face-leading));
+  --leading-relaxed: calc(1.625 * var(--aries-font-face-leading));
+  --tracking-tight: calc(-0.025em + var(--aries-font-face-tracking));
+  --tracking-normal: var(--aries-font-face-tracking);
+  --tracking-wide: calc(0.025em + var(--aries-font-face-tracking));
+}
+/* Form controls do not inherit word spacing by default. */
+button,
+input,
+select,
+textarea {
+  word-spacing: inherit;
+}
+body .leading-\[var\(--aries-font-line-height-reading\)\] {
+  line-height: calc(var(--aries-font-line-height-reading) * var(--aries-font-face-leading));
 }

@@ -5,7 +5,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { defineConfig } from 'vite';
 
-const assetVersion = '20261109-shell-escape';
+const assetVersion = '20261125-typography';
 const nodeModulesMarker = '/node_modules/';
 
 function packageRootForModule(moduleId) {

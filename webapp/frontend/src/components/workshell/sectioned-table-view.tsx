@@ -5,16 +5,20 @@
 
 import * as React from "react";
 
-import type { GenericTableColumn, GenericTablePayload, GenericTableSection, InspectorSpeculumPrecision } from "@/lib/daemon/client";
+import type { GenericTableColumn, GenericTablePayload, GenericTableRow, GenericTableSection, InspectorSpeculumPrecision } from "@/lib/daemon/client";
 import { observeInspectorSpeculumFit } from "@/lib/inspector-speculum-layout";
 import { LIST_ROLE_CLASSES } from "@/lib/list-tokens";
 import { semanticChartColor } from "@/lib/theme/semantic-color";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n/i18n";
 import { CellView, alignClass } from "./generic-table-view";
-import { InspectorSpeculumAngle, InspectorSpeculumSpeed } from "./speculum-table-cells";
+import { InspectorSpeculumAngle, InspectorSpeculumSpeed, SpeculumSpeedWords } from "./speculum-table-cells";
 import { tableCellText } from "./table-text-export";
 import { ColumnResizeHandle, useResizableTableColumns } from "./resizable-table-columns";
+import { FlowTable, LONG_WORD, useFitBands } from "./flow-table";
+import { PaneTextFlow, type PaneTable, type PaneTableRenderers } from "./pane-text-flow";
+import { SpeculumPaneTable } from "./speculum-pane-table";
+import { SYMBOL_FONT_CSS } from "@/lib/chart/symbol-font";
 
 // Channel 4 of the custom-table migration contract: multi-section wx
 // pages (midpointswnd.py:44-87 panel array; almutens, positions, misc, munpos,
@@ -25,24 +29,46 @@ export function SectionedTableView({
   payload,
   precision,
   speculum,
+  pane = false,
   onBindingChange,
 }: {
   payload: GenericTablePayload;
   precision: InspectorSpeculumPrecision;
   speculum: boolean;
+  /** The bottom table pane: its text-table flow (pane-text-flow.tsx). */
+  pane?: boolean;
   onBindingChange?: (binding: Record<string, unknown>) => Promise<void>;
 }) {
   const sections = payload.sections ?? [];
   const topical = asTopicalCapability(payload.capabilities);
+  if (pane) {
+    return (
+      <div className="flex min-h-0 min-w-0 flex-initial flex-col">
+        {topical && onBindingChange ? (
+          <TopicSelector topical={topical} onBindingChange={onBindingChange} />
+        ) : null}
+        {speculum ? (
+          // The Speculum steps with its chart: a plain table that only paints.
+          <SpeculumSpeedWords words={payload.speculum?.speedWords}>
+            <SpeculumPaneTable payload={payload} precision={precision} renderHeading={(column) => <ColumnHeader column={column} />} />
+          </SpeculumSpeedWords>
+        ) : (
+          <PaneSections payload={payload} precision={precision} />
+        )}
+      </div>
+    );
+  }
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {topical && onBindingChange ? (
         <TopicSelector topical={topical} onBindingChange={onBindingChange} />
       ) : null}
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-[var(--aries-pane-content-padding)]">
-        <div className={cn("gap-[var(--aries-pane-content-padding)]", speculum ? "flex w-full max-w-full flex-col" : "flex flex-wrap items-start")}>
+      <div data-flow-scroller className="min-h-0 min-w-0 flex-1 overflow-y-auto p-[var(--aries-pane-content-padding)]">
+        <div className={cn("gap-[var(--aries-pane-content-padding)]", speculum ? "flex w-full max-w-full flex-col" : "flex min-w-0 flex-wrap items-start")}>
           {sections.map((section) => speculum ? (
-            <SpeculumSection key={section.id} section={section} precision={precision} />
+            <SpeculumSpeedWords key={section.id} words={payload.speculum?.speedWords}>
+              <SpeculumSection section={section} precision={precision} />
+            </SpeculumSpeedWords>
           ) : (
             <SectionPanel key={section.id} section={section} unavailable={payload.unavailable} precision={precision} />
           ))}
@@ -59,21 +85,76 @@ export function SectionedTableView({
   );
 }
 
+/** A section's rows in the daemon's groups (row `meta.group`), in row order:
+ * the pane sets its group gap between them. Rows without one are one group. */
+function rowGroups(sectionId: string, rows: readonly GenericTableRow[]): PaneTable["groups"] {
+  const groups: { id: string; rows: GenericTableRow[] }[] = [];
+  for (const row of rows) {
+    const id = `${sectionId}:${String(row.meta?.group ?? "rows")}`;
+    const last = groups[groups.length - 1];
+    if (last?.id === id) last.rows.push(row);
+    else groups.push({ id, rows: [row] });
+  }
+  return groups.length ? groups : [{ id: sectionId, rows: [] }];
+}
+
+/** The bottom pane's sections: sections with the same columns are one table
+ * with row groups (Midpoints), others flow side by side. The Speculum has its
+ * own plain table (speculum-pane-table.tsx). */
+function PaneSections({ payload, precision }: {
+  payload: GenericTablePayload;
+  precision: InspectorSpeculumPrecision;
+}) {
+  const tables = React.useMemo<PaneTable[]>(() => {
+    const sections = payload.sections ?? [];
+    const signatures = new Set(sections.map((section) => section.columns.map((column) => column.id).join("|")));
+    if (signatures.size === 1) {
+      return [{
+        id: "groups",
+        columns: sections[0].columns,
+        groups: sections.map((section) => ({ id: section.id, title: section.title, rows: section.rows })),
+      }];
+    }
+    return sections.map((section) => ({
+      id: section.id,
+      title: section.title,
+      columns: section.columns,
+      groups: rowGroups(section.id, section.rows),
+    }));
+  }, [payload.sections]);
+  const renderers: PaneTableRenderers = { heading: (column) => <ColumnHeader column={column} /> };
+  const first = payload.sections?.[0]?.rows[0]?.cells[0] ?? payload.rows[0]?.cells[0];
+  return (
+    <PaneTextFlow
+      tables={tables}
+      notes={payload.notes}
+      message={payload.unavailable ? tableCellText(first).trim() || payload.notes?.[0] : undefined}
+      precision={precision}
+      renderers={renderers}
+    />
+  );
+}
+
 // Topic combobox for the topical almuten — wx AlmutenTopicalsFrame.namescb
 // lists almutens.topicals.names and re-renders the grid for the chosen index
 // (almutentopicalsframe.py:21-27,74-82). Selecting posts the topic binding,
 // which the daemon round-trips and refetches.
-function TopicSelector({
+export function TopicSelector({
   topical,
   onBindingChange,
+  inline = false,
 }: {
   topical: TopicalCapability;
   onBindingChange: (binding: Record<string, unknown>) => Promise<void>;
+  /** In a tile's title band (bottom-pane document): no band of its own. */
+  inline?: boolean;
 }) {
   const t = useT();
   const [pending, setPending] = React.useState(false);
   return (
-    <div className="flex shrink-0 items-center gap-[var(--aries-pane-control-gap-y)] border-b border-[color:var(--aries-border-subtle)] bg-background px-[var(--aries-pane-header-compact-padding-x)] py-[var(--aries-pane-header-padding-y)]">
+    <div className={inline
+      ? "flex shrink-0 items-center gap-[var(--aries-pane-control-gap-y)]"
+      : "flex shrink-0 items-center gap-[var(--aries-pane-control-gap-y)] border-b border-[color:var(--aries-border-subtle)] bg-background px-[var(--aries-pane-header-compact-padding-x)] py-[var(--aries-pane-header-padding-y)]"}>
       <label
         className="text-[length:var(--aries-font-size-small)] text-[color:var(--aries-text-muted)]"
         htmlFor="almuten-topic"
@@ -114,77 +195,21 @@ function SectionPanel({
   // wx draws every panel's header box even when its rows are all filtered
   // out (midpointswnd.py:179-186), so an empty section still shows headers.
   const hasHeaderLabels = section.columns.some((column) => column.label || column.headerGlyph);
-  const columnIds = React.useMemo(
-    () => section.columns.map((column) => column.id),
-    [section.columns],
-  );
-  const tableResize = useResizableTableColumns({
-    storageKey: `sectioned:${section.id}`,
-    columnIds,
-  });
   return (
-    <div className="min-w-0">
-      {section.title ? (
+    <FlowTable
+      title={section.title ? (
         <div className="mb-1 text-[length:var(--aries-font-size-small)] font-medium text-[color:var(--aries-text-muted)]">
           {section.title}
         </div>
-      ) : null}
-      <table
-        className={cn(LIST_ROLE_CLASSES.standard, "border-collapse", tableResize.tableClassName)}
-        style={tableResize.tableStyle}
-      >
-        {tableResize.colGroup}
-        {hasHeaderLabels ? (
-          <thead>
-            <tr>
-              {section.columns.map((column) => (
-                <th
-                  key={column.id}
-                  className={cn(
-                    "aries-list-head-cell relative border-b bg-background font-medium",
-                    alignClass(column.align),
-                  )}
-                >
-                  <ColumnHeader column={column} />
-                  <ColumnResizeHandle
-                    columnId={column.id}
-                    getResizeHandleProps={tableResize.getResizeHandleProps}
-                  />
-                </th>
-              ))}
-            </tr>
-          </thead>
-        ) : null}
-        <tbody>
-          {section.rows.map((row) => (
-            <tr
-              key={row.id}
-              className={cn(
-                "aries-list-row border-b border-x-0 border-t-0",
-                row.current && "aries-list-row--current",
-                row.emphasis === "strong" && "font-semibold",
-              )}
-            >
-              {section.columns.map((column, index) => (
-                <td
-                  key={`${row.id}:${column.id}`}
-                  className={cn(
-                    "aries-list-cell align-middle",
-                    alignClass(row.cells[index]?.align ?? column.align),
-                    unavailable && "text-[color:var(--aries-text-muted)]",
-                  )}
-                >
-                  <CellView
-                    cell={row.cells[index]}
-                    precision={precision}
-                  />
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+      ) : undefined}
+      columns={section.columns}
+      rows={section.rows}
+      precision={precision}
+      storageKey={`sectioned:${section.id}`}
+      showHeader={hasHeaderLabels}
+      unavailable={unavailable}
+      renderHeading={(column) => <span className="aries-inspector-speculum-heading"><ColumnHeader column={column} /></span>}
+    />
   );
 }
 
@@ -194,36 +219,16 @@ function SpeculumSection({ section, precision }: {
   section: GenericTableSection;
   precision: InspectorSpeculumPrecision;
 }) {
-  const [breaks, setBreaks] = React.useState<ReadonlyMap<number, number>>(() => new Map());
-  const columnCount = section.columns.length;
-  const fullSize = Math.max(1, columnCount - 1);
-  let bandSize = fullSize;
-  while (bandSize > 1 && breaks.has(bandSize)) bandSize = Math.ceil(bandSize / 2);
-
-  const handleFit = React.useCallback((available: number, required: number) => {
-    if (available <= 0) return;
-    const split = bandSize > 1 && required > available + 0.5;
-    if (!split && bandSize === fullSize) return;
-    setBreaks((current) => {
-      const restore = [...current].filter(([, width]) => available + 0.5 >= width);
-      const update = split && required > (current.get(bandSize) ?? 0);
-      if (!restore.length && !update) return current;
-      const next = new Map(current);
-      for (const [size] of restore) next.delete(size);
-      if (update) next.set(bandSize, required);
-      return next;
-    });
-  }, [bandSize, fullSize]);
-
-  const bands = [];
-  for (let start = 1; start < columnCount; start += bandSize) {
-    const indexes = [0, ...Array.from({ length: Math.min(bandSize, columnCount - start) }, (_, offset) => start + offset)];
-    bands.push(<SpeculumBand key={indexes.join(":")} section={section} indexes={indexes} precision={precision}
-      onFit={handleFit} continued={bandSize < columnCount - 1} />);
-  }
+  const { bands: bandIndexes, onFit: handleFit, continued } = useFitBands(section.columns.length);
+  const bands = bandIndexes.map((indexes) => (
+    <SpeculumBand key={indexes.join(":")} section={section} indexes={indexes} precision={precision}
+      onFit={handleFit} continued={continued} />
+  ));
   return (
-    <div className="flex w-full min-w-0 max-w-full flex-col gap-[var(--aries-pane-content-padding)]">
-      {section.title ? <div className="text-[length:var(--aries-font-size-small)] font-medium text-muted-foreground">{section.title}</div> : null}
+    // No title heading between the sections: the section
+    // gap sets them apart; the title names the group for assistive technology.
+    <div role={section.title ? "group" : undefined} aria-label={section.title || undefined}
+      className="flex w-full min-w-0 max-w-full flex-col gap-[var(--aries-pane-content-padding)]">
       {bands}
     </div>
   );
@@ -274,7 +279,7 @@ function SpeculumBand({ section, indexes, precision, onFit, continued }: {
               const column = section.columns[index];
               const cell = row.cells[index];
               const full = tableCellText(cell, { preserveAngleSeconds: true });
-              const longName = column.id === "body" && /\p{L}{8,}|[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}ー]{6,}/u.test(full);
+              const longName = column.id === "body" && LONG_WORD.test(full);
               return <td key={column.id} title={full || undefined} aria-label={full || undefined}
                 className={cn("aries-list-cell align-middle", alignClass(cell?.align ?? column.align), column.id !== "body" && "whitespace-nowrap tabular-nums")}>
                 {column.id === "body" ? (
@@ -300,7 +305,7 @@ function ColumnHeader({ column }: { column: GenericTableColumn }) {
     return (
       <span
         style={{
-          fontFamily: "'AriesMorinus'",
+          fontFamily: SYMBOL_FONT_CSS,
           color: semanticChartColor(column.colorRole, column.colorHex),
         }}
       >
@@ -311,12 +316,12 @@ function ColumnHeader({ column }: { column: GenericTableColumn }) {
   return <>{column.label}</>;
 }
 
-type TopicalCapability = {
+export type TopicalCapability = {
   topic: number;
   topics: { id: number; label: string }[];
 };
 
-function asTopicalCapability(capabilities?: Record<string, unknown>): TopicalCapability | null {
+export function asTopicalCapability(capabilities?: Record<string, unknown>): TopicalCapability | null {
   const raw = capabilities?.almutenTopical;
   if (!raw || typeof raw !== "object") return null;
   const record = raw as Record<string, unknown>;

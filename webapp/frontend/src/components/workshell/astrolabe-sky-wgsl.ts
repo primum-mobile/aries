@@ -13,10 +13,12 @@
  */
 
 /** Float words of `Sky` as the renderer writes them (astrolabe-sky-gpu.ts). */
+import { MILLER_POLE } from "./astrolabe-miller-projection";
+
 export const SKY_UNIFORM = {
   sunDir: 0, haze: 3, ext0: 4, ozone: 7, lat: 8, viewR: 10, beta: 11, camC: 12, sunMu: 13,
   expK: 14, expMax: 15, expScale: 16, edge: 17, diffuse: 18, bloomNorm: 19, origin: 20, texel: 22,
-  dst: 24, block: 26, polar: 27, first: 28,
+  dst: 24, block: 26, polar: 27, first: 28, miller: 29,
 } as const;
 /** Bytes of one `Sky` block. */
 export const SKY_UNIFORM_BYTES = 128;
@@ -44,6 +46,7 @@ struct Sky {
   block: f32,         // composite: plate units per dot
   polar: u32,         // polar azimuthal equidistant plate, else stereographic
   first: u32,         // diffusion: the first downsample, which clamps fireflies
+  miller: u32,        // rectangular horizon panorama
 }
 
 @group(0) @binding(0) var<uniform> sky: Sky;
@@ -303,6 +306,12 @@ fn horizonMu() -> f32 { return -cos(sky.beta); }
 // Sky direction of a plate point. The polar plate ends at the south pole
 // (r = 2); points beyond it, outside every plate, stay on it.
 fn plateDir(p0: vec2<f32>) -> vec3<f32> {
+  if (sky.miller != 0u) {
+    let azimuth = PI * (1.0 + p0.x / sky.edge);
+    let altitude = atan(sinh(-p0.y / sky.edge * ${MILLER_POLE})) / 0.8;
+    let ca = cos(altitude);
+    return vec3<f32>(sin(azimuth) * ca, cos(azimuth) * ca, sin(altitude));
+  }
   var p = p0;
   if (sky.polar != 0u) { p *= min(1.0, 2.0 / max(length(p), 1e-6)); }
   return normalize(horizonVector(plateSphere(p, sky.polar != 0u), sky.lat));
@@ -447,7 +456,7 @@ fn fsComposite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
   let gain = clamp(pow(0.3 / max(light / 16.0, 1e-4), 0.5), 0.4, 1.25);
   let diffused = textureSampleLevel(bloom, lin, p / (2.0 * sky.edge) + 0.5, 0.0).rgb / sky.bloomNorm;
   let c = mix(radiance(dir, pixAng), diffused, sky.diffuse) * gain;
-  let inside = select(0.0, 1.0, dot(p, p) <= sky.edge * sky.edge);
+  let inside = select(0.0, 1.0, sky.miller != 0u || dot(p, p) <= sky.edge * sky.edge);
   return vec4<f32>(srgb(1.0 - exp(-max(c, vec3<f32>(0.0)))), inside);
 }
 `;

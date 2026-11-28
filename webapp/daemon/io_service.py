@@ -26,6 +26,7 @@ import horfileio
 import note_storage
 import sfcht_import
 from webapp.daemon.chart_service import chart_snapshot_service
+from webapp.daemon import collection_tree
 from webapp.daemon import notes_service
 from webapp.frontend.scripts import export_chart_json
 
@@ -102,6 +103,7 @@ class IoService:
         title: str | None = None,
         document_id: str | None = None,
         page_format: str | None = None,
+        page_orientation: str | None = None,
     ) -> dict[str, Any]:
         """Write a chart painted by the production web renderer.
 
@@ -133,6 +135,7 @@ class IoService:
                 actual_height,
                 title=title,
                 page_format=page_format,
+                page_orientation=page_orientation,
             )
         size = destination.stat().st_size
         if size <= 0:
@@ -156,6 +159,7 @@ class IoService:
         document_id: str | None = None,
         filename: str | None = None,
         page_format: str | None = None,
+        page_orientation: str | None = None,
     ) -> dict[str, Any]:
         requested_kind = str(kind or "pdf").lower().strip()
         if requested_kind not in ("pdf", "png"):
@@ -171,6 +175,7 @@ class IoService:
                 title=title,
                 document_id=document_id,
                 page_format=page_format,
+                page_orientation=page_orientation,
             )
             data = Path(str(summary["path"])).read_bytes()
         return {
@@ -214,6 +219,7 @@ class IoService:
         *,
         title: str | None = None,
         page_format: str | None = None,
+        page_orientation: str | None = None,
     ) -> None:
         try:
             from io import BytesIO
@@ -226,7 +232,11 @@ class IoService:
         # Portrait ISO page. Margins are the same fraction of each edge, so the
         # printable area keeps the page's 1:sqrt(2) shape that the renderer
         # paints (`chart-export-renderer.ts` PDF size) and A3 is A4 enlarged.
+        # A surface may ask for the landscape sheet (the Graphic Ephemeris
+        # plate); the printable area then keeps the landscape sqrt(2):1 shape.
         page = pagesizes.A3 if str(page_format or "").upper() == "A3" else pagesizes.A4
+        if str(page_orientation or "").lower() == "landscape":
+            page = pagesizes.landscape(page)
         margin_x = page[0] * IoService.PDF_PAGE_MARGIN_FRACTION
         margin_y = page[1] * IoService.PDF_PAGE_MARGIN_FRACTION
 
@@ -698,6 +708,9 @@ class IoService:
                 if path.is_file():
                     archive.write(path, f"{self.LIBRARY_ROOT}/{path.name}")
                     collections.append(path.name)
+            tree_file = collection_tree.tree_path(root)
+            if tree_file.is_file():
+                archive.write(tree_file, f"{self.LIBRARY_ROOT}/{collection_tree.TREE_FILE_NAME}")
             notes_root = root / "Notes"
             if notes_root.is_dir():
                 for path in sorted(notes_root.rglob("*")):
@@ -752,6 +765,7 @@ class IoService:
         errors: list[dict[str, str]] = []
         collections: list[Path] = []
         notes_restored = 0
+        imported_tree: dict[str, str] = {}
         with zipfile.ZipFile(source) as archive:
             try:
                 manifest = json.loads(archive.read(self.LIBRARY_MANIFEST).decode("utf-8"))
@@ -768,6 +782,11 @@ class IoService:
                 if rel is None:
                     continue
                 target = root.joinpath(*rel.parts)
+                if len(rel.parts) == 1 and rel.name == collection_tree.TREE_FILE_NAME:
+                    imported_tree = collection_tree.parse_tree_text(
+                        archive.read(info).decode("utf-8", errors="replace")
+                    )
+                    continue
                 if len(rel.parts) == 1 and rel.suffix.lower() == ".jsonl":
                     try:
                         added, skipped = self._merge_library_collection(archive.read(info), target)
@@ -783,6 +802,8 @@ class IoService:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(archive.read(info))
                     notes_restored += 1
+        if imported_tree:
+            collection_tree.merge_import(root, imported_tree)
         summary = self._summary(
             kind="library",
             selected_paths=[source],

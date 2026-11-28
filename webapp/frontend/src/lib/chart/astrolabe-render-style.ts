@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Max Lange
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { DEFAULT_SYMBOL_FONT } from "./symbol-font";
+
 export const ASTROLABE_RENDER_STYLE_SCHEMA_VERSION = 3 as const;
 
 export type AstrolabeStyleRevision = string | number;
@@ -91,10 +93,8 @@ export type AstrolabeRenderTokens = {
   bodyCullScale: number;
   collisionMarginScale: number;
   collisionIterations: number;
-  collisionMinDelta: number;
-  collisionTieDelta: number;
-  collisionPushScale: number;
-  collisionMoveScale: number;
+  collisionStickyScale: number;
+  collisionLabelFade: number;
   sunSphereScale: number;
   circleLabelFontDivisor: number;
   circleLabelOffsetX: number;
@@ -120,6 +120,10 @@ export type AstrolabeRenderTokens = {
   zoomStarCap: number;
   zoomStarLabelExponent: number;
   zoomStarLabelCap: number;
+  zoomStrokeExponent: number;
+  zoomStrokeCap: number;
+  zoomGrabExponent: number;
+  zoomGrabCap: number;
   notchHalfLength: number;
   notchZoomExponent: number;
   notchZoomCap: number;
@@ -225,10 +229,10 @@ export const ASTROLABE_RENDER_TOKEN_SPECS: Readonly<AstrolabeRenderTokenSpecs> =
   bodyCullScale: ["--aries-astrolabe-body-cull-scale", 1.1],
   collisionMarginScale: ["--aries-astrolabe-collision-margin-scale", 0.15],
   collisionIterations: ["--aries-astrolabe-collision-iterations", 40],
-  collisionMinDelta: ["--aries-astrolabe-collision-min-delta", 0.5],
-  collisionTieDelta: ["--aries-astrolabe-collision-tie-delta", 1],
-  collisionPushScale: ["--aries-astrolabe-collision-push-scale", 0.5],
-  collisionMoveScale: ["--aries-astrolabe-collision-move-scale", 0.5],
+  // Fraction of a label's height a held label slot may be intruded on.
+  collisionStickyScale: ["--aries-astrolabe-collision-sticky-scale", 0.3],
+  // Most a frame or angle label fades where body markers and labels cover it.
+  collisionLabelFade: ["--aries-astrolabe-collision-label-fade", 0.5],
   sunSphereScale: ["--aries-astrolabe-sun-sphere-scale", 1.5],
   circleLabelFontDivisor: ["--aries-astrolabe-circle-label-font-divisor", 36],
   circleLabelOffsetX: ["--aries-astrolabe-circle-label-offset-x", 4],
@@ -258,6 +262,14 @@ export const ASTROLABE_RENDER_TOKEN_SPECS: Readonly<AstrolabeRenderTokenSpecs> =
   zoomStarCap: ["--aries-astrolabe-zoom-star-cap", 1.6],
   zoomStarLabelExponent: ["--aries-astrolabe-zoom-star-label-exponent", 0.12],
   zoomStarLabelCap: ["--aries-astrolabe-zoom-star-label-cap", 1.3],
+  // Line weight (and dash lengths) under zoom: barely heavier at 2x, about
+  // 1.45x at the deepest zoom. The fixed Miller frame keeps its fitted width.
+  zoomStrokeExponent: ["--aries-astrolabe-zoom-stroke-exponent", 0.15],
+  zoomStrokeCap: ["--aries-astrolabe-zoom-stroke-cap", 1.5],
+  // Rete grab tolerance (CSS px) under zoom, on every plate: never below the
+  // fitted plate's, 2x wider at 4x zoom, at most 2.5x.
+  zoomGrabExponent: ["--aries-astrolabe-zoom-grab-exponent", 0.5],
+  zoomGrabCap: ["--aries-astrolabe-zoom-grab-cap", 2.5],
   notchHalfLength: ["--aries-astrolabe-notch-half-length", 5],
   notchZoomExponent: ["--aries-astrolabe-notch-zoom-exponent", 0.3],
   notchZoomCap: ["--aries-astrolabe-notch-zoom-cap", 1.8],
@@ -478,6 +490,8 @@ export interface AstrolabeRenderStyle {
     glyph: Readonly<{ exponent: number; cap: number }>;
     star: Readonly<{ exponent: number; cap: number }>;
     starLabel: Readonly<{ exponent: number; cap: number }>;
+    stroke: Readonly<{ exponent: number; cap: number }>;
+    grab: Readonly<{ exponent: number; cap: number }>;
     notch: Readonly<{ halfLength: number; exponent: number; cap: number; rampStart: number; rampEnd: number; widthScale: number }>;
     disk: Readonly<{ threshold: number; fillOpacity: number; outlineOpacity: number }>;
     angle: Readonly<{ tickScale: number; labelScale: number }>;
@@ -486,10 +500,8 @@ export interface AstrolabeRenderStyle {
   readonly collision: Readonly<{
     marginScale: number;
     iterations: number;
-    minDelta: number;
-    tieDelta: number;
-    pushScale: number;
-    moveScale: number;
+    stickyScale: number;
+    labelFade: number;
   }>;
 }
 
@@ -520,6 +532,8 @@ const POSITIVE_TOKEN_KEYS = new Set<keyof AstrolabeRenderTokens>([
   "zoomGlyphCap",
   "zoomStarCap",
   "zoomStarLabelCap",
+  "zoomStrokeCap",
+  "zoomGrabCap",
   "notchZoomCap",
 ]);
 
@@ -565,7 +579,6 @@ export function resolveAstrolabeRenderPalette(
 }
 
 const DEFAULT_UI_FONT = "'FreeSans', ui-sans-serif, system-ui, sans-serif";
-const DEFAULT_SYMBOL_FONT = '"AriesMorinus"';
 const DEFAULT_REVISION = "astrolabe-render-style-v3";
 
 export type AstrolabeRenderStyleInput = {
@@ -668,6 +681,8 @@ export function createAstrolabeRenderStyle({
       glyph: { exponent: tokens.zoomGlyphExponent, cap: tokens.zoomGlyphCap },
       star: { exponent: tokens.zoomStarExponent, cap: tokens.zoomStarCap },
       starLabel: { exponent: tokens.zoomStarLabelExponent, cap: tokens.zoomStarLabelCap },
+      stroke: { exponent: tokens.zoomStrokeExponent, cap: Math.max(1, tokens.zoomStrokeCap) },
+      grab: { exponent: tokens.zoomGrabExponent, cap: Math.max(1, tokens.zoomGrabCap) },
       notch: {
         halfLength: tokens.notchHalfLength,
         exponent: tokens.notchZoomExponent,
@@ -691,10 +706,8 @@ export function createAstrolabeRenderStyle({
     collision: {
       marginScale: tokens.collisionMarginScale,
       iterations: tokens.collisionIterations,
-      minDelta: tokens.collisionMinDelta,
-      tieDelta: tokens.collisionTieDelta,
-      pushScale: tokens.collisionPushScale,
-      moveScale: tokens.collisionMoveScale,
+      stickyScale: tokens.collisionStickyScale,
+      labelFade: tokens.collisionLabelFade,
     },
   }) as AstrolabeRenderStyle;
 }
@@ -725,19 +738,63 @@ export function markAstrolabePlanetGlyphSize(canvas: HTMLCanvasElement, px: numb
   }
 }
 
-export type AstrolabeStrokeWidths = Readonly<{ fine: number; medium: number; main: number }>;
+type AstrolabeDashes = AstrolabeRenderStyle["strokes"]["dashes"];
 
-/** Smooth CSS-pixel stroke hierarchy: etched plate, rete, then structural rim. */
+export type AstrolabeStrokeWidths = Readonly<{
+  fine: number;
+  medium: number;
+  main: number;
+  /** Sphere and disk outlines. */
+  outline: number;
+  /** Dash patterns lengthened with the line weight, so dotted lines keep their look. */
+  dashes: AstrolabeDashes;
+}>;
+
+/** Line-weight growth under zoom: 1 at the fitted plate, then a gentle,
+ * capped power of the zoom (geometry itself follows the full zoom). */
+export function astrolabeStrokeZoom(style: AstrolabeRenderStyle, k = 1): number {
+  const zoom = Math.max(1, Number.isFinite(k) ? k : 1);
+  const { exponent, cap } = style.zoom.stroke;
+  return Math.max(1, Math.min(cap, Math.pow(zoom, exponent)));
+}
+
+/** Rete grab tolerance growth under zoom, shared by all three plates: 1 at
+ * the fitted plate and never less, so a zoomed rete is at least as easy to
+ * take hold of in CSS px as the fitted one. */
+export function astrolabeGrabZoom(style: AstrolabeRenderStyle, k = 1): number {
+  const zoom = Math.max(1, Number.isFinite(k) ? k : 1);
+  const { exponent, cap } = style.zoom.grab;
+  return Math.max(1, Math.min(cap, Math.pow(zoom, exponent)));
+}
+
+export function scaleAstrolabeDash<T extends readonly number[]>(dash: T, factor: number): T {
+  return (factor === 1 ? dash : dash.map((value) => value * factor)) as unknown as T;
+}
+
+/** Smooth CSS-pixel stroke hierarchy: etched plate, rete, then structural rim.
+ * `zoom` is the plate's zoom; leave it at 1 for chrome that does not zoom. */
 export function resolveAstrolabeStrokeWidths(
   style: AstrolabeRenderStyle,
   size: number,
+  zoom = 1,
 ): AstrolabeStrokeWidths {
+  const factor = astrolabeStrokeZoom(style, zoom);
   const width = (minimum: number, divisor: number) => (
-    Math.round(Math.max(minimum, size / divisor) * 100) / 100
+    Math.round(Math.max(minimum, size / divisor) * 100) / 100 * factor
   );
+  const { dashes } = style.strokes;
   return deepFreeze({
     fine: width(style.strokes.fine.min, style.strokes.fine.divisor),
     medium: width(style.strokes.medium.min, style.strokes.medium.divisor),
     main: width(style.strokes.main.min, style.strokes.main.divisor),
+    outline: style.strokes.sphereOutlineWidth * factor,
+    dashes: factor === 1 ? dashes : {
+      tropic: scaleAstrolabeDash(dashes.tropic, factor),
+      equator: scaleAstrolabeDash(dashes.equator, factor),
+      regio: scaleAstrolabeDash(dashes.regio, factor),
+      meridian: scaleAstrolabeDash(dashes.meridian, factor),
+      capricorn: scaleAstrolabeDash(dashes.capricorn, factor),
+      connector: scaleAstrolabeDash(dashes.connector, factor),
+    },
   });
 }

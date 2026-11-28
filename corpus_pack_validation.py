@@ -183,7 +183,7 @@ _SOURCE_NOTE_RULE_OWNER_ROLES = frozenset({
     'owned_fragment', 'duplicate_alias', 'cross_reference',
 })
 _SOURCE_NOTE_TOKEN_RE = re.compile(r'^[a-z][a-z0-9_]{0,127}$')
-_SEMANTIC_FIELDS = corpus_semantics.SEMANTIC_ALLOWED_VALUES
+_SEMANTIC_FIELDS = corpus_semantics.PACK_SEMANTIC_ALLOWED_VALUES
 
 _CONTEXT_OPTION_KEY_RE = re.compile(r'^[a-z][a-z0-9_]{0,63}$')
 _CONTEXT_OPTION_VALUE_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$')

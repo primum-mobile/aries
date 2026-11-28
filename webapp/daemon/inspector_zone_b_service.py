@@ -241,6 +241,16 @@ class InspectorZoneBService:
                 ring_index=ring_index,
                 at_jd=at_jd,
             )
+            if inspector_service.region_unsupported_reason(
+                chrt, partner_chart, kind, object_id, chart_role,
+            ) is not None:
+                # Birth time unknown: an unsupported point (angle, Lot,
+                # house) has no passage, the same empty result as no section.
+                return {
+                    "region": {"kind": kind, "object_id": object_id},
+                    "packId": pack_id,
+                    "section": None,
+                }
             region = inspector_service.build_region(
                 chrt,
                 partner_chart,

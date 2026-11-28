@@ -7,7 +7,7 @@ import { formatTableDegrees } from "@/lib/table/angle-precision";
 import { TablePrecisionChoices, useTablePrecision } from "./table-precision-menu";
 import * as React from "react";
 
-import { ArrowDown, ArrowUp, Clipboard, ListFilter, Search, Settings2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Clipboard, ListFilter, RotateCcw, Search, Settings2, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -72,6 +72,7 @@ import {
 } from "@/lib/daemon/client";
 import {
   coerceDateConvention,
+  dateConventionPlaceholder,
   formatIsoDateDisplay,
   parseDateDisplayInput,
   type DateConvention,
@@ -102,6 +103,7 @@ import {
 } from "./list-column-layout";
 import { ColumnResizeHandle, useResizableTableColumns } from "./resizable-table-columns";
 import { useEdgeExtend } from "./stitched-list-harness";
+import { SYMBOL_FONT_CSS } from "@/lib/chart/symbol-font";
 
 type SearchForm = {
   fromDate: string;
@@ -181,7 +183,6 @@ const SEARCH_VIRTUAL_OVERSCAN_ROWS = 12;
 const SEARCH_VIRTUAL_SCROLL_SYNC_EVENT = "aries:search-virtual-scroll-sync";
 const SEARCH_INITIAL_MIN_ROWS = 96;
 const SEARCH_EDGE_MIN_ROWS = 48;
-const SEARCH_RETAINED_LUNATION_ORB = 15;
 const SEARCH_LUNAR_TECHNIQUES = new Set(["lunations", "eclipses"]);
 const SEARCH_NON_ASPECT_TECHNIQUES = new Set(["heliacal_phases"]);
 
@@ -265,6 +266,20 @@ export function TransitSearchView(props: TransitSearchViewProps) {
     () => getCachedListPayload<TransitSearchCacheEntry>(TRANSIT_SEARCH_CACHE, catalogContextKey),
     [catalogContextKey],
   );
+  // Chart layers (modern planets, Chiron, Vertex) shape only the Transit
+  // Calendar preset. A wheel writes them as display options, which never bump
+  // the retained-data revision; a square chart writes its own presentation.
+  // Both feed this key, refreshed by the effect after runTransitCalendar.
+  const displayOptionsSeq = useDaemonWorkspaceStore((state) => state.lastOptionsChange?.seq ?? 0);
+  const chartLayerKey = React.useMemo(() => {
+    const rootId = radixPaneOwner(searchDocuments, documentId);
+    const doc = searchDocuments.find((item) => item.documentId === documentId)
+      ?? searchDocuments.find((item) => item.documentId === rootId);
+    const presentation = doc?.chartPresentation;
+    return JSON.stringify([
+      displayOptionsSeq, presentation?.chartDrawing ?? null, presentation?.squareLayerOverrides ?? {},
+    ]);
+  }, [displayOptionsSeq, searchDocuments, documentId]);
   const optionsSeq = useTransitSearchOptionsSeq(cachedForContext?.optionsSeq ?? 0);
   const initialCache = React.useMemo(
     () => cachedForContext?.optionsSeq === optionsSeq ? cachedForContext : null,
@@ -923,6 +938,21 @@ export function TransitSearchView(props: TransitSearchViewProps) {
     if (!filter) return partObjects;
     return partObjects.filter((obj) => obj.label.toLowerCase().includes(filter));
   }, [form?.partFilter, partObjects]);
+  // Deselect all / Default act on the ordinary points; asteroid and fixed-star
+  // families keep their picks and have their own group actions.
+  const promittorSectionIds = React.useMemo(
+    () => promittors.filter((obj) => !searchFamilyOf(obj)).map((obj) => obj.id),
+    [promittors],
+  );
+  const builtinSectionIds = React.useMemo(
+    () => builtinSignificators.filter((obj) => !searchFamilyOf(obj)).map((obj) => obj.id),
+    [builtinSignificators],
+  );
+  const createdSectionIds = React.useMemo(() => createdSignificators.map((obj) => obj.id), [createdSignificators]);
+  const promittorSection = sectionSelection(form?.promittorIds ?? [], promittorSectionIds, catalog?.presets.promittors.listDefault ?? []);
+  const builtinSection = sectionSelection(form?.significatorIds ?? [], builtinSectionIds, catalog?.presets.significators.listDefault ?? []);
+  const createdSection = sectionSelection(form?.significatorIds ?? [], createdSectionIds, []);
+  const partSection = sectionSelection(form?.significatorIds ?? [], catalog?.partIds ?? [], []);
 
   const layoutPreset = useListLayoutPreset();
   const searchRowHeight = useListRowHeight("dense");
@@ -1005,37 +1035,6 @@ export function TransitSearchView(props: TransitSearchViewProps) {
     saveSettings(next);
   }, [form, prepareObjectFilterChange, saveSettings]);
 
-  const toggleFixedStarSignificators = React.useCallback(() => {
-    if (!catalog || !form) return;
-    const fixedStarIds = catalog.presets.significators.fixedStars;
-    const selected = new Set(form.significatorIds);
-    const remove = fixedStarIds.length > 0 && fixedStarIds.every((id) => selected.has(id));
-    for (const id of fixedStarIds) {
-      if (remove) selected.delete(id);
-      else selected.add(id);
-    }
-    const next = { ...form, significatorIds: [...selected] };
-    prepareObjectFilterChange();
-    setForm(next);
-    saveSettings(next);
-  }, [catalog, form, prepareObjectFilterChange, saveSettings]);
-
-  const toggleAsteroids = React.useCallback((role: "promittorIds" | "significatorIds") => {
-    if (!catalog || !form) return;
-    const ids = catalog.objects.filter((obj) => obj.id.startsWith("asteroid:") &&
-      (role === "promittorIds" ? obj.canPromittor : obj.canSignificator)).map((obj) => obj.id);
-    const selected = new Set(form[role]);
-    const remove = ids.every((id) => selected.has(id));
-    for (const id of ids) {
-      if (remove) selected.delete(id);
-      else selected.add(id);
-    }
-    const next = { ...form, [role]: [...selected] };
-    prepareObjectFilterChange();
-    setForm(next);
-    saveSettings(next);
-  }, [catalog, form, prepareObjectFilterChange, saveSettings]);
-
   const changePartFilter = React.useCallback((partFilter: string) => {
     if (!form) return;
     const next = { ...form, partFilter };
@@ -1088,19 +1087,13 @@ export function TransitSearchView(props: TransitSearchViewProps) {
 
   const runDateRangeSearch = React.useCallback(
     (fromDate: string, toDate: string) => {
+      if (!form) return;
       prepareObjectFilterChange();
-      setForm((prev) => {
-        if (!prev) return prev;
-        const next = {
-          ...prev,
-          fromDate,
-          toDate,
-        };
-        if (canRunSearch(next)) refreshRetainedSearch(next);
-        return next;
-      });
+      const next = { ...form, fromDate, toDate };
+      setForm(next);
+      if (canRunSearch(next)) refreshRetainedSearch(next);
     },
-    [prepareObjectFilterChange, refreshRetainedSearch],
+    [form, prepareObjectFilterChange, refreshRetainedSearch],
   );
 
   const runYearSearch = React.useCallback(
@@ -1109,13 +1102,72 @@ export function TransitSearchView(props: TransitSearchViewProps) {
   );
 
   const runThisMonthSearch = React.useCallback(() => {
-    const today = new Date();
-    const year = today.getFullYear();
-    const month = today.getMonth();
-    const fromDate = isoDate(year, month + 1, 1);
-    const toDate = isoDate(year, month + 1, new Date(year, month + 1, 0).getDate());
+    const { fromDate, toDate } = searchMonthRange(new Date());
     runDateRangeSearch(fromDate, toDate);
   }, [runDateRangeSearch]);
+
+  const runTransitCalendar = React.useCallback(() => {
+    if (!form || !catalog?.presets.transitCalendar?.length) return;
+    const next: SearchForm = {
+      ...form,
+      ...searchMonthRange(new Date()),
+      techniques: ["mundane_weather"],
+      promittorIds: catalog.presets.transitCalendar,
+      significatorIds: catalog.presets.transitCalendar,
+      aspects: catalog.presets.aspects.major,
+      includeSignChanges: false,
+      promittorMotion: "",
+      significatorMotion: "",
+      moonPhase: "",
+      partFilter: "",
+    };
+    prepareObjectFilterChange();
+    setForm(next);
+    refreshRetainedSearch(next);
+  }, [catalog, form, prepareObjectFilterChange, refreshRetainedSearch]);
+
+  // A chart layer change swaps in the new Transit Calendar preset without
+  // touching coverage or rows. A list showing the old preset reruns with the
+  // new one, quietly, over its resident rows.
+  const catalogLayerKeyRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (catalogLoading || !catalog) return;
+    if (catalogLayerKeyRef.current === null && !initialCache) {
+      catalogLayerKeyRef.current = chartLayerKey;
+      return;
+    }
+    if (catalogLayerKeyRef.current === chartLayerKey) return;
+    catalogLayerKeyRef.current = chartLayerKey;
+    const controller = new AbortController();
+    const promise = contextMode
+      ? fetchTransitSearchContextCatalog({ documentId, significatorId, chartRole, customPoints }, controller.signal)
+      : fetchTransitSearchCatalog(documentId, controller.signal);
+    promise
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        const previous = catalogRef.current?.presets.transitCalendar ?? [];
+        const preset = data.presets.transitCalendar ?? [];
+        if (sameIds(previous, preset)) return;
+        const patched = catalogRef.current
+          ? { ...catalogRef.current, presets: { ...catalogRef.current.presets, transitCalendar: preset } }
+          : data;
+        catalogRef.current = patched;
+        setCatalog(patched);
+        const current = formRef.current;
+        if (current && preset.length
+            && sameIds(current.promittorIds, previous) && sameIds(current.significatorIds, previous)) {
+          const next: SearchForm = { ...current, promittorIds: preset, significatorIds: preset };
+          prepareObjectFilterChange();
+          setForm(next);
+          refreshRetainedSearch(next);
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) console.error("[search-chart-layers]", err);
+      });
+    return () => controller.abort();
+  }, [catalog, catalogLoading, chartLayerKey, chartRole, contextMode, customPoints, documentId,
+    initialCache, prepareObjectFilterChange, refreshRetainedSearch, significatorId]);
 
   const runThisYearSearch = React.useCallback(() => {
     const year = new Date().getFullYear();
@@ -1185,14 +1237,51 @@ export function TransitSearchView(props: TransitSearchViewProps) {
       ...form,
       fromDate: catalog.defaults.fromDate,
       toDate: catalog.defaults.toDate,
-      promittorIds: catalog.presets.promittors.standard,
-      significatorIds: catalog.presets.significators.standard,
+      promittorIds: catalog.presets.promittors.listDefault,
+      significatorIds: catalog.presets.significators.listDefault,
       aspects: catalog.presets.aspects.major,
       includeSignChanges: false,
       promittorMotion: "",
       significatorMotion: "",
       moonPhase: "",
       lunationOrb: 3,
+      partFilter: "",
+    };
+    prepareObjectFilterChange();
+    setForm(next);
+    saveSettings(next);
+  }, [catalog, form, prepareObjectFilterChange, saveSettings]);
+
+  /** Replaces one section's picks and keeps every other section's. */
+  const replaceSectionSelection = React.useCallback(
+    (key: SelectionKey, sectionIds: readonly string[], nextIds: readonly string[]) => {
+      if (!form) return;
+      const section = new Set(sectionIds);
+      setSelected(key, uniqueIds([
+        ...form[key].filter((id) => !section.has(id)),
+        ...nextIds.filter((id) => section.has(id)),
+      ]));
+    },
+    [form, setSelected],
+  );
+
+  const filtersAtDefault = Boolean(catalog && form)
+    && sameIdSet(form?.promittorIds ?? [], catalog?.presets.promittors.listDefault ?? [])
+    && sameIdSet(form?.significatorIds ?? [], catalog?.presets.significators.listDefault ?? [])
+    && sameIdSet(form?.aspects ?? [], catalog?.presets.aspects.major ?? [])
+    && !form?.promittorMotion && !form?.significatorMotion && !form?.moonPhase && !form?.partFilter;
+
+  /** Reset filters: points, aspects and motion back to the defaults; dates stay. */
+  const resetFilters = React.useCallback(() => {
+    if (!catalog || !form) return;
+    const next: SearchForm = {
+      ...form,
+      promittorIds: catalog.presets.promittors.listDefault,
+      significatorIds: catalog.presets.significators.listDefault,
+      aspects: catalog.presets.aspects.major,
+      promittorMotion: "",
+      significatorMotion: "",
+      moonPhase: "",
       partFilter: "",
     };
     prepareObjectFilterChange();
@@ -1281,7 +1370,11 @@ export function TransitSearchView(props: TransitSearchViewProps) {
           }
           startedSessionId = initial.sessionId;
           currentSearchSessionRef.current = initial.sessionId;
-          await followTransitSearchProgress(initial, controller.signal, applyProgress);
+          const final = await followTransitSearchProgress(initial, controller.signal, applyProgress);
+          if (controller.signal.aborted || searchRequestSeqRef.current !== requestSeq || final.cancelled) return;
+          if (final.truncated || !final.cursor?.coverageTo || final.cursor.coverageTo < nextFrom) {
+            throw new Error(t("search.searchFailed"));
+          }
         })
         .catch((err) => {
           if ((err as { name?: string }).name === "AbortError" || searchRequestSeqRef.current !== requestSeq) return;
@@ -1344,21 +1437,29 @@ export function TransitSearchView(props: TransitSearchViewProps) {
     );
     scroller.dispatchEvent(new Event(SEARCH_VIRTUAL_SCROLL_SYNC_EVENT));
   }, [searchRowHeight, sortedRows]);
+  const canExtendForward = Boolean(
+    activeRangeStream?.coverageTo
+    && form
+    && datesReady
+    && canRunSearch(form)
+    && !searchLoading
+    && !error
+    && activeRangeStream.coverageTo < form.toDate
+    && !activeRangeStream.exhaustedNext,
+  );
+  // Finish a range that fits in a single seed even when its first rows fill
+  // the viewport. Longer searches still load additional dates at the edge.
+  const shouldFinishShortRange = Boolean(canExtendForward && form
+    && searchSeedRange(form.fromDate, form.toDate)?.toDate === form.toDate);
+  React.useEffect(() => {
+    if (shouldFinishShortRange) extendRange("next");
+  }, [edgeCheckNonce, extendRange, shouldFinishShortRange]);
   useEdgeExtend({
     scrollerRef: searchScrollerRef,
     rowCount: sortedRows.length,
     thresholdPx: searchRowHeight * 6,
     canExtendBackward: false,
-    canExtendForward: Boolean(
-      activeRangeStream
-      && form
-      && datesReady
-      && canRunSearch(form)
-      && !searchLoading
-      && !error
-      && activeRangeStream.coverageTo < form.toDate
-      && !activeRangeStream.exhaustedNext
-    ),
+    canExtendForward: canExtendForward && !shouldFinishShortRange,
     onExtend: extendRange,
     recheckToken: edgeCheckNonce,
     fillViewport: true,
@@ -1411,7 +1512,7 @@ export function TransitSearchView(props: TransitSearchViewProps) {
         documentId,
         action,
         row.openDatetime,
-        null,
+        row.technique === "converse_transits" ? null : row.eventJd,
         null,
         null,
         showRadix,
@@ -1479,7 +1580,11 @@ export function TransitSearchView(props: TransitSearchViewProps) {
     ? catalog.initialSignificatorGlyphFont
     : "morinus";
   const seedLabel = catalog.initialSignificatorLabel || paneSeedLabel;
-  const filterGroups = (
+  // Docked at the bottom the rail reads left to right: setup (Techniques,
+  // Aspects), From, then To and its families, in three independent columns
+  // when wide; narrower, setup becomes a shared top row and From | To sit side
+  // by side below it. Docked right everything stacks in that order.
+  const filterSetup = (
     <>
       <TechniqueGroup
         techniques={techniques}
@@ -1499,38 +1604,44 @@ export function TransitSearchView(props: TransitSearchViewProps) {
         onClear={() => setSelected("aspects", catalog.presets.aspects.clear)}
         onLunationOrbChange={changeLunationOrb}
       />
+    </>
+  );
+  const filterFrom = (
+    <>
       <SelectionGroup
         title={t("search.fromPoints")}
         selected={form.promittorIds}
         items={promittors}
-        compact
         motionFilter={form.promittorMotion}
         moonPhase={form.moonPhase}
         onMotionFilterChange={(value) => changeMotionFilter("promittorMotion", value)}
         onMoonPhaseChange={changeMoonPhase}
         onToggle={togglePromittor}
+        onReplaceFamily={(ids, next) => replaceSectionSelection("promittorIds", ids, next)}
         actions={[
-          [t("search.all"), () => setSelected("promittorIds", catalog.presets.promittors.all)],
-          [t("search.planets"), () => setSelected("promittorIds", catalog.presets.promittors.planets)],
-          [t("search.core7"), () => setSelected("promittorIds", catalog.presets.promittors.core7)],
-          [t("chartmenu.asteroids"), () => toggleAsteroids("promittorIds")],
-          [t("search.clear"), () => setSelected("promittorIds", catalog.presets.promittors.clear)],
+          { label: t("listFilters.deselectAll"), disabled: promittorSection.noneSelected,
+            onClick: () => replaceSectionSelection("promittorIds", promittorSectionIds, []) },
+          { label: t("listFilters.default"), disabled: promittorSection.isDefault,
+            onClick: () => replaceSectionSelection("promittorIds", promittorSectionIds, promittorSection.defaults) },
         ]}
       />
+    </>
+  );
+  const filterTargets = (
+    <>
       <SelectionGroup
         title={t("search.toPoints")}
         selected={form.significatorIds}
         items={builtinSignificators}
-        compact
         motionFilter={form.significatorMotion}
         onMotionFilterChange={(value) => changeMotionFilter("significatorMotion", value)}
         onToggle={(id, checked) => toggleSelected("significatorIds", id, checked)}
+        onReplaceFamily={(ids, next) => replaceSectionSelection("significatorIds", ids, next)}
         actions={[
-          [t("search.builtins"), () => setSelected("significatorIds", catalog.presets.significators.builtins)],
-          [t("search.planets"), () => setSelected("significatorIds", catalog.presets.significators.planets)],
-          [t("table.fixed_stars"), toggleFixedStarSignificators],
-          [t("chartmenu.asteroids"), () => toggleAsteroids("significatorIds")],
-          [t("search.clear"), () => setSelected("significatorIds", catalog.presets.significators.clear)],
+          { label: t("listFilters.deselectAll"), disabled: builtinSection.noneSelected,
+            onClick: () => replaceSectionSelection("significatorIds", builtinSectionIds, []) },
+          { label: t("listFilters.default"), disabled: builtinSection.isDefault,
+            onClick: () => replaceSectionSelection("significatorIds", builtinSectionIds, builtinSection.defaults) },
         ]}
       />
       {createdSignificators.length > 0 ? (
@@ -1538,21 +1649,12 @@ export function TransitSearchView(props: TransitSearchViewProps) {
           title={t("search.createdPoints")}
           selected={form.significatorIds}
           items={createdSignificators}
-          compact
-          onToggle={(id, checked) => toggleSelected("significatorIds", id, checked)}
+            onToggle={(id, checked) => toggleSelected("significatorIds", id, checked)}
           actions={[
-            [
-              t("search.all"),
-              () => setSelected("significatorIds", uniqueIds([...form.significatorIds, ...createdSignificators.map((obj) => obj.id)])),
-            ],
-            [
-              t("search.clear"),
-              () =>
-                setSelected(
-                  "significatorIds",
-                  form.significatorIds.filter((id) => !createdSignificators.some((obj) => obj.id === id)),
-                ),
-            ],
+            { label: t("listFilters.deselectAll"), disabled: createdSection.noneSelected,
+              onClick: () => replaceSectionSelection("significatorIds", createdSectionIds, []) },
+            { label: t("listFilters.selectAll"), disabled: createdSection.allSelected,
+              onClick: () => replaceSectionSelection("significatorIds", createdSectionIds, createdSectionIds) },
           ]}
         />
       ) : null}
@@ -1561,17 +1663,15 @@ export function TransitSearchView(props: TransitSearchViewProps) {
           title={t("search.arabicParts")}
           selected={form.significatorIds}
           items={filteredPartObjects}
-          compact
+          wideRows
           filterValue={form.partFilter}
           onFilterChange={changePartFilter}
           onToggle={(id, checked) => toggleSelected("significatorIds", id, checked)}
           actions={[
-            [t("search.all"), () => setSelected("significatorIds", uniqueIds([...form.significatorIds, ...catalog.partIds]))],
-            [t("search.clear"), () =>
-              setSelected(
-                "significatorIds",
-                form.significatorIds.filter((id) => !catalog.partIds.includes(id)),
-              )],
+            { label: t("listFilters.deselectAll"), disabled: partSection.noneSelected,
+              onClick: () => replaceSectionSelection("significatorIds", catalog.partIds, []) },
+            { label: t("listFilters.selectAll"), disabled: partSection.allSelected,
+              onClick: () => replaceSectionSelection("significatorIds", catalog.partIds, catalog.partIds) },
           ]}
         />
       ) : null}
@@ -1581,13 +1681,24 @@ export function TransitSearchView(props: TransitSearchViewProps) {
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-background">
       <div className="grid gap-[var(--aries-control-gap)] border-b border-border px-[var(--aries-pane-header-compact-padding-x)] py-[var(--aries-pane-header-padding-y)]">
-        <div className="flex items-center justify-between gap-[var(--aries-control-gap)]">
+        <div className="flex flex-wrap items-center justify-between gap-[var(--aries-control-gap)]">
           <div className="aries-search-panel-heading break-words text-sm">
             {radixName || sourceName || catalog.sourceName}
           </div>
-          {searchLoading ? <span className="shrink-0 aries-list-secondary-text text-muted-foreground">
-            <LoadingLabel label={t("search.searching")} />
-          </span> : null}
+          <div className="ml-auto flex items-center gap-[var(--aries-control-gap)]">
+            {searchLoading ? <span className="shrink-0 aries-list-secondary-text text-muted-foreground">
+              <LoadingLabel label={t("search.searching")} />
+            </span> : null}
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={!catalog.presets.transitCalendar?.length}
+              onClick={runTransitCalendar}
+            >
+              {t("search.transitCalendar")}
+            </Button>
+          </div>
         </div>
         <div className="flex min-w-0 items-end gap-[var(--aries-control-gap)]">
           {onClose ? (
@@ -1695,6 +1806,18 @@ export function TransitSearchView(props: TransitSearchViewProps) {
               onClick={() => setFiltersOpen((open) => !open)}
             >
               <ListFilter className="size-[var(--aries-control-icon-size)]" />
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              aria-label={t("listFilters.resetFilters")}
+              title={t("listFilters.resetFilters")}
+              className="px-[var(--aries-control-gap)]"
+              disabled={filtersAtDefault}
+              onClick={resetFilters}
+            >
+              <RotateCcw className="size-[var(--aries-control-icon-size)]" />
             </Button>
             <DropdownMenu>
               <DropdownMenuTrigger
@@ -1848,13 +1971,22 @@ export function TransitSearchView(props: TransitSearchViewProps) {
                       <X className="size-[var(--aries-control-icon-size)]" />
                     </Button>
                   </div>
-                  <div
-                    className={cn(
-                      "min-h-0 flex-1 items-start gap-[var(--aries-pane-content-padding)] overflow-auto px-[var(--aries-pane-header-compact-padding-x)] pb-[var(--aries-pane-title-gap)]",
-                      filtersDock === "bottom" ? "grid grid-cols-2" : "flex flex-col",
+                  <div className="min-h-0 flex-1 overflow-auto px-[var(--aries-pane-header-compact-padding-x)] pb-[var(--aries-pane-title-gap)]">
+                    {filtersDock === "bottom" ? (
+                      <div className="@container">
+                        <div className={SEARCH_FILTER_BOTTOM_GRID}>
+                          <div className={SEARCH_FILTER_SETUP}>{filterSetup}</div>
+                          <div className={SEARCH_FILTER_COLUMN}>{filterFrom}</div>
+                          <div className={SEARCH_FILTER_COLUMN}>{filterTargets}</div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className={SEARCH_FILTER_COLUMN}>
+                        {filterSetup}
+                        {filterFrom}
+                        {filterTargets}
+                      </div>
                     )}
-                  >
-                    {filterGroups}
                   </div>
                 </div>
               </ResizablePanel>
@@ -2263,7 +2395,7 @@ function DateField({
         type="text"
         inputMode="numeric"
         value={draft}
-        placeholder={convention === "dmy" ? "DD.MM.YYYY" : "YYYY-MM-DD"}
+        placeholder={dateConventionPlaceholder(convention)}
         onChange={(event) => {
           const nextDraft = event.currentTarget.value;
           setDraft(nextDraft);
@@ -2286,7 +2418,6 @@ function SelectionGroup({
   title,
   selected,
   items,
-  compact,
   motionFilter,
   moonPhase,
   onMotionFilterChange,
@@ -2294,12 +2425,13 @@ function SelectionGroup({
   filterValue,
   onFilterChange,
   onToggle,
+  onReplaceFamily,
   actions,
+  wideRows = false,
 }: {
   title: string;
   selected: string[];
   items: TransitSearchObject[];
-  compact?: boolean;
   motionFilter?: TransitSearchMotionFilter;
   moonPhase?: MoonPhaseFilter;
   onMotionFilterChange?: (value: TransitSearchMotionFilter) => void;
@@ -2307,23 +2439,60 @@ function SelectionGroup({
   filterValue?: string;
   onFilterChange?: (value: string) => void;
   onToggle: (id: string, checked: boolean) => void;
-  actions: Array<[string, () => void]>;
+  /** Replaces one family's picks (asteroids, fixed stars) and keeps the rest. */
+  onReplaceFamily?: (familyIds: string[], nextIds: string[]) => void;
+  actions: readonly SectionAction[];
+  /** Long names (Arabic Parts) flow in wider columns. */
+  wideRows?: boolean;
 }) {
   const t = useT();
   const selectedSet = React.useMemo(() => new Set(selected), [selected]);
-  const groupedItems = React.useMemo(
-    () => items.map((object) => ({
-      object,
-      group: object.id.startsWith("asteroid:") ? 1 : object.family === "fixed_star" ? 2 : 0,
-    })).sort((left, right) => left.group - right.group),
-    [items],
-  );
+  const { ordinary, cusps, families } = React.useMemo(() => {
+    const ordinaryItems: TransitSearchObject[] = [];
+    const cuspItems: TransitSearchObject[] = [];
+    const familyItems = new Map<SearchFamilyId, TransitSearchObject[]>();
+    for (const object of items) {
+      const family = searchFamilyOf(object);
+      if (family) familyItems.set(family, [...(familyItems.get(family) ?? []), object]);
+      else if (object.family === "house_cusp" && onReplaceFamily) cuspItems.push(object);
+      else ordinaryItems.push(object);
+    }
+    return {
+      ordinary: ordinaryItems,
+      cusps: cuspItems,
+      families: SEARCH_FAMILIES.filter((family) => familyItems.has(family))
+        .map((family) => [family, familyItems.get(family) ?? []] as const),
+    };
+  }, [items, onReplaceFamily]);
+  const sectionCount = ordinary.length + cusps.length;
+  const sectionPicked = ordinary.filter((obj) => selectedSet.has(obj.id)).length
+    + cusps.filter((obj) => selectedSet.has(obj.id)).length;
+  const renderRow = (obj: TransitSearchObject) => {
+    const moonPhaseRow = obj.id === "planet:moon" && onMoonPhaseChange;
+    return (
+      <CheckRow
+        key={obj.id}
+        checked={selectedSet.has(obj.id)}
+        label={obj.label}
+        glyph={obj.glyph}
+        glyphFont={obj.glyphFont}
+        marker={obj.displayMarker}
+        segments={obj.displaySegments}
+        className={moonPhaseRow ? "@min-[18rem]:col-span-2" : undefined}
+        inlineControl={moonPhaseRow ? (
+          <MoonPhaseToggle value={moonPhase ?? ""} onChange={onMoonPhaseChange} />
+        ) : null}
+        onChange={(checked) => onToggle(obj.id, checked)}
+      />
+    );
+  };
+  const rowGrid = wideRows ? SEARCH_WIDE_POINT_GRID : SEARCH_POINT_GRID;
   return (
-    <section className="grid gap-[var(--aries-form-field-gap)]">
+    <section className={SEARCH_FILTER_SECTION}>
       <GroupHeader
         title={title}
-        selected={items.filter((obj) => selectedSet.has(obj.id)).length}
-        total={items.length}
+        selected={sectionPicked}
+        total={sectionCount}
         actions={actions}
         headingControl={
           onMotionFilterChange ? (
@@ -2334,41 +2503,118 @@ function SelectionGroup({
             />
           ) : null
         }
-      />
-      {onFilterChange ? (
-        <Input
-          value={filterValue ?? ""}
-          onChange={(event) => onFilterChange(event.currentTarget.value)}
-          placeholder={t("search.filter")}
-          className="h-[var(--aries-control-height-small)] text-xs"
-        />
+      >
+        {onFilterChange ? (
+          <Input
+            value={filterValue ?? ""}
+            onChange={(event) => onFilterChange(event.currentTarget.value)}
+            placeholder={t("search.filter")}
+            className="h-[var(--aries-control-height-small)] text-xs"
+          />
+        ) : null}
+      </GroupHeader>
+      {ordinary.length ? <div className={rowGrid}>{ordinary.map(renderRow)}</div> : null}
+      {cusps.length && onReplaceFamily ? (
+        <CuspChooser cusps={cusps} selectedSet={selectedSet} onToggle={onToggle} onReplace={onReplaceFamily} />
       ) : null}
-      <div className={cn("grid gap-[var(--aries-control-gap-compact)]", compact && "max-h-36 overflow-auto pr-[var(--aries-control-gap-compact)]")}>
-        {groupedItems.map(({ object: obj, group }, index) => (
-          <React.Fragment key={obj.id}>
-            {index > 0 && group !== groupedItems[index - 1].group ? (
-              <div
-                aria-hidden="true"
-                className="mx-[var(--aries-control-gap)] my-[var(--aries-control-gap-compact)] border-t border-border/40"
-              />
-            ) : null}
-            <CheckRow
-              checked={selectedSet.has(obj.id)}
-              label={obj.label}
-              glyph={obj.glyph}
-              glyphFont={obj.glyphFont}
-              marker={obj.displayMarker}
-              segments={obj.displaySegments}
-              meta={obj.longitudeText}
-              inlineControl={obj.id === "planet:moon" && onMoonPhaseChange ? (
-                <MoonPhaseToggle value={moonPhase ?? ""} onChange={onMoonPhaseChange} />
-              ) : null}
-              onChange={(checked) => onToggle(obj.id, checked)}
-            />
-          </React.Fragment>
-        ))}
-      </div>
+      {families.map(([family, members]) => (
+        <SearchFamilyGroup
+          key={family}
+          label={family === "asteroid" ? t("chartmenu.asteroids") : t("table.fixed_stars")}
+          members={members}
+          selectedSet={selectedSet}
+          onReplace={onReplaceFamily}
+          renderRow={renderRow}
+        />
+      ))}
     </section>
+  );
+}
+
+/**
+ * House cusps as one compact family, as in the Circumambulations chooser: a
+ * quiet caption that toggles every cusp, then one small button per cusp.
+ */
+function CuspChooser({ cusps, selectedSet, onToggle, onReplace }: {
+  cusps: readonly TransitSearchObject[];
+  selectedSet: ReadonlySet<string>;
+  onToggle: (id: string, checked: boolean) => void;
+  onReplace: (familyIds: string[], nextIds: string[]) => void;
+}) {
+  const t = useT();
+  const caption = t("styleLab.variant.cusps");
+  const ids = cusps.map((obj) => obj.id);
+  const picked = ids.filter((id) => selectedSet.has(id)).length;
+  return (
+    <div role="group" aria-label={caption}
+      className="flex min-w-0 flex-wrap items-center gap-[var(--aries-control-gap-compact)] px-[var(--aries-control-gap)]">
+      <button type="button"
+        aria-pressed={picked === 0 ? false : picked === ids.length ? true : "mixed"}
+        onClick={() => onReplace(ids, picked === ids.length ? [] : ids)}
+        className="mr-[var(--aries-control-gap)] text-left text-[length:var(--aries-font-size-section)] text-muted-foreground hover:text-foreground">
+        {caption}
+      </button>
+      {cusps.map((obj) => {
+        const checked = selectedSet.has(obj.id);
+        return (
+          <Button key={obj.id} type="button" size="xs" variant={checked ? "default" : "outline"}
+            aria-pressed={checked} onClick={() => onToggle(obj.id, !checked)}
+            className="h-6 px-2 text-[length:var(--aries-font-size-small)] tabular-nums">
+            {obj.label}
+          </Button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * Asteroids or fixed stars within a From/To section: a collapsed group with its
+ * own count and Deselect all / Select all (its default is empty), so a long
+ * family never crowds the ordinary points. Opens by itself while it has picks;
+ * its bulk actions show only while it is open, so closed groups stay one quiet line.
+ */
+function SearchFamilyGroup({ label, members, selectedSet, onReplace, renderRow }: {
+  label: string;
+  members: readonly TransitSearchObject[];
+  selectedSet: ReadonlySet<string>;
+  onReplace?: (familyIds: string[], nextIds: string[]) => void;
+  renderRow: (obj: TransitSearchObject) => React.ReactNode;
+}) {
+  const t = useT();
+  const picked = members.filter((obj) => selectedSet.has(obj.id)).length;
+  const [openChoice, setOpenChoice] = React.useState<boolean | null>(null);
+  const open = openChoice ?? picked > 0;
+  const ids = members.map((obj) => obj.id);
+  const Chevron = open ? ChevronDown : ChevronRight;
+  return (
+    <div className="flex flex-col gap-[var(--aries-control-gap-compact)]">
+      <div className="flex min-h-[var(--aries-control-height-compact)] min-w-0 items-center justify-between gap-[var(--aries-control-gap)] border-t border-border/40 pt-[var(--aries-control-gap-compact)]">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpenChoice(!open)}
+          className="flex min-w-0 items-center gap-[var(--aries-control-gap-compact)] text-left text-[length:var(--aries-font-size-section)] text-muted-foreground hover:text-foreground"
+        >
+          <Chevron aria-hidden className="size-3 shrink-0" />
+          <span className="truncate">{label}</span>
+          <span className="shrink-0 tabular-nums">{picked}/{members.length}</span>
+        </button>
+        {open && onReplace ? (
+          <div className="flex shrink-0 items-center gap-[var(--aries-control-gap-compact)]">
+            <Button type="button" size="xs" variant="ghost" className="px-[var(--aries-control-gap)]"
+              disabled={picked === 0} onClick={() => onReplace(ids, [])}>
+              {t("listFilters.deselectAll")}
+            </Button>
+            <Button type="button" size="xs" variant="ghost" className="px-[var(--aries-control-gap)]"
+              disabled={picked === members.length} onClick={() => onReplace(ids, ids)}>
+              {t("listFilters.selectAll")}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+      {open ? <div className={SEARCH_POINT_GRID}>{members.map(renderRow)}</div> : null}
+    </div>
   );
 }
 
@@ -2392,7 +2638,7 @@ function TechniqueGroup({
     for (const item of techniques) map.set(item.id, item);
     return map;
   }, [techniques]);
-  const orderedRows: Array<TransitSearchTechnique | { id: "sign_changes"; label: string }> = [
+  const orderedRows: Array<SearchTechniqueChoice | { id: "sign_changes"; label: string }> = [
     byId.get("transits"),
     byId.get("converse_transits"),
     { id: "sign_changes", label: t("search.techIngressSynodic") },
@@ -2403,17 +2649,21 @@ function TechniqueGroup({
     byId.get("eclipses"),
     byId.get("secondary_directions"),
     byId.get("primary_directions"),
-  ].filter(Boolean) as Array<TransitSearchTechnique | { id: "sign_changes"; label: string }>;
+  ].filter(Boolean) as Array<SearchTechniqueChoice | { id: "sign_changes"; label: string }>;
   return (
-    <section className="grid gap-[var(--aries-form-field-gap)]">
-      <h2 className="aries-search-panel-heading text-xs">{t("search.techniques")}</h2>
+    <section className={SEARCH_FILTER_SECTION}>
+      <h2 className={cn(SEARCH_FILTER_HEADING, "aries-search-panel-heading text-xs")}>{t("search.techniques")}</h2>
       <div className="grid grid-cols-2 gap-x-[var(--aries-pane-content-padding)] gap-y-[var(--aries-control-gap-compact)]">
         {orderedRows.map((item) => {
+          // A technique the chart cannot run (birth time unknown) stays
+          // visible and greyed with its reason; the daemon never runs it.
+          const unavailable = "unavailable" in item && item.unavailable === true;
           return (
             <CheckRow
               key={item.id}
               checked={item.id === "sign_changes" ? includeSignChanges : selectedSet.has(item.id)}
               label={techniqueFilterLabel(item, t)}
+              disabledReason={unavailable ? t("untimed.unavailable") : undefined}
               onChange={(checked) =>
                 item.id === "sign_changes" ? onIncludeSignChanges(checked) : onToggle(item.id, checked)
               }
@@ -2449,15 +2699,15 @@ function AspectGroup({
   const t = useT();
   const selectedSet = React.useMemo(() => new Set(selected), [selected]);
   return (
-    <section className="grid gap-[var(--aries-form-field-gap)]">
+    <section className={SEARCH_FILTER_SECTION}>
       <GroupHeader
         title={t("search.aspects")}
         selected={selected.length}
         total={catalog.aspects.length}
         actions={[
-          [t("search.all"), onSetAll],
-          [t("search.major"), onSetMajor],
-          [t("search.clear"), onClear],
+          { label: t("search.all"), onClick: onSetAll },
+          { label: t("search.major"), onClick: onSetMajor },
+          { label: t("search.clear"), onClick: onClear },
         ]}
       />
       <div className="grid grid-cols-6 overflow-hidden rounded-md border border-border">
@@ -2485,10 +2735,11 @@ function AspectGroup({
           </Tooltip>
         ))}
       </div>
-      <label className="flex items-center gap-[var(--aries-control-gap-compact)] text-xs text-muted-foreground">
+      <label className="mt-[var(--aries-control-gap)] flex items-center gap-[var(--aries-form-field-gap)] text-xs text-muted-foreground">
         <span className="min-w-0">{t("search.lunationOrb")}</span>
-        <span className="inline-flex shrink-0 items-center gap-[var(--aries-control-gap-compact)]">
-          <Input
+        <span className="inline-flex shrink-0 items-center gap-0.5">
+          <input
+            data-aries-control-appearance="local"
             type="number"
             min={0}
             max={15}
@@ -2496,7 +2747,7 @@ function AspectGroup({
             value={lunationOrb}
             disabled={!lunarEventsEnabled}
             aria-label={t("search.lunationOrb")}
-            className="h-[var(--aries-control-height-small)] w-16"
+            className="h-[var(--aries-control-height-micro)] w-14 rounded-[var(--aries-radius-xs)] border border-border/60 bg-transparent px-[var(--aries-control-gap-compact)] text-right text-xs tabular-nums text-foreground outline-none focus:border-border disabled:opacity-50"
             onChange={(event) => {
               const parsed = Number.parseFloat(event.currentTarget.value);
               if (Number.isFinite(parsed)) onLunationOrbChange(Math.min(15, Math.max(0, parsed)));
@@ -2515,31 +2766,33 @@ function GroupHeader({
   total,
   actions,
   headingControl,
+  children,
 }: {
   title: string;
   selected: number;
   total: number;
-  actions: Array<[string, () => void]>;
+  actions: readonly SectionAction[];
   headingControl?: React.ReactNode;
+  /** Section controls that stay with the sticky heading (the Arabic Parts filter). */
+  children?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-start justify-between gap-[var(--aries-control-gap)]">
-      <div className="min-w-0">
-        <div className="flex items-center gap-[var(--aries-control-gap)]">
-          <h2 className="aries-search-panel-heading truncate text-xs">{title}</h2>
-          {headingControl}
-        </div>
-        <span className="text-[length:var(--aries-font-size-small)] text-muted-foreground">
+    <div className={cn(SEARCH_FILTER_HEADING, "flex flex-col gap-[var(--aries-control-gap-compact)]")}>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-[var(--aries-control-gap)] gap-y-[var(--aries-control-gap-compact)]">
+        <h2 className="aries-search-panel-heading min-w-0 truncate text-xs">{title}</h2>
+        {headingControl}
+        <span className="text-[length:var(--aries-font-size-small)] tabular-nums text-muted-foreground">
           {selected}/{total}
         </span>
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-[var(--aries-control-gap-compact)]">
+          {actions.map(({ label, onClick, disabled }) => (
+            <Button key={label} type="button" size="xs" variant="ghost" className="px-[var(--aries-control-gap)]" disabled={disabled} onClick={onClick}>
+              {label}
+            </Button>
+          ))}
+        </div>
       </div>
-      <div className="flex flex-wrap items-center justify-end gap-[var(--aries-control-gap-compact)]">
-        {actions.map(([label, onClick]) => (
-          <Button key={label} type="button" size="xs" variant="ghost" className="px-[var(--aries-control-gap)]" onClick={onClick}>
-            {label}
-          </Button>
-        ))}
-      </div>
+      {children}
     </div>
   );
 }
@@ -2625,22 +2878,27 @@ function CheckRow({
   segments,
   meta,
   inlineControl,
+  className,
+  disabledReason,
   onChange,
 }: {
   checked: boolean;
   label: string;
+  /** Greys the row (disabled, still visible) with this reason as its tooltip. */
+  disabledReason?: string;
   glyph?: string;
   glyphFont?: "morinus" | "text";
   marker?: string;
   segments?: TransitSearchObjectSegment[];
   meta?: string;
   inlineControl?: React.ReactNode;
+  className?: string;
   onChange: (checked: boolean) => void;
 }) {
   const hasSegments = Boolean(segments?.length);
   if (inlineControl) {
     return (
-      <div className="flex min-w-0 flex-wrap items-center gap-x-[var(--aries-form-field-gap)] gap-y-[var(--aries-control-gap-compact)] rounded-md px-[var(--aries-control-gap)] py-[var(--aries-control-gap-compact)] text-xs hover:bg-muted/60">
+      <div className={cn("flex min-w-0 flex-wrap items-center gap-x-[var(--aries-form-field-gap)] gap-y-[var(--aries-control-gap-compact)] rounded-md px-[var(--aries-control-gap)] py-[var(--aries-control-gap-compact)] text-xs hover:bg-muted/60", className)}>
         <label className="flex shrink-0 cursor-pointer items-center gap-[var(--aries-form-field-gap)]">
           <input
             type="checkbox"
@@ -2657,11 +2915,21 @@ function CheckRow({
       </div>
     );
   }
+  const disabled = disabledReason != null;
   return (
-    <label className="flex min-w-0 cursor-pointer items-center gap-[var(--aries-form-field-gap)] rounded-md px-[var(--aries-control-gap)] py-[var(--aries-control-gap-compact)] text-xs hover:bg-muted/60">
+    <label
+      title={disabledReason}
+      aria-disabled={disabled || undefined}
+      className={cn(
+        "flex min-w-0 cursor-pointer items-center gap-[var(--aries-form-field-gap)] rounded-md px-[var(--aries-control-gap)] py-[var(--aries-control-gap-compact)] text-xs hover:bg-muted/60",
+        disabled && "cursor-default opacity-50 hover:bg-transparent",
+        className,
+      )}
+    >
       <input
         type="checkbox"
         checked={checked}
+        disabled={disabled}
         onChange={(event) => onChange(event.currentTarget.checked)}
         className="size-[var(--aries-control-icon-size)] shrink-0 accent-primary"
       />
@@ -2670,7 +2938,7 @@ function CheckRow({
       ) : (
         <>
           {glyph ? <Glyph ch={glyph} font={glyphFont} className="aries-search-glyph w-4 text-center" /> : null}
-          <span className="min-w-0 flex-1 truncate">{label}</span>
+          <span className="min-w-0 flex-1 truncate" title={disabledReason ?? label}>{label}</span>
         </>
       )}
       {marker ? <span className="aries-search-marker shrink-0 text-muted-foreground">{marker}</span> : null}
@@ -3204,7 +3472,7 @@ function Glyph({
 }) {
   return (
     <span
-      style={{ fontFamily: font === "morinus" ? "'AriesMorinus'" : undefined, color: color || undefined }}
+      style={{ fontFamily: font === "morinus" ? SYMBOL_FONT_CSS : undefined, color: color || undefined }}
       className={className}
       title={title}
       aria-hidden={!title}
@@ -3318,6 +3586,10 @@ function techniqueDisplayLabel(row: TransitSearchRow, t: TFunc): string {
   return row.techniqueLabel || base;
 }
 
+/** A Search technique as the daemon serves it: an untimed chart marks its
+ * clock-bound techniques with the shared untimed unavailable shape. */
+type SearchTechniqueChoice = TransitSearchTechnique;
+
 function techniqueFilterLabel(item: TransitSearchTechnique | { id: "sign_changes"; label: string }, t: TFunc): string {
   const key = TECHNIQUE_DISPLAY_LABEL_KEYS[item.id];
   return key ? t(key) : item.label;
@@ -3329,6 +3601,53 @@ function isObject(value: TransitSearchObject | undefined): value is TransitSearc
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === "object" && !Array.isArray(value);
+}
+
+type SectionAction = { label: string; onClick: () => void; disabled?: boolean };
+
+/** One filter column; its sections stack inside the filter pane's one scroll surface. */
+const SEARCH_FILTER_COLUMN = "flex min-w-0 flex-col gap-[var(--aries-pane-content-padding)]";
+/** Bottom dock: From | To side by side under a shared setup row; three columns when wide. */
+const SEARCH_FILTER_BOTTOM_GRID = "grid grid-cols-2 items-start gap-x-[var(--aries-pane-content-padding)] gap-y-[var(--aries-pane-content-padding)] @5xl:grid-cols-[minmax(0,4fr)_minmax(0,5fr)_minmax(0,5fr)]";
+/** Techniques and Aspects: a two-up top row when narrow, a stacked first column when wide. */
+const SEARCH_FILTER_SETUP = "col-span-2 grid grid-cols-2 items-start gap-x-[var(--aries-pane-content-padding)] @5xl:col-span-1 @5xl:flex @5xl:flex-col @5xl:gap-[var(--aries-pane-content-padding)]";
+/** A flex (not grid) section, so its sticky heading stays up while the section scrolls. */
+const SEARCH_FILTER_SECTION = "flex min-w-0 flex-col gap-[var(--aries-control-gap-compact)]";
+/** Section heading that stays visible while its section scrolls under it. */
+const SEARCH_FILTER_HEADING = "sticky top-0 z-10 bg-background py-[var(--aries-control-gap-compact)]";
+/** Short point rows flow into as many columns as the width allows. */
+const SEARCH_POINT_GRID = "@container grid grid-cols-[repeat(auto-fill,minmax(min(100%,8.5rem),1fr))] gap-x-[var(--aries-control-gap)]";
+const SEARCH_WIDE_POINT_GRID = "@container grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-x-[var(--aries-control-gap)]";
+type SearchFamilyId = "asteroid" | "fixed_star";
+const SEARCH_FAMILIES: readonly SearchFamilyId[] = ["asteroid", "fixed_star"];
+
+/** Asteroids and fixed stars get their own collapsed group in a From/To section. */
+function searchFamilyOf(obj: TransitSearchObject): SearchFamilyId | null {
+  if (obj.id.startsWith("asteroid:")) return "asteroid";
+  return obj.family === "fixed_star" ? "fixed_star" : null;
+}
+
+function sameIdSet(left: readonly string[], right: readonly string[]): boolean {
+  const a = new Set(left);
+  const b = new Set(right);
+  return a.size === b.size && [...a].every((id) => b.has(id));
+}
+
+/**
+ * One point section's state for its bulk actions, as in the list filters:
+ * Deselect all is off when nothing is picked, Default when the section
+ * already matches the default, Select all when everything is picked.
+ */
+function sectionSelection(selected: readonly string[], sectionIds: readonly string[], defaultIds: readonly string[]) {
+  const section = new Set(sectionIds);
+  const picked = selected.filter((id) => section.has(id));
+  const defaults = defaultIds.filter((id) => section.has(id));
+  return {
+    defaults,
+    noneSelected: picked.length === 0,
+    allSelected: new Set(picked).size === section.size,
+    isDefault: sameIdSet(picked, defaults),
+  };
 }
 
 function uniqueIds(ids: string[]): string[] {
@@ -3482,6 +3801,15 @@ function projectCoveredSearchRows(
   const active = form ? searchActiveRangeStream(stream, form) : null;
   if (!active?.coverageTo) return rows;
   return rows.filter((row) => row.eventDate >= active.coverageFrom && row.eventDate <= active.coverageTo);
+}
+
+function searchMonthRange(date: Date): { fromDate: string; toDate: string } {
+  const year = date.getFullYear();
+  const month = date.getMonth();
+  return {
+    fromDate: isoDate(year, month + 1, 1),
+    toDate: isoDate(year, month + 1, new Date(year, month + 1, 0).getDate()),
+  };
 }
 
 function searchSeedRange(
@@ -3642,12 +3970,16 @@ function searchSemanticQuery(form: SearchForm) {
 }
 
 function retainedSearchSourceForm(form: SearchForm): SearchForm {
+  // The selected lunation orb stays in the source query. The daemon's row
+  // budget counts the rows it returns; widening the orb here would fill that
+  // budget with contacts the active orb hides, so a narrow orb (0°) crawled
+  // the whole range in budget-sized hops. A wider retained proof still
+  // certifies a narrower orb (`retainedSearchSourceCoversForm`).
   return {
     ...form,
     promittorMotion: "",
     significatorMotion: "",
     moonPhase: "",
-    lunationOrb: SEARCH_RETAINED_LUNATION_ORB,
   };
 }
 
@@ -3789,7 +4121,7 @@ function projectTransitSearchRows(
       return false;
     }
     const signIngress = row.metadata.sign_change === true;
-    // Celestial Weather emits each moving pair once in catalog order, which
+    // Each mundane transit pair appears once in catalog order, which
     // can be the reverse of the selected From/To roles.
     if (row.technique === "mundane_weather" && row.promittorId && row.significatorId) {
       const selectedPair = promittors.has(row.promittorId) && significators.has(row.significatorId);
@@ -3894,4 +4226,8 @@ function clampInteger(value: string, min: number, max: number, fallback: number)
   const parsed = Number.parseInt(value, 10);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.min(max, Math.max(min, parsed));
+}
+
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
 }

@@ -2,13 +2,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 from shortcut_registry import NAVIGATION_KEYCODES, NAVIGATION_NUMPAD_KEYCODES
-import astrology
 import chart
 import chartalerts
 import moonphasejump
 import options
 import soundfx
-import util
+import untimed_chart
 
 
 class ChartSession(object):
@@ -110,16 +109,24 @@ class ChartSession(object):
 			return self.navigation_units[1]
 		return self.navigation_units[0]
 
+	@staticmethod
+	def vertical_navigation_unit(shift_down=False, alt_down=False):
+		"""Up/down unit on the civil ladder: week, Shift = lunar phase,
+		Alt = month, Shift+Alt = year."""
+		if alt_down:
+			return 'year' if shift_down else 'month'
+		return 'phase' if shift_down else 'week'
+
 	def _navigate_intrinsically(self, keycode, shift_down=False, alt_down=False):
 		keycode = self._normalized_nav_key(keycode)
 		if keycode in (NAVIGATION_KEYCODES['up'], NAVIGATION_KEYCODES['down']):
 			if tuple((self.navigation_units or ())[:3]) != ('day', 'hour', 'minute'):
 				return False
-			if shift_down and not alt_down:
-				delta = 1 if keycode == NAVIGATION_KEYCODES['up'] else -1
-				return self.navigate_to_classical_phase(delta)
 			delta = 1 if keycode == NAVIGATION_KEYCODES['up'] else -1
-			return self.navigate_relative('week', delta)
+			unit = self.vertical_navigation_unit(shift_down=shift_down, alt_down=alt_down)
+			if unit == 'phase':
+				return self.navigate_to_classical_phase(delta)
+			return self.navigate_relative(unit, delta)
 		if keycode not in (NAVIGATION_KEYCODES['left'], NAVIGATION_KEYCODES['right']):
 			return False
 		unit = self._get_navigation_unit(shift_down=shift_down, alt_down=alt_down)
@@ -156,8 +163,13 @@ class ChartSession(object):
 			return False
 		return False
 
-	def navigate_relative(self, unit, delta):
-		if unit not in ('day', 'hour', 'minute', 'second', 'week'):
+	def navigate_relative(self, unit, delta, times=1):
+		"""Step the cursor by ``delta`` units, ``times`` transitions in a row.
+
+		Each transition starts where the previous one landed, exactly as
+		``times`` separate steps would (month ends and leap days clamp per
+		transition), but only the final moment builds a chart."""
+		if unit not in ('day', 'hour', 'minute', 'second', 'week', 'month', 'year'):
 			return False
 
 		t = self.chart.time
@@ -165,12 +177,16 @@ class ChartSession(object):
 		if current_dt is None:
 			return False
 		y, m, d, h, mi, s = [int(v) for v in current_dt[:6]]
-		step_info = chart.Time.step_datetime_fields(
-			y, m, d, h, mi, s, unit, delta,
-			t.bc, t.cal, t.zt, t.plus, t.zh, t.zm, t.daylightsaving,
-			self.chart.place, tzid=getattr(t, 'tzid', ''),
-		)
-		y, m, d, h, mi, s = step_info['tuple']
+		plus, zh, zm, daylightsaving = t.plus, t.zh, t.zm, t.daylightsaving
+		for _ in range(max(1, int(times))):
+			step_info = chart.Time.step_datetime_fields(
+				y, m, d, h, mi, s, unit, delta,
+				t.bc, t.cal, t.zt, plus, zh, zm, daylightsaving,
+				self.chart.place, tzid=getattr(t, 'tzid', ''),
+			)
+			y, m, d, h, mi, s = step_info['tuple']
+			plus, zh, zm = step_info['plus'], step_info['zh'], step_info['zm']
+			daylightsaving = step_info['daylightsaving']
 
 		needs_full_chart = self._navigation_requires_full_chart()
 		newtime = chart.Time(
@@ -182,7 +198,8 @@ class ChartSession(object):
 			self.chart.name, self.chart.male, newtime, self.chart.place,
 			self.chart.htype, '', self.options, needs_full_chart
 		)
-		self._reuse_step_syzygy_if_valid(newchart)
+		# A stepped untimed chart stays untimed at its deliberately moved moment.
+		untimed_chart.mark_derived(newchart, self.chart)
 		self.change_chart(newchart, display_datetime=step_info['tuple'], change_reason='step')
 		return True
 
@@ -198,55 +215,9 @@ class ChartSession(object):
 			self.chart.name, self.chart.male, newtime, self.chart.place,
 			self.chart.htype, '', self.options, needs_full_chart
 		)
-		self._reuse_step_syzygy_if_valid(newchart)
+		untimed_chart.mark_derived(newchart, self.chart)
 		self.change_chart(newchart, change_reason='step')
 		return True
-
-	def _reuse_step_syzygy_if_valid(self, newchart):
-		"""Retain exact lunation times inside their proven phase interval.
-
-		Syzygy's expensive backward search changes only when the Sun/Moon phase
-		classification crosses conjunction or opposition. The stepped chart has
-		already calculated both bodies, so this check is constant-time and fails
-		closed: any incomplete state leaves the new chart to calculate normally.
-		At a bounded forward phase flip, the previous canonical lunation is passed
-		as the new result's exact opposite seed, avoiding one redundant search.
-		"""
-		if not self.lazy_optional_step_features:
-			return False
-		previous = getattr(getattr(self, 'chart', None), 'syzygy', None)
-		if previous is None or not hasattr(previous, 'newmoon'):
-			return False
-		try:
-			previous_jd = float(previous.time.jd)
-			stepped_jd = float(newchart.time.jd)
-			# Classification repeats after two phase boundaries. A 20-day cap is
-			# deliberately shorter than a synodic month, so a large batched jump
-			# can never mistake the next same-kind lunation for the cached one.
-			if stepped_jd <= previous_jd or stepped_jd - previous_jd >= 20.0:
-				return False
-			sun = newchart.planets.planets[astrology.SE_SUN].data[0]
-			moon = newchart.planets.planets[astrology.SE_MOON].data[0]
-			# Match Syzygy.__init__'s DMS normalization before classification.
-			sd, sm, ss = util.decToDeg(sun)
-			md, mm, ms = util.decToDeg(moon)
-			diff = (md + mm / 60.0 + ms / 3600.0) - (sd + sm / 60.0 + ss / 3600.0)
-			newmoon, ready = previous.isNewMoon(diff)
-			if bool(newmoon) != bool(previous.newmoon):
-				# The new canonical lunation still has to be calculated. Its
-				# secondary/opposite search, however, would rediscover the exact
-				# previous canonical result. Pass that result forward as a
-				# one-shot, fail-closed seed instead of repeating the search.
-				newchart._step_syzygy_previous_opposite = previous
-				return False
-			if ready:
-				return False
-			# Rebuild fields that depend on the stepped horizon and obliquity;
-			# only the two exact event times remain invariant within this phase.
-			newchart.calcSyzygy(previous_same_phase=previous)
-			return True
-		except Exception:
-			return False
 
 	def _navigation_requires_full_chart(self):
 		if self.lazy_optional_step_features:
@@ -367,6 +338,37 @@ class ChartSession(object):
 	def set_display_datetime(self, display_datetime, chart_obj=None):
 		self.display_datetime = self._normalize_display_datetime(display_datetime)
 		self.cursor_jd = self._cursor_jd_for_chart(chart_obj if chart_obj is not None else self.chart, self.display_datetime)
+
+	def follow_untimed_recast(self):
+		"""Move the cursor with an untimed chart recast in place.
+
+		``Chart.recalc`` recasts an untimed chart (``time_unknown``) when
+		``options.untimedcast`` changes (noon <-> sunrise), so its own moment
+		moves. The cursor that showed that chart's clock, and the Space-reset
+		anchor, follow the new moment. A stepped chart (``untimed_origin``) keeps
+		its deliberately moved cursor. Returns True when the cursor moved.
+		"""
+		moved = False
+		initial = self._initial_chart
+		if self._recast_moved(initial, self._initial_cursor_jd):
+			self._initial_display_datetime = self._chart_display_datetime(initial)
+			self._initial_cursor_jd = float(initial.time.jd)
+			moved = True
+		if self._recast_moved(self.chart, self.cursor_jd):
+			self.set_display_datetime(self._chart_display_datetime(self.chart), chart_obj=self.chart)
+			moved = True
+		if moved and hasattr(self, '_refresh_step_dirty'):
+			self._refresh_step_dirty()
+		return moved
+
+	@staticmethod
+	def _recast_moved(chrt, cursor_jd):
+		if getattr(chrt, 'time_unknown', False) is not True or cursor_jd is None:
+			return False
+		try:
+			return abs(float(chrt.time.jd) - float(cursor_jd)) > 1e-9
+		except Exception:
+			return False
 
 	def change_chart(self, chrt, display_datetime=None, change_reason='normal'):
 		self.chart = chrt

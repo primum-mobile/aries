@@ -1456,7 +1456,7 @@ export function AstrocartControls({
 // layer loads, refetches and pane reopen never snap sections back to defaults.
 const configSectionOpenState = new Map<string, boolean>();
 
-function ConfigSection({
+export function ConfigSection({
   sectionId,
   title,
   defaultOpen = false,
@@ -1599,7 +1599,7 @@ function PdfExportControls({
 }
 
 /** One labelled choice: label left, a compact content-width segmented control right. */
-function SegmentedSetting<V extends string>({
+export function SegmentedSetting<V extends string>({
   label,
   value,
   options,
@@ -1644,7 +1644,7 @@ function SegmentedSetting<V extends string>({
   );
 }
 
-function ToggleRow({
+export function ToggleRow({
   checked,
   label,
   disabled = false,

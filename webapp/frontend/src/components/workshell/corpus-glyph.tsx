@@ -6,6 +6,7 @@
 import * as React from "react";
 import type { InspectorSignGlyphColors } from "@/lib/daemon/client";
 import { semanticChartColor } from "@/lib/theme/semantic-color";
+import { SYMBOL_FONT_CSS } from "@/lib/chart/symbol-font";
 
 export const CorpusSignColorModeContext = React.createContext(false);
 
@@ -25,7 +26,7 @@ export function CorpusGlyph({
     <span
       className={className}
       style={{
-        fontFamily: "'AriesMorinus'",
+        fontFamily: SYMBOL_FONT_CSS,
         color: semanticChartColor(
           paint?.colourRole,
           paint?.colour ? `rgb(${paint.colour.join(", ")})` : undefined,

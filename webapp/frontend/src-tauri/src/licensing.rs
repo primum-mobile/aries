@@ -389,9 +389,10 @@ fn random_device_id() -> Result<String, String> {
 
 /// Windows: a generic credential with target `activation.<service>`,
 /// persisted `CRED_PERSIST_ENTERPRISE` (per user, roams with a roaming
-/// profile, survives uninstall). macOS: the login Keychain.
+/// profile, survives uninstall). macOS: the login Keychain. Linux: Secret
+/// Service (GNOME Keyring/KWallet), with keyutils as an in-memory cache.
 fn credential_entry() -> Result<Entry, String> {
-    if !cfg!(any(target_os = "macos", target_os = "windows")) {
+    if !cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux")) {
         return Err("license_secure_storage_unsupported".to_string());
     }
     Entry::new(credential_service(), CREDENTIAL_USER).map_err(|error| credential_error_code(&error))
@@ -501,16 +502,16 @@ fn license_required() -> bool {
     license_required_from_config(
         option_env!("ARIES_LICENSE_REQUIRED"),
         cfg!(debug_assertions),
-        cfg!(target_os = "windows"),
+        cfg!(any(target_os = "windows", target_os = "linux")),
     )
 }
 
 fn license_required_from_config(
     value: Option<&str>,
     debug_build: bool,
-    windows_build: bool,
+    licensed_release_platform: bool,
 ) -> bool {
-    if windows_build && !debug_build {
+    if licensed_release_platform && !debug_build {
         return true;
     }
     match value.unwrap_or("").trim().to_ascii_lowercase().as_str() {
@@ -1337,6 +1338,14 @@ mod tests {
 
     #[test]
     fn windows_release_builds_cannot_disable_the_license_gate() {
+        assert!(license_required_from_config(None, false, true));
+        assert!(license_required_from_config(Some("0"), false, true));
+        assert!(license_required_from_config(Some("1"), false, true));
+        assert!(!license_required_from_config(Some("0"), true, true));
+    }
+
+    #[test]
+    fn linux_release_builds_cannot_disable_the_license_gate() {
         assert!(license_required_from_config(None, false, true));
         assert!(license_required_from_config(Some("0"), false, true));
         assert!(license_required_from_config(Some("1"), false, true));

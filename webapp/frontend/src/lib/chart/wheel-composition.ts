@@ -62,3 +62,21 @@ export function moveWheelRing(composition: WheelComposition, sourceId: string, t
   const next = {...composition, rings};
   return compatibleRingOrder(next) ? next : null;
 }
+
+/** The three rings whose on/off is also a chart display choice. */
+export type DisplayRing = 'houses' | 'terms' | 'decans';
+export const DISPLAY_RINGS: readonly DisplayRing[] = ['houses', 'terms', 'decans'];
+
+/** A theme composition with the user's houses/terms/decans choices laid over it,
+ * as the daemon draws it (only where the wheel type can draw the ring). */
+export function withRingChoices(composition: WheelComposition,
+  choices: Partial<Record<DisplayRing, boolean>> | undefined,
+  availability?: Partial<Record<DisplayRing, boolean>>): WheelComposition {
+  if (!choices || Object.keys(choices).length === 0) return composition;
+  return {...composition, rings: composition.rings.map(ring => {
+    const choice = (choices as Record<string, boolean | undefined>)[ring.archetypeId];
+    if (choice === undefined) return ring;
+    const drawable = (availability as Record<string, boolean | undefined> | undefined)?.[ring.archetypeId] ?? true;
+    return {...ring, enabled: choice && drawable};
+  })};
+}

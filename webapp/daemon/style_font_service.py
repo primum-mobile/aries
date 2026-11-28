@@ -33,8 +33,27 @@ SUPPORTED_SIGNATURES = {
 }
 
 
+# Glyph-set kinds an imported symbol font can supply (glyph_set_service), and
+# the Aries Morinus slots it must draw to be offered for that kind. Slots
+# outside these, and a kind's optional slots (Uranus/Pluto variants, nodes,
+# Chiron), fall back per character to AriesMorinus.
+GLYPH_KIND_REQUIRED_SLOTS = {
+    "planets": "ABCDEFGHI9",
+    "zodiac": "abcdefghijkl",
+}
+
+
 class StyleFontError(ValueError):
     pass
+
+
+def symbol_glyph_kinds(codepoints: set[int]) -> list[str]:
+    """Glyph-set kinds whose required Morinus slots the font draws."""
+    return [
+        kind
+        for kind, slots in GLYPH_KIND_REQUIRED_SLOTS.items()
+        if all(ord(slot) in codepoints for slot in slots)
+    ]
 
 
 def _font_name(font: TTFont, name_id: int) -> str:
@@ -190,13 +209,19 @@ class StyleFontStore:
         if not family or not codepoints:
             raise StyleFontError("font is missing a family name or Unicode character map")
 
-        missing_symbols: list[int] = []
+        glyph_kinds: list[str] = []
+        symbol_coverage = "not-required"
         if role == "symbols":
-            missing_symbols = sorted(self._required_symbol_codepoints() - codepoints)
-            if missing_symbols:
+            # A glyph font supplies planets, zodiac signs, or both; it need not
+            # draw every Morinus slot.
+            glyph_kinds = symbol_glyph_kinds(codepoints)
+            if not glyph_kinds:
                 raise StyleFontError(
-                    f"symbol font is missing {len(missing_symbols)} required Aries glyphs"
+                    "symbol font must draw the Sun to Neptune (A to I) and Pluto (9), "
+                    "or Aries to Pisces (a to l), in Aries Morinus slots"
                 )
+            missing_symbols = self._required_symbol_codepoints() - codepoints
+            symbol_coverage = "partial" if missing_symbols else "complete"
 
         digest = hashlib.sha256(data).hexdigest()
         asset_id = f"font-{digest[:20]}"
@@ -219,7 +244,8 @@ class StyleFontStore:
             "glyphCount": len(codepoints),
             "axes": axes,
             "licenseNote": license_note.strip(),
-            "symbolCoverage": "complete" if role == "symbols" else "not-required",
+            "symbolCoverage": symbol_coverage,
+            "glyphKinds": glyph_kinds,
         }
 
         with self._transaction():

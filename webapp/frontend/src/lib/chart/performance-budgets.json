@@ -52,5 +52,32 @@
       "p95Ms": 20,
       "description": "Stitched-list scroll event to scheduled frame"
     }
+  },
+  "gestureFrames": {
+    "mode": "report-only",
+    "note": "Native gesture frame record (lib/graphics/frame-record.ts, speedlog section gestureFrames). Baseline first: a null limit is reported, never gated. Set per-module limits after recording a baseline (make frame-baseline).",
+    "metrics": {
+      "gesture.frame-interval": {
+        "unit": "ms",
+        "description": "rAF interval between display frames during a continuous gesture"
+      },
+      "gesture.missed-frames": {
+        "unit": "ratio",
+        "description": "Share of gesture frame intervals longer than 1.5 display refresh intervals"
+      },
+      "gesture.input-latency": {
+        "unit": "ms",
+        "description": "Input event to the first frame after the paint that consumed it (approximate)"
+      },
+      "gesture.paint-script": {
+        "unit": "ms",
+        "description": "Module paint script time per frame; attribution only, not evidence"
+      }
+    },
+    "modules": {
+      "astrolabe": { "intervalP95Ms": null, "missedRatio": null, "latencyP95Ms": null },
+      "ephemeris": { "intervalP95Ms": null, "missedRatio": null, "latencyP95Ms": null },
+      "map": { "intervalP95Ms": null, "missedRatio": null, "latencyP95Ms": null }
+    }
   }
 }

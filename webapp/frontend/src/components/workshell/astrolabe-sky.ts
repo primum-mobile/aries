@@ -40,7 +40,12 @@
  * plate, Sun or look has no picture yet is not painted: `prepareAstrolabeSky`
  * says "wait", the plate keeps its previous coherent frame, sky and rete
  * together, and the frame is painted once its picture is made. A frame whose
- * picture differs only in dots across draws the nearest one meanwhile. Exports,
+ * picture differs only in dots across draws the nearest one meanwhile. The
+ * fine and finest pictures are made only where the view is: plate-anchored
+ * Atkinson tiles on screen plus a margin round them, kept per plate, Sun,
+ * look and size, so a pan or zoom inside the tier draws tiles already made
+ * while those it is heading for are made, and a new Sun shades and dithers
+ * only what is on screen. Exports,
  * a frame that cannot keep its predecessor, and plates without WebGPU shade
  * with WebGL and dither on the CPU, synchronously.
  *
@@ -48,15 +53,21 @@
  * paints nothing and the plate keeps the daemon's flat sky colour.
  */
 
-import type { AstrolabeProjection } from "@/lib/daemon/client";
 import type { Layout } from "./astrolabe-canvas";
 import { PLATE_INVERSE_GLSL, plateDeviceBox, type CityFrame } from "./astrolabe-city";
+import { MILLER_ASPECT, MILLER_POLE } from "./astrolabe-miller-projection";
 import { ditherPlatePicture, platePalette } from "./astrolabe-sky-dither";
-import { ditherPictureOnGpu, dropGpuSky, gpuSkyReady, makeSkyPicture, type SkyShading } from "./astrolabe-sky-gpu";
+import { ATKINSON_TILE } from "./astrolabe-sky-dither";
+import {
+  PICTURE_SLOTS, ditherPictureOnGpu, dropGpuSky, gpuSkyReady, makeSkyPicture, makeSkyTiles,
+  type SkyPictureTiming, type SkyShading,
+} from "./astrolabe-sky-gpu";
+import { perfNow, recordChartPerf, speedlogEnabled } from "@/lib/chart/perf";
+import { createSkyContentRing, createSkyPictureQueue, type SkyPictureJob } from "./astrolabe-sky-queue";
 
 import {
   BETA, BLOOM_FALLOFF, BLOOM_LEVELS, CAM_C, PLATE_PX, VIEW_R,
-  skyPictureSizes, skyShading, type AstrolabeSkyLayer, type SkyTiers, type Tier,
+  skyPictureSizes, skyShading, type AstrolabeSkyLayer, type AstrolabeSkyProjection, type SkyTiers, type Tier,
 } from "./astrolabe-sky-model";
 
 export { ASTROLABE_SKY_DEFAULT, astrolabeSkyLayer, skyPictureSizes } from "./astrolabe-sky-model";
@@ -290,6 +301,8 @@ void main() {
 const PLATE = `
 uniform highp sampler2D uSky;
 uniform bool uPolar;
+uniform bool uMiller;
+uniform float uEdge;
 uniform vec2 uLat;      // sin, cos of the plate latitude
 uniform vec3 uSunDir;   // true Sun in the plate's horizon frame (east, north, up)
 uniform float uViewR;
@@ -309,6 +322,12 @@ float horizonMu() { return -cos(uBeta); }
 // Sky direction of a plate point. The polar plate ends at the south pole
 // (r = 2); points beyond it, outside every plate, stay on it.
 vec3 plateDir(vec2 p) {
+  if (uMiller) {
+    float azimuth = PI * (1.0 + p.x / uEdge);
+    float altitude = atan(sinh(-p.y / uEdge * ${MILLER_POLE})) / 0.8;
+    float ca = cos(altitude);
+    return vec3(sin(azimuth) * ca, cos(azimuth) * ca, sin(altitude));
+  }
   if (uPolar) p *= min(1.0, 2.0 / max(length(p), 1e-6));
   return normalize(horizonVector(plateSphere(p, uPolar), uLat));
 }
@@ -374,7 +393,6 @@ vec3 radiance(vec3 dir, float pixAng) {
 // The whole plate square (±uEdge) as HDR, for metering and diffusion.
 const PLATE_HDR = `
 uniform vec2 uSize;
-uniform float uEdge;
 out vec4 outColor;
 void main() {
   vec2 p = (gl_FragCoord.xy / uSize * 2.0 - 1.0) * uEdge;
@@ -449,7 +467,6 @@ uniform float uBlock;   // device px per block
 uniform float uRows;    // blocks down
 uniform vec2 uCentre;   // plate centre, device px, y down
 uniform float uUnit;    // plate units per device px
-uniform float uEdge;    // plate edge radius, plate units
 uniform float uDiffuse;
 uniform float uBloomNorm;
 out vec4 outColor;
@@ -472,7 +489,7 @@ void main() {
   float gain = clamp(pow(0.3 / max(meter / 16.0, 1e-4), 0.5), 0.4, 1.25);
   vec3 bloom = texture(uBloom, p / (2.0 * uEdge) + 0.5).rgb / uBloomNorm;
   vec3 c = mix(radiance(dir, pixAng), bloom, uDiffuse) * gain;
-  outColor = vec4(srgb(1.0 - exp(-max(c, vec3(0.0)))), dot(p, p) <= uEdge * uEdge ? 1.0 : 0.0);
+  outColor = vec4(srgb(1.0 - exp(-max(c, vec3(0.0)))), uMiller || dot(p, p) <= uEdge * uEdge ? 1.0 : 0.0);
 }
 `;
 
@@ -739,6 +756,7 @@ function releasePicture(s: SkyGl, tier: Tier) {
 function glUniforms(shading: SkyShading): Record<string, Uniform> {
   return {
     uPolar: { int: shading.polar ? 1 : 0 },
+    uMiller: { int: shading.miller ? 1 : 0 },
     uLat: shading.lat,
     uSunDir: shading.sunDir,
     uViewR: shading.viewR,
@@ -800,70 +818,205 @@ function glPicture(
 // ---------------------------------------------------------------------------
 
 type GpuPicture = Picture & { content: string };
-type GpuWant = { content: string; paletteKey: string; base: number; size: number; tier: Tier; shading: SkyShading };
-type GpuRequest = GpuWant & { key: string; callbacks: Array<() => void> };
+/** `tiles`: only these plate-anchored tiles of a fine or finest picture (its tile cache), else the whole picture. */
+type GpuWant = {
+  content: string; paletteKey: string; base: number; size: number; tier: Tier; shading: SkyShading; tiles?: Set<number>;
+};
+type GpuRequest = GpuWant & SkyPictureJob & {
+  requestedAt: number;
+  /** The 2D canvas its tiles are drawn into. */
+  canvas?: HTMLCanvasElement;
+};
 
-/** The GPU's pictures of the current plate, Sun and look, one per tier. */
-const gpuPictures: Record<Tier, GpuPicture | null> = { base: null, fine: null, finest: null };
-/** The palette of the base picture the GPU last made, which its finer pictures share. */
-let gpuPalette: { key: string; colours: Float32Array } | null = null;
-/** The picture being made, and the newest frame's picture waiting for it. */
-let building: GpuRequest | null = null;
-let queued: GpuRequest | null = null;
+/**
+ * The deep-zoom sky's tile cache of one content and tier: a 2D canvas the
+ * whole picture's size, holding the tiles made so far for one plate, Sun,
+ * look and size (`key`). Unmade tiles are clear.
+ */
+type TileCache = {
+  key: string; content: string; size: number; canvas: HTMLCanvasElement; made: Set<number>;
+  /** The dots on screen at the last frame drawn from it. */
+  view: string;
+};
+
+/** Everything kept of one plate, Sun and look: per tier a whole picture or a
+ * tile cache, and the base picture's palette, which the finer ones share. */
+type ContentPictures = {
+  whole: Partial<Record<Tier, GpuPicture>>;
+  tiles: Partial<Record<Tier, TileCache>>;
+  palette?: { key: string; colours: Float32Array };
+};
+
+/** Contents kept: the step on screen, the one before it (a step back or a
+ * reversed burst) and the predicted next one. Each holds at most one canvas
+ * per tier, size² × 4 bytes: base ≤ 2048² (an 800 px plate: 2.6 MB), fine
+ * ≤ 3200² (6.6–41 MB), finest ≤ 3200² (41 MB); the finer tiers only once
+ * zoom has drawn them. */
+export const SKY_CONTENTS_KEPT = 3;
+
+const kept = new Map<string, ContentPictures>();
+/** Canvases of contents just evicted, reused by the picture that evicted
+ * them and released at once otherwise, so a tier never holds more than
+ * SKY_CONTENTS_KEPT canvases. */
+const freed: Record<Tier, HTMLCanvasElement[]> = { base: [], fine: [], finest: [] };
+const ring = createSkyContentRing(SKY_CONTENTS_KEPT, (content) => {
+  const entry = kept.get(content);
+  kept.delete(content);
+  if (!entry) return;
+  for (const tier of TIERS) {
+    const canvas = entry.whole[tier]?.canvas ?? entry.tiles[tier]?.canvas;
+    if (canvas) freed[tier].push(canvas);
+    const other = entry.tiles[tier]?.canvas;
+    if (other && other !== canvas) releaseCanvas(other);
+  }
+});
+
+/** While the view moves, tiles are made this share of its extent beyond each
+ * side of it (at least one tile), ahead of the pan or zoom. A new Sun is made
+ * for the view and one tile round it only, so a rete step pays for no margin. */
+const TILE_MARGIN = 0.25;
+
+function releaseCanvas(canvas: HTMLCanvasElement | null | undefined) {
+  if (canvas) canvas.width = canvas.height = 0;
+}
+
+/** A canvas for a new picture of `tier`: an evicted one, else a new one; the other evicted ones are released. */
+function takeCanvas(tier: Tier): HTMLCanvasElement {
+  const canvas = freed[tier].pop() ?? document.createElement("canvas");
+  for (const other of TIERS) {
+    for (const spare of freed[other]) releaseCanvas(spare);
+    freed[other] = [];
+  }
+  return canvas;
+}
+
+function picturesOf(content: string): ContentPictures {
+  let entry = kept.get(content);
+  if (!entry) kept.set(content, (entry = { whole: {}, tiles: {} }));
+  return entry;
+}
+
+/** Drop every GPU picture (the GPU sky failed). */
+function releaseGpuPictures() {
+  ring.clear();
+  for (const tier of TIERS) {
+    for (const spare of freed[tier]) releaseCanvas(spare);
+    freed[tier] = [];
+  }
+}
 
 /** The GPU's picture of this plate, Sun and look nearest `size` dots across. */
 function nearestGpuPicture(content: string, size: number): GpuPicture | null {
   let nearest: GpuPicture | null = null;
+  const whole = kept.get(content)?.whole;
   for (const tier of TIERS) {
-    const held = gpuPictures[tier];
-    if (held?.content !== content) continue;
+    const held = whole?.[tier];
+    if (!held) continue;
     if (!nearest || Math.abs(held.size - size) < Math.abs(nearest.size - size)) nearest = held;
   }
   return nearest;
 }
 
+/** The pictures being made, one at a time (PICTURE_SLOTS), each starting once
+ * the one before has queued all its GPU work, so a rete step's GPU work runs
+ * while the last one's dots are copied out and drawn. */
+const queue = createSkyPictureQueue<GpuRequest>({
+  slots: PICTURE_SLOTS,
+  ready: gpuSkyReady,
+  make: (request, submitted) => (request.tiles ? makeGpuTiles(request, submitted) : makeWholeGpuPicture(request, submitted)),
+  failed(err) {
+    dropGpuSky(err);
+    queue.clear();
+    releaseGpuPictures();
+  },
+});
+
 /** Ask the GPU for a picture; `callback` runs once it is made, or once the
- * GPU sky failed. One picture is made at a time: a newer frame's request
- * replaces the one waiting, whose frame is then never painted. */
-function requestGpuPicture(want: GpuWant, callback?: () => void) {
-  const key = `${want.paletteKey}|${want.size}`;
-  const same = building?.key === key ? building : queued?.key === key ? queued : null;
-  if (same) {
-    if (callback && !same.callbacks.includes(callback)) same.callbacks.push(callback);
-    return;
-  }
-  const request: GpuRequest = { ...want, key, callbacks: callback ? [callback] : [] };
-  if (building) queued = request;
-  else void makeGpuPicture(request);
+ * GPU sky failed. A newer frame's request replaces the one waiting, whose
+ * frame is then never painted. A speculative request (the predicted next
+ * step) is made only when no frame's picture waits, and its picture is kept
+ * as the least recently used content. */
+function requestGpuPicture(want: GpuWant, callback?: () => void, speculative = false) {
+  queue.request({
+    ...want, key: `${want.paletteKey}|${want.size}${want.tiles ? "|tiles" : ""}`,
+    callbacks: callback ? [callback] : [], speculative, slot: 0, submitted: false,
+    requestedAt: speedlogEnabled() ? perfNow() : 0,
+  });
 }
 
-async function makeGpuPicture(request: GpuRequest) {
-  building = request;
-  try {
-    const canvas = gpuPictures[request.tier]?.canvas ?? document.createElement("canvas");
-    const known = gpuPalette?.key === request.paletteKey ? gpuPalette.colours : null;
-    const colours = await makeSkyPicture(request.shading, request.base, request.size, known, canvas);
-    // A new plate, Sun or look leaves every other kept picture stale.
-    for (const tier of TIERS) {
-      const held = gpuPictures[tier];
-      if (tier === request.tier || !held || held.content === request.content) continue;
-      held.canvas.width = held.canvas.height = 0;
-      gpuPictures[tier] = null;
+/** Speed log only: one GPU sky picture or set of tiles, split by stage. */
+function recordSkyPicture(request: GpuRequest, startedAt: number, timing: SkyPictureTiming | undefined, tiles?: number) {
+  if (!timing) return;
+  recordChartPerf("astrolabe-sky-picture", {
+    tier: tiles === undefined ? request.tier : `${request.tier}-tiles`,
+    size: request.size,
+    ...(tiles === undefined ? {} : { tiles }),
+    ...(request.speculative ? { speculative: 1 } : {}),
+    queuedMs: startedAt - request.requestedAt,
+    paletteMs: timing.paletteMs,
+    gpuMs: timing.gpuMs,
+    presentMs: timing.presentMs,
+    totalMs: perfNow() - startedAt,
+  });
+}
+
+/** Make a tile request's tiles not yet in its content's tier cache; a new
+ * size starts on another canvas and replaces the cache once made. */
+async function makeGpuTiles(request: GpuRequest, submitted: () => void) {
+  ring.admit(request.content, request.speculative);
+  const entry = picturesOf(request.content);
+  const key = `${request.content}|${request.size}`;
+  const held = entry.tiles[request.tier];
+  const fresh = held?.key !== key;
+  const canvas = held && !fresh ? held.canvas : takeCanvas(request.tier);
+  if (fresh) {
+    if (canvas.width !== request.size || canvas.height !== request.size) {
+      canvas.width = canvas.height = request.size;
+    } else {
+      canvas.getContext("2d")?.clearRect(0, 0, request.size, request.size);
     }
-    gpuPalette = { key: request.paletteKey, colours };
-    gpuPictures[request.tier] = { content: request.content, size: request.size, canvas };
-  } catch (err) {
-    dropGpuSky(err);
-    gpuPictures.base = gpuPictures.fine = gpuPictures.finest = null;
-    gpuPalette = null;
   }
-  building = null;
-  const next = queued;
-  queued = null;
-  // Start the next picture before the frames run, so their own requests queue behind it.
-  if (next && gpuSkyReady()) void makeGpuPicture(next);
-  else if (next) request.callbacks.push(...next.callbacks);
-  for (const callback of request.callbacks) callback();
+  request.canvas = canvas;
+  const made = fresh ? new Set<number>() : held!.made;
+  const tiles = Uint32Array.from([...request.tiles!].filter((tile) => !made.has(tile)));
+  if (!tiles.length && !fresh) return;
+  const known = entry.palette?.key === request.paletteKey ? entry.palette.colours : null;
+  const startedAt = request.requestedAt ? perfNow() : 0;
+  const timing: SkyPictureTiming | undefined = request.requestedAt ? { paletteMs: 0, gpuMs: 0, presentMs: 0 } : undefined;
+  const colours = await makeSkyTiles(
+    request.shading, request.base, request.size, known, tiles, canvas, timing, request.paletteKey, request.slot, submitted);
+  recordSkyPicture(request, startedAt, timing, tiles.length);
+  for (const tile of tiles) made.add(tile);
+  // Evicted while it was made (a newer content took its place): let it go.
+  if (kept.get(request.content) !== entry) {
+    if (fresh) releaseCanvas(canvas);
+    return;
+  }
+  entry.palette = { key: request.paletteKey, colours };
+  if (fresh) {
+    const previous = entry.tiles[request.tier];
+    if (previous && previous.canvas !== canvas) releaseCanvas(previous.canvas);
+    entry.tiles[request.tier] = { key, content: request.content, size: request.size, canvas, made, view: "" };
+  }
+}
+
+async function makeWholeGpuPicture(request: GpuRequest, submitted: () => void) {
+  ring.admit(request.content, request.speculative);
+  const entry = picturesOf(request.content);
+  // Another size of this content's tier is redrawn in place; otherwise a canvas no kept picture uses.
+  const canvas = entry.whole[request.tier]?.canvas ?? takeCanvas(request.tier);
+  const known = entry.palette?.key === request.paletteKey ? entry.palette.colours : null;
+  const startedAt = request.requestedAt ? perfNow() : 0;
+  const timing: SkyPictureTiming | undefined = request.requestedAt ? { paletteMs: 0, gpuMs: 0, presentMs: 0 } : undefined;
+  const colours = await makeSkyPicture(
+    request.shading, request.base, request.size, known, canvas, timing, request.paletteKey, request.slot, submitted);
+  recordSkyPicture(request, startedAt, timing);
+  if (kept.get(request.content) !== entry) {
+    releaseCanvas(canvas);
+    return;
+  }
+  entry.palette = { key: request.paletteKey, colours };
+  entry.whole[request.tier] = { content: request.content, size: request.size, canvas };
 }
 
 // ---------------------------------------------------------------------------
@@ -890,34 +1043,179 @@ export type AstrolabeSkyLive = {
 const NO_SKY: AstrolabeSkyFrame = { paint: () => false };
 const OFF_CANVAS: AstrolabeSkyFrame = { paint: () => true };
 
+/** The dots of a plate picture `size` across that are on the canvas, and
+ * where the picture's corner and one dot fall in device px; null when none is. */
+function visibleDots(ctx: CanvasRenderingContext2D, layout: Layout, rEdge: number, size: number, miller: boolean) {
+  const box = plateDeviceBox(ctx, layout, rEdge);
+  if (!box) return null;
+  const radius = rEdge * layout.scale * ctx.getTransform().a;
+  const halfHeight = miller ? rEdge * (layout.scaleY ?? layout.scale / MILLER_ASPECT) * ctx.getTransform().d : radius;
+  const spanX = 2 * radius / size;
+  const spanY = 2 * halfHeight / size;
+  const left = Math.round(box.ox - radius);
+  const top = Math.round(box.oy - halfHeight);
+  const sx0 = Math.max(0, Math.floor((box.x0 - left) / spanX));
+  const sy0 = Math.max(0, Math.floor((box.y0 - top) / spanY));
+  const sx1 = Math.min(size, Math.ceil((box.x1 - left) / spanX));
+  const sy1 = Math.min(size, Math.ceil((box.y1 - top) / spanY));
+  if (sx1 <= sx0 || sy1 <= sy0) return null;
+  return { left, top, spanX, spanY, sx0, sy0, sx1, sy1 };
+}
+
 /** Draw a picture's visible dots, each a block of the plate's current scale, without smoothing. */
-function skyFrame(layout: Layout, rEdge: number, strength: number, picture: Picture | null): AstrolabeSkyFrame {
+function skyFrame(layout: Layout, rEdge: number, strength: number, picture: Picture | null, miller: boolean): AstrolabeSkyFrame {
   if (!picture) return NO_SKY;
   return {
     paint(ctx) {
-      const box = plateDeviceBox(ctx, layout, rEdge);
-      if (!box) return true;
-      // The picture spans the plate square.
-      const { size, canvas } = picture;
-      const radius = rEdge * layout.scale * ctx.getTransform().a;
-      const span = (2 * radius) / size;
-      const left = Math.round(box.ox - radius);
-      const top = Math.round(box.oy - radius);
-      const sx0 = Math.max(0, Math.floor((box.x0 - left) / span));
-      const sy0 = Math.max(0, Math.floor((box.y0 - top) / span));
-      const sx1 = Math.min(size, Math.ceil((box.x1 - left) / span));
-      const sy1 = Math.min(size, Math.ceil((box.y1 - top) / span));
-      if (sx1 <= sx0 || sy1 <= sy0) return true;
+      const { canvas } = picture;
+      const dots = visibleDots(ctx, layout, rEdge, picture.size, miller);
+      if (!dots) return true;
+      const { left, top, spanX, spanY, sx0, sy0, sx1, sy1 } = dots;
       ctx.save();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.imageSmoothingEnabled = false;
-      ctx.globalAlpha = strength;
+      ctx.globalAlpha *= strength;
       ctx.drawImage(canvas, sx0, sy0, sx1 - sx0, sy1 - sy0,
-        left + sx0 * span, top + sy0 * span, (sx1 - sx0) * span, (sy1 - sy0) * span);
+        left + sx0 * spanX, top + sy0 * spanY, (sx1 - sx0) * spanX, (sy1 - sy0) * spanY);
       ctx.restore();
       return true;
     },
   };
+}
+
+/** The tiles (indices ty · tilesAcross + tx) of a picture `size` across
+ * within its dots x0..x1, y0..y1 (exclusive) that touch the plate disc. */
+function tilesIn(size: number, x0: number, y0: number, x1: number, y1: number, miller: boolean): number[] {
+  const T = ATKINSON_TILE;
+  const across = Math.ceil(size / T);
+  const r = size / 2;
+  const tiles: number[] = [];
+  const tx0 = Math.max(0, Math.floor(x0 / T)), tx1 = Math.min(across - 1, Math.floor((x1 - 1) / T));
+  const ty0 = Math.max(0, Math.floor(y0 / T)), ty1 = Math.min(across - 1, Math.floor((y1 - 1) / T));
+  for (let ty = ty0; ty <= ty1; ty++) {
+    for (let tx = tx0; tx <= tx1; tx++) {
+      // The tile's nearest dot to the plate centre.
+      const nx = Math.max(tx * T, Math.min(r, (tx + 1) * T)) - r;
+      const ny = Math.max(ty * T, Math.min(r, (ty + 1) * T)) - r;
+      if (miller || nx * nx + ny * ny <= r * r) tiles.push(ty * across + tx);
+    }
+  }
+  return tiles;
+}
+
+/**
+ * A fine or finest frame from its tier's tile cache: drawn when every tile on
+ * screen is made for this plate, Sun and look (while the view moves, the
+ * margin ahead of it is made meanwhile, so a pan finds its tiles ready);
+ * otherwise the tiles on screen and one round them are asked for, and the
+ * frame draws the nearest
+ * picture of this plate, Sun and look meanwhile or, with none and with
+ * `live.wait`, waits for them ("wait"). Null when it can do neither: the
+ * whole-picture path then draws what it can.
+ */
+function tiledSkyFrame(
+  ctx: CanvasRenderingContext2D,
+  layout: Layout,
+  rEdge: number,
+  strength: number,
+  want: GpuWant,
+  live: AstrolabeSkyLive,
+  miller: boolean,
+): AstrolabeSkyFrame | "wait" | null {
+  const { size, tier } = want;
+  const dots = visibleDots(ctx, layout, rEdge, size, miller);
+  if (!dots) return OFF_CANVAS;
+  const { sx0, sy0, sx1, sy1 } = dots;
+  const T = ATKINSON_TILE;
+  const visible = tilesIn(size, sx0, sy0, sx1, sy1, miller);
+  const cache = kept.get(want.content)?.tiles[tier];
+  const current = cache?.key === `${want.content}|${size}` ? cache : null;
+  const missing = (tiles: number[]) => tiles.filter((tile) => !current?.made.has(tile));
+  if (current && !missing(visible).length) {
+    const view = `${sx0},${sy0},${sx1},${sy1}`;
+    if (current.view && current.view !== view) {
+      // The view moves under this Sun: make the margin ahead of it.
+      const mx = Math.max(T, Math.ceil(TILE_MARGIN * (sx1 - sx0)));
+      const my = Math.max(T, Math.ceil(TILE_MARGIN * (sy1 - sy0)));
+      const ahead = missing(tilesIn(size, sx0 - mx, sy0 - my, sx1 + mx, sy1 + my, miller));
+      if (ahead.length) requestGpuPicture({ ...want, tiles: new Set(ahead) });
+    }
+    current.view = view;
+    return skyFrame(layout, rEdge, strength, current, miller);
+  }
+  const tiles = new Set(missing(tilesIn(size, sx0 - T, sy0 - T, sx1 + T, sy1 + T, miller)));
+  // Only the dots across differ (a zoom into this tier): the nearest picture meanwhile.
+  const near = nearestGpuPicture(want.content, size);
+  if (near) {
+    requestGpuPicture({ ...want, tiles }, live.repaint);
+    return skyFrame(layout, rEdge, strength, near, miller);
+  }
+  if (!live.wait) return null;
+  requestGpuPicture({ ...want, tiles }, live.wait);
+  return "wait";
+}
+
+/** What the last live frame asked of the GPU apart from its Sun: plate,
+ * picture sizes and, at the finer tiers, the tiles on screen and one round
+ * them. A rete step keeps all of it (the camera stays), so its sky can be
+ * asked for as soon as its Sun is known (`prefetchAstrolabeSky`). */
+type LiveSky = {
+  projection: AstrolabeSkyProjection;
+  frame: { lat: number; pole?: 1 | -1 };
+  rEdge: number;
+  base: number;
+  size: number;
+  tier: Tier;
+  tiles: number[] | null;
+};
+let liveSky: LiveSky | null = null;
+
+/** The request for `layer`'s picture at the last live frame's plate, camera
+ * and tiles, or null when it is already made (or nothing can be made). */
+function liveWant(projection: AstrolabeSkyProjection, layer: AstrolabeSkyLayer | null): GpuWant | null {
+  const live = liveSky;
+  if (!live || !layer || live.projection !== projection || (layer.tune.finerZoom ?? 0) <= 0 || !gpuSkyReady()) return null;
+  const { shading, content } = skyShading(projection, live.frame, live.rEdge, layer);
+  const want: GpuWant = { content, paletteKey: `${content}|${live.base}`, base: live.base, size: live.size, tier: live.tier, shading };
+  const entry = kept.get(content);
+  if (live.tiles) {
+    const cache = entry?.tiles[live.tier];
+    const current = cache?.key === `${content}|${live.size}` ? cache : null;
+    const tiles = live.tiles.filter((tile) => !current?.made.has(tile));
+    return current && !tiles.length ? null : { ...want, tiles: new Set(tiles) };
+  }
+  return entry?.whole[live.tier]?.size === live.size ? null : want;
+}
+
+/**
+ * Start making the sky of a rete step's Sun now, before its frame is drawn,
+ * so the GPU works while the plate is rebuilt and React renders: the same
+ * request the frame then makes, which waits on it rather than starting
+ * another. Call it with the newest step only (one picture is made at a time,
+ * so an obsolete Sun would hold the newest one up); nothing is drawn by it.
+ * Only for the plate and camera of the last live frame, with the GPU sky up.
+ * `made` runs once the picture is made (the step's frame may then paint),
+ * even when no frame of that step has asked yet.
+ */
+export function prefetchAstrolabeSky(
+  projection: AstrolabeSkyProjection, layer: AstrolabeSkyLayer | null, made?: () => void,
+) {
+  const want = liveWant(projection, layer);
+  if (want) requestGpuPicture(want, made);
+}
+
+/**
+ * Make, ahead of need, the sky a predicted next step will ask for: `layer`
+ * is formed from the plate's `nextAtmospheric` exactly as a frame forms its
+ * own from `atmospheric`, at the last live frame's plate, camera and tiles,
+ * so the next step's frame finds its picture made when the prediction holds.
+ * It is made only while no frame's picture waits (a frame's request always
+ * goes first), and kept as the least recently used content: unused, it is
+ * the first to go. Nothing is drawn by it.
+ */
+export function speculateAstrolabeSky(projection: AstrolabeSkyProjection, layer: AstrolabeSkyLayer | null) {
+  const want = liveWant(projection, layer);
+  if (want) requestGpuPicture(want, undefined, true);
 }
 
 /**
@@ -932,7 +1230,7 @@ function skyFrame(layout: Layout, rEdge: number, strength: number, picture: Pict
 export function prepareAstrolabeSky(
   ctx: CanvasRenderingContext2D,
   layout: Layout,
-  projection: AstrolabeProjection,
+  projection: AstrolabeSkyProjection,
   frame: CityFrame,
   rEdge: number,
   fittedRadiusPx: number,
@@ -940,6 +1238,7 @@ export function prepareAstrolabeSky(
   live?: AstrolabeSkyLive,
 ): AstrolabeSkyFrame | "wait" {
   const { tune } = layer;
+  const miller = projection === "miller";
   const finer = (tune.finerZoom ?? 0) > 0;
   const gpuLive = Boolean(finer && live && gpuSkyReady());
   if (!gpuLive && !skyGl()) return NO_SKY;
@@ -950,8 +1249,20 @@ export function prepareAstrolabeSky(
   if (gpuLive && live) {
     const { base, shown: size, tier } = skyPictureSizes(fittedRadiusPx, magnification, "gpu");
     const want: GpuWant = { content, paletteKey: `${content}|${base}`, base, size, tier, shading };
-    const exact = gpuPictures[tier];
-    if (exact?.content === content && exact.size === size) return skyFrame(layout, rEdge, tune.strength, exact);
+    // This content is on screen (or about to be): the last of the kept ones to go.
+    ring.use(content);
+    const dots = tier === "base" ? null : visibleDots(ctx, layout, rEdge, size, miller);
+    const T = ATKINSON_TILE;
+    liveSky = {
+      projection, frame: { lat: frame.lat, pole: frame.pole }, rEdge, base, size, tier,
+      tiles: dots && tilesIn(size, dots.sx0 - T, dots.sy0 - T, dots.sx1 + T, dots.sy1 + T, miller),
+    };
+    if (tier !== "base") {
+      const tiled = tiledSkyFrame(ctx, layout, rEdge, tune.strength, want, live, miller);
+      if (tiled) return tiled;
+    }
+    const exact = kept.get(content)?.whole[tier];
+    if (exact && exact.size === size) return skyFrame(layout, rEdge, tune.strength, exact, miller);
     const near = nearestGpuPicture(content, size);
     if (!near && live.wait) {
       requestGpuPicture(want, live.wait);
@@ -960,8 +1271,8 @@ export function prepareAstrolabeSky(
     requestGpuPicture(want, live.repaint);
     // Nothing of this plate, Sun and look on the GPU yet, and the caller
     // cannot keep its frame: WebGL and the CPU's base picture for now.
-    return skyFrame(layout, rEdge, tune.strength, near ?? glPicture(shading, content, fittedRadiusPx, magnification, "single"));
+    return skyFrame(layout, rEdge, tune.strength, near ?? glPicture(shading, content, fittedRadiusPx, magnification, "single"), miller);
   }
   const tiers: SkyTiers = !finer ? "single" : gpuSkyReady() ? "gpu" : "cpu";
-  return skyFrame(layout, rEdge, tune.strength, glPicture(shading, content, fittedRadiusPx, magnification, tiers));
+  return skyFrame(layout, rEdge, tune.strength, glPicture(shading, content, fittedRadiusPx, magnification, tiers), miller);
 }

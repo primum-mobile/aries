@@ -17,6 +17,7 @@ from typing import Any
 import astrology
 import houses
 import planets
+import untimed_chart
 
 
 NAKSHATRA_SPAN_DEG = 360.0 / 27.0
@@ -104,6 +105,22 @@ class VimshottariTimeline:
 def normalize_anchor(value: Any) -> str:
     token = str(value or ANCHOR_MOON).strip().lower()
     return token if token in VALID_ANCHORS else ANCHOR_MOON
+
+
+def anchor_unsupported_reason(chrt: Any, anchor: Any) -> str | None:
+    """``untimed_chart.UNSUPPORTED_REASON`` for the Ascendant anchor of an
+    untimed chart, else None. The Moon anchor is always supported."""
+    if normalize_anchor(anchor) == ANCHOR_ASCENDANT:
+        return untimed_chart.point_unsupported_reason(chrt, "asc")
+    return None
+
+
+def supported_anchors(chrt: Any) -> tuple[str, ...]:
+    """The anchors *chrt* supports, Moon first."""
+    return tuple(
+        token for token in (ANCHOR_MOON, ANCHOR_ASCENDANT)
+        if anchor_unsupported_reason(chrt, token) is None
+    )
 
 
 def normalize_start_star(value: Any) -> str:

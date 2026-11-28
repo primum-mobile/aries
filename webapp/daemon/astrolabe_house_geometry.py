@@ -37,7 +37,19 @@ CONSTRUCTIONS = {
     "M": "zodiacal-meridians",
     "O": "zodiacal-meridians",
     "N": "angles-only",
+    "Z": "angles-only",
 }
+
+
+# Systems whose boundaries, for a fixed place and obliquity, are the same
+# curves on the plate at every RAMC: each is built from the horizon, meridian,
+# prime vertical or the diurnal semi-arcs alone (all turn with the RAMC, and
+# the plate is drawn relative to it), never from the cusps. Alcabitius and the
+# equatorial hour circles stand on the cusps' hour angles, Koch on the MC's
+# ascensional difference, zodiacal meridians on the ecliptic: those move.
+# Placidus and Topocentric are fixed only well outside the polar circle
+# (``astrolabe_service.house_lines_fixed``).
+RAMC_FREE = ("R", "C", "H", "P", "T")
 
 
 def _unit(ra, dec):
@@ -49,16 +61,18 @@ def _dot(a, b):
     return sum(x * y for x, y in zip(a, b))
 
 
-def _project_curve(vector_at, parameters, obliquity, ramc, radius, pole=1):
+def _project_curve(vector_at, parameters, obliquity, ramc, radius, pole=1, project_equatorial=None):
     """Clip on the sphere before projection; never join disjoint branches."""
     # The plate rim is the outer tropic: declination -obliquity in the plate's frame.
-    minimum_z = -math.sin(math.radians(obliquity))
+    minimum_z = -1.0 if project_equatorial else -math.sin(math.radians(obliquity))
     paths, path = [], []
     previous = None
 
     def project(vector):
         ra = math.degrees(math.atan2(vector[1], vector[0]))
         dec = math.degrees(math.asin(max(-1.0, min(1.0, vector[2]))))
+        if project_equatorial:
+            return project_equatorial(ramc - ra, dec)
         return proj.equatorial_to_xy(ra, dec, ramc, radius, pole)
 
     for parameter in sorted(set(parameters)):
@@ -87,7 +101,7 @@ def _project_curve(vector_at, parameters, obliquity, ramc, radius, pole=1):
     return paths
 
 
-def _great_circle(division, pole, cusp, obliquity, ramc, radius, plate_pole=1):
+def _great_circle(division, pole, cusp, obliquity, ramc, radius, plate_pole=1, project_equatorial=None, cusp_vertex=True):
     # Remove the component along the shared pole, retaining the half-circle
     # containing this house's defining division (its opposite is another house).
     along = _dot(division, pole)
@@ -100,8 +114,8 @@ def _great_circle(division, pole, cusp, obliquity, ramc, radius, plate_pole=1):
         angle = math.radians(angle)
         return tuple(x * math.cos(angle) + y * math.sin(angle) for x, y in zip(tangent, pole))
 
-    parameters = [*range(-90, 91), *([anchor] if -90 <= anchor <= 90 else [])]
-    return _project_curve(vector_at, parameters, obliquity, ramc, radius, plate_pole)
+    parameters = [*range(-90, 91), *([anchor] if cusp_vertex and -90 <= anchor <= 90 else [])]
+    return _project_curve(vector_at, parameters, obliquity, ramc, radius, plate_pole, project_equatorial)
 
 
 def _placidus(phase, latitude, dec):
@@ -149,12 +163,27 @@ def _topocentric(phase, latitude, dec):
     return offset
 
 
-def house_paths(system, house, longitude, latitude, obliquity, ramc, radius=1.0, plate_pole=1):
-    """Return visible branches of one house boundary; longitude is tropical."""
+def house_paths(system, house, longitude, latitude, obliquity, ramc, radius=1.0, plate_pole=1, *,
+                project_equatorial=None, cusp_vertex=True):
+    """Return visible branches of one house boundary; longitude is tropical.
+
+    ``cusp_vertex=False`` leaves out the sample at the cusp itself (it still
+    lies on the curve): a system whose curve is fixed on the plate
+    (``RAMC_FREE``) then has the same samples at every moment."""
     construction = CONSTRUCTIONS[system]
     if construction == "angles-only":
         return []
     if construction == "zodiacal-meridians":
+        if project_equatorial:
+            longitude_rad, obliquity_rad = math.radians(longitude), math.radians(obliquity)
+            def vector_at(angle):
+                beta = math.radians(angle)
+                x = math.cos(beta) * math.cos(longitude_rad)
+                y = math.cos(beta) * math.sin(longitude_rad)
+                z = math.sin(beta)
+                return (x, y * math.cos(obliquity_rad) - z * math.sin(obliquity_rad),
+                        y * math.sin(obliquity_rad) + z * math.cos(obliquity_rad))
+            return _project_curve(vector_at, range(-90, 91), obliquity, ramc, radius, plate_pole, project_equatorial)
         return [proj.ecliptic_cusp_line(longitude, obliquity, radius, ramc, plate_pole)]
 
     cusp_ra, cusp_dec = proj.ecl_lon_to_ra_dec(longitude, obliquity)
@@ -168,8 +197,9 @@ def house_paths(system, house, longitude, latitude, obliquity, ramc, radius=1.0,
     if system in ("B", "X", "P", "K", "T"):
         limit = 90 - abs(latitude)
         # Declinations from the plate rim to the pole at its centre.
-        parameters = [-obliquity, 90.0, plate_pole * cusp_dec, *range(math.ceil(-obliquity), 90)]
-        parameters += [d for d in (-limit, limit) if -obliquity <= d <= 90]
+        start = -90.0 if project_equatorial else -obliquity
+        parameters = [start, 90.0, *([plate_pole * cusp_dec] if cusp_vertex else []), *range(math.ceil(start), 90)]
+        parameters += [d for d in (-limit, limit) if start <= d <= 90]
         parameters = [plate_pole * d for d in parameters]
 
         def curve(eastern=True):
@@ -183,7 +213,7 @@ def house_paths(system, house, longitude, latitude, obliquity, ramc, radius=1.0,
                 else:
                     offset = cusp_ra - ramc
                 return None if offset is None else _unit(ramc + offset, dec)
-            return _project_curve(vector_at, parameters, obliquity, ramc, radius, plate_pole)
+            return _project_curve(vector_at, parameters, obliquity, ramc, radius, plate_pole, project_equatorial)
 
         return curve() + curve(False) if system == "K" else curve()
 
@@ -194,4 +224,4 @@ def house_paths(system, house, longitude, latitude, obliquity, ramc, radius=1.0,
         other = tuple(-x for x in zenith) if system == "C" else north
         division = tuple(x * math.cos(angle) + y * math.sin(angle) for x, y in zip(east, other))
         pole = north if system == "C" else zenith
-    return _great_circle(division, pole, cusp, obliquity, ramc, radius, plate_pole)
+    return _great_circle(division, pole, cusp, obliquity, ramc, radius, plate_pole, project_equatorial, cusp_vertex)

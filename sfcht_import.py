@@ -160,7 +160,7 @@ def _parse_record(buf, offset):
     # Gender detection from SFcht binary analysis (verified from screenshot):
     #   byte117=0x02 = Female (15 entries: Sianza, Juno, Tanja, Marie Berger, etc.)
     #   byte117=0x01 = Male (Opa, Nietzsche, Konrad, owen, Ph, etc.)
-    #   byte117=0x00 = Natal (no gender: Patricia, Wolf-Dietrich, Papa, ChatGPT, Putin, etc.)
+    #   byte117=0x00 = Natal (gender unspecified)
     #   byte117=0x20 and all other values = Event/Composite/Other (no gender)
     gender_byte = buf[offset + 117]
     is_male = None  # None = no gender (Natal, Event, Composite types)

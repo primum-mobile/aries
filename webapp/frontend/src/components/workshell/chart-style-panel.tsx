@@ -6,8 +6,10 @@
 import { WHEEL_ARROW_STYLES, type WheelArrowStyle } from "@/lib/chart/wheel-render-style";
 import { WheelCompositionInspector } from "./wheel-composition-inspector";
 import { WheelPresetControls } from "./wheel-preset-controls";
-import { enqueueWheelPresetWrite, flushWheelGeometry } from "@/lib/daemon/wheel-preset-sync";
-import { acceptWheelThemePresets, applyWheelTheme, checkedStyleLabSaveContext, flushStyleLabAppearance, synchronizeWheelTheme } from "@/lib/daemon/wheel-theme-transition";
+import { enqueueWheelPresetWrite, saveWheelAsStyle } from "@/lib/daemon/wheel-preset-sync";
+import { applyWheelTheme, checkedStyleLabSaveContext, synchronizeWheelTheme } from "@/lib/daemon/wheel-theme-transition";
+import { drainStyleDraftLane, handleStyleDraftPush, retryStyleDraftWrites, scheduleStyleDraftFlush,
+  setStyleDraftLaneReporter } from "@/lib/style-lab/style-draft-lane";
 import { isWheelGeometryKey, wheelAppearanceOverrides } from "@/lib/chart/wheel-geometry-ownership";
 import { Combobox } from "@base-ui/react/combobox";
 import { NumberField } from "@base-ui/react/number-field";
@@ -126,7 +128,6 @@ import {
   fetchStyleLabDraftExport,
   fetchStyleLabThemeSources,
   importStyleLabTheme,
-  patchCurrentStyleLabDraft,
   renameStyleLabTheme,
   revertCurrentStyleLabDraft,
   saveCurrentStyleLabDraftAsTheme,
@@ -136,8 +137,8 @@ import {
   type StyleLabTokenValue,
 } from "@/lib/style-lab/client";
 import { subscribeStyleDraftChanges } from "@/lib/style-lab/draft-events";
-import { persistedStyleOverrides, saveWorkingTheme, styleLabPatchIsSuperseded, syncDelta } from "@/lib/style-lab/theme-session";
-import { canPersistStyleDraft, fetchBoundStyleDraft, refreshStyleDraftForSave } from "@/lib/style-lab/prepare-save";
+import { saveWorkingTheme } from "@/lib/style-lab/theme-session";
+import { canPersistStyleDraft } from "@/lib/style-lab/prepare-save";
 import { StyleLabInputError, styleLabRequestErrorMessage } from "@/lib/style-lab/request-error";
 import type {
   StyleSceneElement,
@@ -152,9 +153,8 @@ import {
 } from "@/lib/style-lab/fonts";
 import { cn } from "@/lib/utils";
 import {
-  cloneChartStyleOverrides,
-  equalChartStyleOverrides,
   themeWheelModified,
+  hasUnsentStyleEdits,
   expandFamilyOverrideIds,
   useChartStyleEditorStore,
   createChartStyleTokenBaseReader,
@@ -243,7 +243,14 @@ type InspectorControlGroup =
 type InspectorChoice = Readonly<{
   id: string;
   label: string;
+  /** Face the label itself is shown in; only for faces that draw letters. */
   fontFamily?: string;
+  /**
+   * A short sample shown beside a readable label. A symbol face maps letters
+   * to glyphs, so its name is written in the UI face and only this sample is
+   * drawn in the face itself.
+   */
+  preview?: Readonly<{ fontFamily: string; text: string }>;
   detail?: string;
   disabled?: boolean;
   /** Indentation level in the class hierarchy. Absent for flat pickers. */
@@ -272,6 +279,7 @@ const BUNDLED_TEXT_FONTS = [
   { id: "bundled:kosugi-aries", family: "Kosugi Aries" },
   { id: "bundled:dot-gothic16", family: "DotGothic16" },
   { id: "bundled:m-plus-1-code", family: "M PLUS 1 Code" },
+  { id: "bundled:hershey-simplex", family: "Hershey Simplex" },
 ] as const;
 
 type StyleSceneClassElement = StyleSceneElement & Readonly<{
@@ -290,10 +298,6 @@ type LocalFontWindow = Window & {
 };
 
 const SYNC_DEBOUNCE_MS = 180;
-const WRITE_RETRY_MS = 1000;
-// A rejected write is re-read and retried this many times in a row before the
-// editor reports that it cannot write.
-const MAX_WRITE_REBASES = 3;
 const INSPECTOR_SECTION_ORDER: readonly InspectorSection[] = [
   "geometry",
   "typography",
@@ -312,32 +316,19 @@ const INSPECTOR_CONTROL_GROUP_ORDER: readonly InspectorControlGroup[] = [
   "shadow",
 ];
 
-function localFontLabel(font: BrowserLocalFontData, symbolRole: boolean): string {
-  if (!symbolRole) return font.family.trim();
-  return font.fullName.trim() || [font.family, font.style].filter(Boolean).join(" ").trim();
-}
-
-function sortedLocalFonts(
-  fonts: readonly BrowserLocalFontData[],
-  symbolRole: boolean,
-): BrowserLocalFontData[] {
+function sortedLocalFonts(fonts: readonly BrowserLocalFontData[]): BrowserLocalFontData[] {
   const seen = new Set<string>();
   const result: BrowserLocalFontData[] = [];
   for (const font of fonts) {
-    const label = localFontLabel(font, symbolRole);
-    if (!font.family.trim() || !label) continue;
-    const identity = symbolRole
-      ? font.postscriptName.trim() || label
-      : font.family.trim();
-    const key = identity.toLocaleLowerCase();
+    const family = font.family.trim();
+    if (!family) continue;
+    const key = family.toLocaleLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     result.push(font);
   }
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-  return result.sort((left, right) =>
-    collator.compare(localFontLabel(left, symbolRole), localFontLabel(right, symbolRole))
-  );
+  return result.sort((left, right) => collator.compare(left.family.trim(), right.family.trim()));
 }
 
 function unquoteFontFamily(value: string): string {
@@ -351,6 +342,29 @@ function unquoteFontFamily(value: string): string {
   }
   const primary = trimmed.startsWith("var(") ? trimmed : (trimmed.split(",", 1)[0] ?? trimmed);
   return primary.trim().replace(/^['"]|['"]$/g, "");
+}
+
+/**
+ * The face a CSS family value names, for comparing choices: `var()` references
+ * resolved against the document, then the first family, unquoted and
+ * case-folded. A stored `var(--aries-font-symbols)` and the bundled
+ * `"AriesMorinus"` are the same face and must not list twice.
+ */
+function resolveFontFamilyVariables(value: string): string {
+  let current = value.trim();
+  for (let depth = 0; depth < 4; depth += 1) {
+    const match = /^var\(\s*(--[\w-]+)\s*(?:,\s*([\s\S]+))?\)$/.exec(current);
+    if (!match) break;
+    const resolved = typeof document === "undefined"
+      ? ""
+      : getComputedStyle(document.documentElement).getPropertyValue(match[1]).trim();
+    current = resolved || match[2]?.trim() || "";
+  }
+  return current;
+}
+
+function fontFamilyIdentity(value: string): string {
+  return unquoteFontFamily(resolveFontFamilyVariables(value)).toLocaleLowerCase();
 }
 
 function quoteFontFamily(value: string): string {
@@ -895,7 +909,9 @@ function controlsForElement(
   // positions. That grouping question is unsettled, and until it is, clicking
   // a thing must edit that thing. The authored flags below stay because they
   // are what a corrected role model will need.
-  if (authoring?.fontRef != null) {
+  // A symbol class has no Font family row: its face is the app-wide Glyphs
+  // setting (Application tab), the same on every surface and every theme.
+  if (authoring?.fontRef != null && authoring.fontRef.role !== "symbols") {
     controls.push(authoringFontControl(element, editScope, authoring.fontRef));
   }
   if (authoring?.fontSizePx != null) {
@@ -2070,6 +2086,15 @@ function InspectorCombobox({
                       </span>
                     ) : null}
                   </span>
+                  {option.preview ? (
+                    <span
+                      aria-hidden="true"
+                      className="shrink-0 text-[color:var(--aries-inspector-muted-color)]"
+                      style={{ fontFamily: option.preview.fontFamily }}
+                    >
+                      {option.preview.text}
+                    </span>
+                  ) : null}
                   <Combobox.ItemIndicator className="text-[color:var(--aries-inspector-interactive-color)]">
                     <Check size={12} />
                   </Combobox.ItemIndicator>
@@ -3102,11 +3127,6 @@ function FontControl({
   )
     ? value as ChartStyleFontRef
     : null;
-  const symbolRole = currentFontRef?.role === "symbols"
-    || (
-      currentFontRef == null
-      && control.token.semanticId.toLowerCase().includes("symbol")
-    );
   const currentCssFamily = currentFontRef?.cssFamily ?? String(value);
 
   const loadFonts = async () => {
@@ -3116,7 +3136,7 @@ function FontControl({
     const fontWindow = window as LocalFontWindow;
     // The permission-gated call starts synchronously from the combobox-open
     // gesture. No separate "Installed fonts" button is needed.
-    const localRequest = !symbolRole && typeof fontWindow.queryLocalFonts === "function"
+    const localRequest = typeof fontWindow.queryLocalFonts === "function"
       ? fontWindow.queryLocalFonts()
       : Promise.resolve<readonly BrowserLocalFontData[]>([]);
     const packagedRequest = listStyleLabFonts();
@@ -3125,7 +3145,7 @@ function FontControl({
       packagedRequest,
     ]);
     if (localResult.status === "fulfilled") {
-      setLocalFonts(sortedLocalFonts(localResult.value, false));
+      setLocalFonts(sortedLocalFonts(localResult.value));
       loadedRef.current = true;
     } else {
       setLocalFontError(true);
@@ -3137,60 +3157,54 @@ function FontControl({
   };
 
   const choices = useMemo<FontChoice[]>(() => {
-    const result: FontChoice[] = symbolRole
-      ? [{
-          id: "bundled:aries-morinus",
-          label: "AriesMorinus",
-          cssFamily: quoteFontFamily("AriesMorinus"),
-          fontFamily: "var(--aries-font-symbols)",
-          source: "bundled",
-        }]
-      : [
-          ...BUNDLED_TEXT_FONTS.map(({ id, family }): FontChoice => ({
-            id,
-            label: family,
-            // FreeSans backs the display faces for marks they lack (′ ″).
-            cssFamily: family === "FreeSans"
-              ? quoteFontFamily(family)
-              : `${quoteFontFamily(family)}, ${quoteFontFamily("FreeSans")}, sans-serif`,
-            fontFamily: family,
-            source: "bundled",
-          })),
-          { id: "generic:system-ui", label: "system-ui", cssFamily: "system-ui", fontFamily: "system-ui", source: "generic" },
-          { id: "generic:sans-serif", label: "sans-serif", cssFamily: "sans-serif", fontFamily: "sans-serif", source: "generic" },
-          { id: "generic:serif", label: "serif", cssFamily: "serif", fontFamily: "serif", source: "generic" },
-          { id: "generic:monospace", label: "monospace", cssFamily: "monospace", fontFamily: "monospace", source: "generic" },
-        ];
+    // Text faces only: symbol glyphs take their face from the app-wide Glyphs
+    // setting, never from a part's Font family.
+    const result: FontChoice[] = [
+      ...BUNDLED_TEXT_FONTS.map(({ id, family }): FontChoice => ({
+        id,
+        label: family,
+        // FreeSans backs the display faces for marks they lack (′ ″).
+        cssFamily: family === "FreeSans"
+          ? quoteFontFamily(family)
+          : `${quoteFontFamily(family)}, ${quoteFontFamily("FreeSans")}, sans-serif`,
+        fontFamily: family,
+        source: "bundled",
+      })),
+      { id: "generic:system-ui", label: "system-ui", cssFamily: "system-ui", fontFamily: "system-ui", source: "generic" },
+      { id: "generic:sans-serif", label: "sans-serif", cssFamily: "sans-serif", fontFamily: "sans-serif", source: "generic" },
+      { id: "generic:serif", label: "serif", cssFamily: "serif", fontFamily: "serif", source: "generic" },
+      { id: "generic:monospace", label: "monospace", cssFamily: "monospace", fontFamily: "monospace", source: "generic" },
+    ];
     for (const asset of packagedFonts) {
-      if (asset.role && asset.role !== (symbolRole ? "symbols" : "text")) continue;
+      if (asset.role && asset.role !== "text") continue;
       result.push({
         id: `packaged:${asset.id}`,
         label: asset.family,
         cssFamily: quoteFontFamily(asset.cssFamily || asset.family),
-        fontFamily: asset.cssFamily || asset.family,
+        fontFamily: quoteFontFamily(asset.cssFamily || asset.family),
         source: "packaged",
         asset,
       });
     }
-    if (!symbolRole) {
-      for (const font of localFonts) {
-        result.push({
-          id: `local:${font.postscriptName || font.family}`,
-          label: font.family.trim(),
-          cssFamily: quoteFontFamily(font.family),
-          fontFamily: font.family,
-          source: "local",
-          localFont: font,
-        });
-      }
+    for (const font of localFonts) {
+      result.push({
+        id: `local:${font.postscriptName || font.family}`,
+        label: font.family.trim(),
+        cssFamily: quoteFontFamily(font.family),
+        fontFamily: font.family,
+        source: "local",
+        localFont: font,
+      });
     }
-    const normalizedCurrent = unquoteFontFamily(currentCssFamily).toLocaleLowerCase();
-    if (!result.some((choice) =>
-      unquoteFontFamily(choice.cssFamily).toLocaleLowerCase() === normalizedCurrent
+    // The stored value is listed on its own only when it names a face no
+    // other row offers; the same face spelled another way is that row.
+    const normalizedCurrent = fontFamilyIdentity(currentCssFamily);
+    if (normalizedCurrent && !result.some((choice) =>
+      fontFamilyIdentity(choice.cssFamily) === normalizedCurrent
     )) {
       result.unshift({
         id: "current",
-        label: unquoteFontFamily(currentCssFamily),
+        label: unquoteFontFamily(resolveFontFamilyVariables(currentCssFamily)),
         cssFamily: currentCssFamily,
         fontFamily: currentCssFamily,
         source: "current",
@@ -3203,12 +3217,13 @@ function FontControl({
       seen.add(key);
       return true;
     });
-  }, [currentCssFamily, localFonts, packagedFonts, symbolRole]);
+  }, [currentCssFamily, localFonts, packagedFonts]);
 
-  const selectedChoice = choices.find((choice) =>
-    unquoteFontFamily(choice.cssFamily).toLocaleLowerCase() ===
-      unquoteFontFamily(currentCssFamily).toLocaleLowerCase()
-  ) ?? choices[0] ?? null;
+  const selectedChoice = useMemo(() => {
+    const current = fontFamilyIdentity(currentCssFamily);
+    return choices.find((choice) => fontFamilyIdentity(choice.cssFamily) === current)
+      ?? choices[0] ?? null;
+  }, [choices, currentCssFamily]);
 
   const chooseFont = (choiceId: string) => {
     const choice = choices.find((candidate) => candidate.id === choiceId);
@@ -3216,7 +3231,7 @@ function FontControl({
     const commit = (cssFamily: string) => {
       const nextValue: StyleLabTokenValue = control.authoringKind === "font-ref"
         ? {
-            role: symbolRole ? "symbols" : "text",
+            role: "text",
             source: choice.asset
               ? "asset"
               : choice.localFont
@@ -3546,7 +3561,9 @@ export function ChartStylePanel({
   );
   const setTokenMetadata = useChartStyleEditorStore((state) => state.setTokenMetadata);
   const setSyncStatus = useChartStyleEditorStore((state) => state.setSyncStatus);
-  const acceptRemoteDraft = useChartStyleEditorStore((state) => state.acceptRemoteDraft);
+  const adoptDraft = useChartStyleEditorStore((state) => state.adoptDraft);
+  const wheelDesigns = useChartStyleEditorStore((state) => state.wheelDesigns);
+  const syncedWheelDesigns = useChartStyleEditorStore((state) => state.syncedWheelDesigns);
   const setStyleLabBaseTheme = useChartStyleEditorStore((state) => state.setStyleLabBaseTheme);
   const selectElement = useChartStyleEditorStore((state) => state.selectElement);
   const selectFamily = useChartStyleEditorStore((state) => state.selectFamily);
@@ -3558,7 +3575,7 @@ export function ChartStylePanel({
   const redo = useChartStyleEditorStore((state) => state.redo);
   const [themeSources, setThemeSources] = useState<readonly StyleLabThemeSource[]>([]);
   // Save as new and Rename share one name form; only one is open at a time.
-  const [nameForm, setNameForm] = useState<"saveAs" | "rename" | null>(null);
+  const [nameForm, setNameForm] = useState<"saveAs" | "rename" | "wheelStyle" | null>(null);
   const [newThemeName, setNewThemeName] = useState("");
   const [deleteThemeSource, setDeleteThemeSource] = useState<StyleLabThemeSource | null>(null);
   const [elementClipboard, setElementClipboard] = useState<ElementStyleClipboard | null>(null);
@@ -3581,11 +3598,7 @@ export function ChartStylePanel({
   const initializedRef = useRef(false);
   const remoteAvailableRef = useRef(true);
   const syncInFlightRef = useRef(false);
-  const syncTimerRef = useRef<number | null>(null);
   const flushSyncRef = useRef<() => void>(() => undefined);
-  const remoteCheckRef = useRef<() => void>(() => undefined);
-  const remoteCheckPendingRef = useRef(false);
-  const rebaseCountRef = useRef(0);
   // Retry repeats the failed operation; publishing an empty delta is not a
   // retry of an unsuccessful connection, Save, import, or export.
   const requestRetryRef = useRef<
@@ -3644,121 +3657,26 @@ export function ChartStylePanel({
     return () => window.clearTimeout(timer);
   }, [transferNotice]);
 
-  const rebaseAndRetry = useCallback(async (draftId: string | null) => {
-    try {
-      if (!draftId) throw new StyleLabApiError(t("styleLab.status.conflictDetail"), 409);
-      const draft = await fetchBoundStyleDraft(draftId);
-      const current = useChartStyleEditorStore.getState();
-      // A theme switch replaced the draft meanwhile; its transition reconciles.
-      if (!draft || current.remoteDraftId !== draftId) return;
-      current.acceptRemoteDraft(draft, { preserveLocalChanges: true });
-      flushSyncRef.current();
-    } catch (error: unknown) {
-      if (useChartStyleEditorStore.getState().remoteDraftId !== draftId) return;
-      requestRetryRef.current = error instanceof StyleLabApiError && error.status === 404
-        ? { action: "connect" }
-        : { action: "sync", draftId };
-      useChartStyleEditorStore.getState().setSyncStatus(
-        "error",
-        userErrorMessage(error, t),
-      );
-    }
+  // Every edit goes through the one draft lane (lib/style-lab/style-draft-lane);
+  // the panel only words its failures.
+  useEffect(() => {
+    setStyleDraftLaneReporter({
+      failed: (error) => {
+        const current = useChartStyleEditorStore.getState();
+        requestRetryRef.current = error instanceof StyleLabApiError && error.status === 404
+          ? { action: "connect" }
+          : { action: "sync", draftId: current.remoteDraftId };
+        current.setSyncStatus("error", userErrorMessage(error, t));
+      },
+      undone: () => useChartStyleEditorStore.getState().setSyncStatus("synced", t("styleLab.status.changeUndone")),
+    });
+    return () => setStyleDraftLaneReporter(null);
   }, [t]);
 
   const flushSync = useCallback(() => {
     if (!initializedRef.current || !remoteAvailableRef.current) return;
-    if (syncInFlightRef.current) {
-      syncTimerRef.current = window.setTimeout(() => flushSyncRef.current(), 80);
-      return;
-    }
-    const state = useChartStyleEditorStore.getState();
-    if (state.geometryTransition) return;
-    if (state.gestureStart) {
-      syncTimerRef.current = window.setTimeout(() => flushSyncRef.current(), 80);
-      return;
-    }
-    const desired = cloneChartStyleOverrides(persistedStyleOverrides(state.semanticOverrides));
-    const delta = syncDelta(state.syncedOverrides, desired);
-    if (!Object.keys(delta).length) {
-      state.setSyncStatus("synced");
-      return;
-    }
-    syncInFlightRef.current = true;
-    state.setSyncStatus("saving");
-    let retryDelay: number | null = 80;
-    let rebase = false;
-    void patchCurrentStyleLabDraft(
-      { draftId: state.remoteDraftId ?? undefined, baseRevision: state.remoteRevision, overrides: delta },
-      state.remoteEtag,
-    )
-      .then((draft) => {
-        rebaseCountRef.current = 0;
-        const current = useChartStyleEditorStore.getState();
-        if (current.remoteDraftId === state.remoteDraftId) current.markSynced(draft, desired);
-      })
-      .catch((error: unknown) => {
-        const current = useChartStyleEditorStore.getState();
-        if (current.remoteDraftId !== state.remoteDraftId) return;
-        requestRetryRef.current = error instanceof StyleLabApiError && error.status === 404
-          ? { action: "connect" }
-          : { action: "sync", draftId: state.remoteDraftId };
-        if (error instanceof StyleLabApiError && [404, 409, 412].includes(error.status)) {
-          // Someone else (often this window's own theme or geometry write)
-          // moved the draft on, or a daemon restart dropped the unmodified
-          // draft. Re-read it, keep the unsent edits, try again.
-          retryDelay = null;
-          rebaseCountRef.current += 1;
-          if (rebaseCountRef.current <= MAX_WRITE_REBASES) rebase = true;
-          else current.setSyncStatus("conflict", t("styleLab.status.conflictDetail"));
-          return;
-        }
-        if (styleLabPatchIsSuperseded(delta, current.semanticOverrides)) {
-          // The request failed for an earlier sample while the user kept
-          // editing. Drain the latest values before reporting or undoing it.
-          retryDelay = 80;
-          return;
-        }
-        if (error instanceof StyleLabApiError && error.status >= 400 && error.status < 500) {
-          // The daemon names every refused key. Undo just those edits and
-          // send the rest, so one bad value never blocks the others or the queue.
-          const named = new Set(error.rejectedIds);
-          const rejected = Object.keys(delta).filter((semanticId) =>
-            named.size ? named.has(semanticId) : error.message.includes(semanticId));
-          console.warn("[style-lab] write refused", error.message);
-          if (rejected.length) {
-            current.applyOverrides(Object.fromEntries(rejected.map((semanticId) => {
-              const previous = state.syncedOverrides[semanticId];
-              return [semanticId, previous === undefined ? null : previous];
-            })));
-            current.setSyncStatus("synced", t("styleLab.status.changeUndone"));
-            retryDelay = 80;
-            return;
-          }
-          retryDelay = null;
-        } else {
-          retryDelay = WRITE_RETRY_MS;
-        }
-        current.setSyncStatus("error", userErrorMessage(error, t));
-      })
-      .finally(() => {
-        syncInFlightRef.current = false;
-        if (rebase) {
-          void rebaseAndRetry(state.remoteDraftId);
-          return;
-        }
-        if (remoteCheckPendingRef.current) remoteCheckRef.current();
-        const current = useChartStyleEditorStore.getState();
-        if (
-          retryDelay != null &&
-          !equalChartStyleOverrides(current.syncedOverrides, persistedStyleOverrides(current.semanticOverrides))
-        ) {
-          syncTimerRef.current = window.setTimeout(
-            () => flushSyncRef.current(),
-            retryDelay,
-          );
-        }
-      });
-  }, [rebaseAndRetry, t]);
+    void drainStyleDraftLane().catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     flushSyncRef.current = flushSync;
@@ -3824,11 +3742,9 @@ export function ChartStylePanel({
         .then(({ draft, sources }) => {
           if (controller.signal.aborted) return;
           setThemeSources(sources);
-          const current = useChartStyleEditorStore.getState();
-          acceptRemoteDraft(draft, {
+          adoptDraft(draft, {
             clearHistory: !initializedRef.current,
-            preserveLocalChanges: current.remoteSourceThemeName === draft.sourceThemeName
-              || current.remoteDraftId == null,
+            keepUnsent: true,
           });
           const source = sources.find(
             (candidate) => candidate.name === draft.sourceThemeName,
@@ -3867,7 +3783,7 @@ export function ChartStylePanel({
       reconnectRef.current = () => undefined;
       if (retryTimer != null) window.clearTimeout(retryTimer);
     };
-  }, [acceptRemoteDraft, setStyleLabBaseTheme, setSyncStatus, t]);
+  }, [adoptDraft, setStyleLabBaseTheme, setSyncStatus, t]);
 
   useEffect(() => {
     const source = themeSources.find(
@@ -3884,16 +3800,18 @@ export function ChartStylePanel({
     });
   }, [remoteSourceThemeName, setStyleLabBaseTheme, themeSources]);
 
+  // The wheel type on screen is the one the editor's geometry controls edit.
+  useEffect(() => {
+    useChartStyleEditorStore.getState().setWheelProfile(compositionProfile);
+  }, [compositionProfile]);
+
   useEffect(() => {
     if (!initializedRef.current || !remoteAvailableRef.current) return;
-    if (equalChartStyleOverrides(syncedOverrides, persistedStyleOverrides(semanticOverrides))) return;
+    if (!hasUnsentStyleEdits(useChartStyleEditorStore.getState())) return;
     if (wheelContextSource === remoteSourceThemeName) setLiveAppThemePreview(true);
-    if (syncTimerRef.current != null) window.clearTimeout(syncTimerRef.current);
-    syncTimerRef.current = window.setTimeout(() => flushSyncRef.current(), SYNC_DEBOUNCE_MS);
-    return () => {
-      if (syncTimerRef.current != null) window.clearTimeout(syncTimerRef.current);
-    };
-  }, [revision, semanticOverrides, syncedOverrides, setLiveAppThemePreview, wheelContextSource, remoteSourceThemeName]);
+    scheduleStyleDraftFlush(SYNC_DEBOUNCE_MS);
+  }, [revision, semanticOverrides, syncedOverrides, wheelDesigns, syncedWheelDesigns, geometryGesture,
+    setLiveAppThemePreview, wheelContextSource, remoteSourceThemeName]);
 
   useEffect(() => {
     if (!initializedRef.current || geometryTransition || !wheelContextSource
@@ -3903,59 +3821,9 @@ export function ChartStylePanel({
     });
   }, [geometryTransition, remoteSourceThemeName, wheelContextSource, t]);
 
-  useEffect(() => {
-    let cancelled = false;
-    let reading = false;
-    // Another writer (a second window, an import) changed the draft. Re-read it
-    // once, keeping local edits that have not been written yet. During our own
-    // write the read waits: the write's reply already carries the new revision.
-    const readRemote = async () => {
-      if (cancelled || !initializedRef.current || !remoteAvailableRef.current) return;
-      if (reading || syncInFlightRef.current) {
-        remoteCheckPendingRef.current = true;
-        return;
-      }
-      reading = true;
-      remoteCheckPendingRef.current = false;
-      const startedFrom = useChartStyleEditorStore.getState();
-      try {
-        const draft = await fetchCurrentStyleLabDraft();
-        if (cancelled) return;
-        if (syncInFlightRef.current) {
-          remoteCheckPendingRef.current = true;
-          return;
-        }
-        const state = useChartStyleEditorStore.getState();
-        // A read begun before a write must not roll its acknowledgement back.
-        if (state.remoteDraftId !== startedFrom.remoteDraftId
-          || state.remoteRevision !== startedFrom.remoteRevision) return;
-        // Source transitions reconcile appearance and all five wheels together.
-        if (draft.id !== state.remoteDraftId) return;
-        if (draft.revision <= (state.remoteRevision ?? -1)) return;
-        state.acceptRemoteDraft(draft, { preserveLocalChanges: true });
-      } catch {
-        // Keep the current chart paint stable through a transient daemon restart.
-      } finally {
-        reading = false;
-        if (remoteCheckPendingRef.current && !cancelled && !syncInFlightRef.current) {
-          void readRemote();
-        }
-      }
-    };
-    remoteCheckRef.current = () => void readRemote();
-    const unsubscribe = subscribeStyleDraftChanges((change) => {
-      const state = useChartStyleEditorStore.getState();
-      // Our own acknowledged write echoing back needs no read.
-      if (change?.revision != null && change.draftId === state.remoteDraftId
-        && change.revision <= (state.remoteRevision ?? -1)) return;
-      void readRemote();
-    });
-    return () => {
-      cancelled = true;
-      remoteCheckRef.current = () => undefined;
-      unsubscribe();
-    };
-  }, []);
+  // Outside changes arrive only as the daemon's push (the lane tells this
+  // window's own echo apart by its client id).
+  useEffect(() => subscribeStyleDraftChanges(handleStyleDraftPush), []);
 
   const conflictMessage = t("styleLab.status.conflictDetail");
   const conflictMessageRef = useRef(conflictMessage);
@@ -3964,7 +3832,6 @@ export function ChartStylePanel({
   }, [conflictMessage]);
 
   useEffect(() => () => {
-    if (syncTimerRef.current != null) window.clearTimeout(syncTimerRef.current);
     // Pane close is not a save: publish any final debounced edit to the
     // working copy (parked per theme, kept across restart) and unmount.
     flushSyncRef.current();
@@ -3972,10 +3839,6 @@ export function ChartStylePanel({
 
   const save = useCallback((): void => {
     if (syncInFlightRef.current) return;
-    if (syncTimerRef.current != null) {
-      window.clearTimeout(syncTimerRef.current);
-      syncTimerRef.current = null;
-    }
     syncInFlightRef.current = true;
     useChartStyleEditorStore.getState().setSyncStatus("saving");
     void saveWorkingTheme(conflictMessageRef.current)
@@ -4021,29 +3884,21 @@ export function ChartStylePanel({
     if (!name) return;
     const state = useChartStyleEditorStore.getState();
     if (syncInFlightRef.current || state.remoteRevision == null) return;
-    if (syncTimerRef.current != null) {
-      window.clearTimeout(syncTimerRef.current);
-      syncTimerRef.current = null;
-    }
     syncInFlightRef.current = true;
     state.setSyncStatus("saving");
-    let desired: ChartStyleSemanticOverrides = {};
-    void flushWheelGeometry().then(() => enqueueWheelPresetWrite(async () => {
-      const current = await refreshStyleDraftForSave(t("styleLab.status.conflictDetail"));
-      desired = persistedStyleOverrides(current.semanticOverrides);
-      const delta = syncDelta(current.syncedOverrides, desired);
+    // Every edit is written first; the new theme is that revision.
+    void drainStyleDraftLane().then(() => enqueueWheelPresetWrite(async () => {
+      const current = useChartStyleEditorStore.getState();
       current.setSyncStatus("saving");
       return saveCurrentStyleLabDraftAsTheme(name, {
         baseRevision: current.remoteRevision ?? undefined,
-        overrides: delta,
         activate: true,
         promoteWorkingCopy: true,
-        ...await checkedStyleLabSaveContext(t("styleLab.status.conflictDetail")),
+        ...checkedStyleLabSaveContext(t("styleLab.status.conflictDetail")),
       });
     }))
       .then(async (draft) => {
-        useChartStyleEditorStore.getState().markSynced(draft, desired);
-        acceptRemoteDraft(draft, { clearHistory: true, preserveLocalChanges: true });
+        adoptDraft(draft, { clearHistory: true, keepUnsent: true });
         try {
           const sources = await fetchStyleLabThemeSources();
           setThemeSources(sources);
@@ -4076,12 +3931,33 @@ export function ChartStylePanel({
         syncInFlightRef.current = false;
       });
   }, [
-    acceptRemoteDraft,
+    adoptDraft,
     newThemeName,
     setStyleLabBaseTheme,
     setSyncStatus,
     t,
   ]);
+
+  // "Save wheel as style…": the catalog gains a copy of the theme's wheel for
+  // the wheel type being edited; the theme itself is not touched.
+  const saveWheelStyle = useCallback((event?: FormEvent<HTMLFormElement>): void => {
+    event?.preventDefault();
+    const name = newThemeName.trim();
+    if (!name || syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
+    void saveWheelAsStyle(compositionProfile, name)
+      .then(() => {
+        setNameForm(null);
+        setNewThemeName("");
+        setSyncStatus("synced", t("styleLab.status.wheelStyleSaved", { name }));
+      })
+      .catch((error: unknown) => {
+        setSyncStatus("error", userErrorMessage(error, t));
+      })
+      .finally(() => {
+        syncInFlightRef.current = false;
+      });
+  }, [compositionProfile, newThemeName, setSyncStatus, t]);
 
   const renameTheme = useCallback((event?: FormEvent<HTMLFormElement>): void => {
     event?.preventDefault();
@@ -4095,7 +3971,7 @@ export function ChartStylePanel({
       .then(async () => {
         setThemeSources(await fetchStyleLabThemeSources());
         // The rename carries into the open working copy under a new revision.
-        acceptRemoteDraft(await fetchCurrentStyleLabDraft());
+        adoptDraft(await fetchCurrentStyleLabDraft());
         setNameForm(null);
         setNewThemeName("");
         setSyncStatus("synced", t("styleLab.status.themeRenamed", { name }));
@@ -4107,7 +3983,7 @@ export function ChartStylePanel({
       .finally(() => {
         syncInFlightRef.current = false;
       });
-  }, [acceptRemoteDraft, newThemeName, setSyncStatus, t, themeSources]);
+  }, [adoptDraft, newThemeName, setSyncStatus, t, themeSources]);
 
   const deleteSavedTheme = useCallback((): void => {
     const target = deleteThemeSource;
@@ -4117,15 +3993,8 @@ export function ChartStylePanel({
       syncInFlightRef.current
       || !canPersistStyleDraft(state.syncStatus, state.remoteRevision)
       || target.name !== state.remoteSourceThemeName
-      || !equalChartStyleOverrides(
-        state.syncedOverrides,
-        persistedStyleOverrides(state.semanticOverrides),
-      )
+      || hasUnsentStyleEdits(state)
     ) return;
-    if (syncTimerRef.current != null) {
-      window.clearTimeout(syncTimerRef.current);
-      syncTimerRef.current = null;
-    }
     syncInFlightRef.current = true;
     state.setSyncStatus("saving");
     let deleted = false;
@@ -4149,7 +4018,7 @@ export function ChartStylePanel({
           ? await createStyleLabDraftFromTheme(fallback.name)
           : await createCurrentStyleLabDraft(t("styleLab.draft.workingName"));
         setThemeSources(sources);
-        acceptRemoteDraft(draft, { clearHistory: true });
+        adoptDraft(draft, { clearHistory: true });
         if (fallback) {
           setStyleLabBaseTheme({
             sourceThemeName: fallback.name,
@@ -4176,7 +4045,7 @@ export function ChartStylePanel({
         syncInFlightRef.current = false;
       });
   }, [
-    acceptRemoteDraft,
+    adoptDraft,
     deleteThemeSource,
     setStyleLabBaseTheme,
     setSyncStatus,
@@ -4188,20 +4057,20 @@ export function ChartStylePanel({
     if (
       syncInFlightRef.current || state.geometryTransition || state.gestureStart
       || !canPersistStyleDraft(state.syncStatus, state.remoteRevision)
-      || !equalChartStyleOverrides(state.syncedOverrides, persistedStyleOverrides(state.semanticOverrides))
+      || hasUnsentStyleEdits(state)
     ) return;
     syncInFlightRef.current = true;
     useChartStyleEditorStore.setState({geometryTransition: true});
     state.setSyncStatus("saving");
-    void flushWheelGeometry().then(() => enqueueWheelPresetWrite(async () => {
+    void drainStyleDraftLane().then(() => enqueueWheelPresetWrite(async () => {
       const current = useChartStyleEditorStore.getState();
       const draft = await revertCurrentStyleLabDraft({
         baseRevision: current.remoteRevision ?? undefined,
-        ...await checkedStyleLabSaveContext(t("styleLab.status.conflictDetail")),
+        ...checkedStyleLabSaveContext(t("styleLab.status.conflictDetail")),
         factoryDefault: false,
       });
-      acceptRemoteDraft(draft, { clearHistory: true });
-      if (draft.wheelPresets) acceptWheelThemePresets(draft.wheelPresets, current.geometryProfile);
+      adoptDraft(draft, { clearHistory: true });
+      if (draft.wheelPresets) useChartStyleEditorStore.getState().acceptWheelPresets(draft.wheelPresets);
       setSyncStatus("synced", t("styleLab.status.reverted"));
     }))
       .catch((error: unknown) => {
@@ -4212,26 +4081,25 @@ export function ChartStylePanel({
         syncInFlightRef.current = false;
         useChartStyleEditorStore.setState({geometryTransition: false});
       });
-  }, [acceptRemoteDraft, setSyncStatus, t]);
+  }, [adoptDraft, setSyncStatus, t]);
 
   const restoreFactoryTheme = useCallback((): void => {
     const state = useChartStyleEditorStore.getState();
     if (
       syncInFlightRef.current
       || !canPersistStyleDraft(state.syncStatus, state.remoteRevision)
-      || !equalChartStyleOverrides(state.syncedOverrides, persistedStyleOverrides(state.semanticOverrides))
+      || hasUnsentStyleEdits(state)
     ) return;
     syncInFlightRef.current = true;
     state.setSyncStatus("saving");
-    void flushWheelGeometry().then(() => enqueueWheelPresetWrite(async () => revertCurrentStyleLabDraft({
-      baseRevision: state.remoteRevision ?? undefined,
-      ...await checkedStyleLabSaveContext(t("styleLab.status.conflictDetail")),
+    void drainStyleDraftLane().then(() => enqueueWheelPresetWrite(async () => revertCurrentStyleLabDraft({
+      baseRevision: useChartStyleEditorStore.getState().remoteRevision ?? undefined,
+      ...checkedStyleLabSaveContext(t("styleLab.status.conflictDetail")),
       factoryDefault: true,
     })))
       .then(async (draft) => {
-        acceptRemoteDraft(draft, { clearHistory: true });
-        const current = useChartStyleEditorStore.getState();
-        if (draft.wheelPresets) acceptWheelThemePresets(draft.wheelPresets, current.geometryProfile);
+        adoptDraft(draft, { clearHistory: true });
+        if (draft.wheelPresets) useChartStyleEditorStore.getState().acceptWheelPresets(draft.wheelPresets);
         const sources = await fetchStyleLabThemeSources();
         setThemeSources(sources);
         const restored = sources.find(
@@ -4256,7 +4124,7 @@ export function ChartStylePanel({
       .finally(() => {
         syncInFlightRef.current = false;
       });
-  }, [acceptRemoteDraft, setStyleLabBaseTheme, setSyncStatus, t]);
+  }, [adoptDraft, setStyleLabBaseTheme, setSyncStatus, t]);
 
   const importThemeFile = useCallback((event: ChangeEvent<HTMLInputElement>) => {
     const input = event.currentTarget;
@@ -4265,10 +4133,6 @@ export function ChartStylePanel({
     if (syncInFlightRef.current) {
       input.value = "";
       return;
-    }
-    if (syncTimerRef.current != null) {
-      window.clearTimeout(syncTimerRef.current);
-      syncTimerRef.current = null;
     }
     syncInFlightRef.current = true;
     const run = async () => {
@@ -4287,7 +4151,7 @@ export function ChartStylePanel({
         importedDraft = await importStyleLabTheme(profile);
       }
       if (!importedDraft) throw new StyleLabInputError(t("styleLab.import.invalidFile"));
-      acceptRemoteDraft(importedDraft, { clearHistory: true });
+      adoptDraft(importedDraft, { clearHistory: true });
       const sources = await fetchStyleLabThemeSources();
       setThemeSources(sources);
       const source = sources.find(
@@ -4328,7 +4192,7 @@ export function ChartStylePanel({
         input.value = "";
       });
   }, [
-    acceptRemoteDraft,
+    adoptDraft,
     setStyleLabBaseTheme,
     setSyncStatus,
     t,
@@ -4336,9 +4200,8 @@ export function ChartStylePanel({
 
   const exportProfile = useCallback((): void => {
     setSyncStatus("saving");
-    void flushWheelGeometry().then(() => enqueueWheelPresetWrite(async () => {
-      await flushStyleLabAppearance();
-      const binding = await checkedStyleLabSaveContext(t("styleLab.status.conflictDetail"));
+    void drainStyleDraftLane().then(() => enqueueWheelPresetWrite(async () => {
+      const binding = checkedStyleLabSaveContext(t("styleLab.status.conflictDetail"));
       return fetchStyleLabDraftExport(binding.draftId, undefined, binding);
     }))
       .then((profile) => {
@@ -4367,10 +4230,7 @@ export function ChartStylePanel({
     if (
       syncInFlightRef.current
       || !canPersistStyleDraft(state.syncStatus, state.remoteRevision)
-      || !equalChartStyleOverrides(
-        state.syncedOverrides,
-        persistedStyleOverrides(state.semanticOverrides),
-      )
+      || hasUnsentStyleEdits(state)
     ) return;
     setThemeSources((current) => current.map((candidate) => (
       candidate.name === state.remoteSourceThemeName
@@ -4389,7 +4249,7 @@ export function ChartStylePanel({
         chartData: source.chartData,
         appAuthoring: source.appAuthoring,
       });
-      useChartStyleEditorStore.getState().acceptRemoteDraft(
+      useChartStyleEditorStore.getState().adoptDraft(
         draft,
         { clearHistory: true },
       );
@@ -4782,10 +4642,7 @@ export function ChartStylePanel({
     applyOverrides(patch);
     setSyncStatus("synced", t("styleLab.status.wheelSynced"));
   }, [applyOverrides, compositionProfile, semanticOverrides, setSyncStatus, t]);
-  const pending = !equalChartStyleOverrides(
-    syncedOverrides,
-    persistedStyleOverrides(semanticOverrides),
-  );
+  const pending = useChartStyleEditorStore(hasUnsentStyleEdits);
   const canSave = syncStatus === "synced" && !pending && !geometryTransition && !geometryGesture;
   const canSaveAs = canPersistStyleDraft(syncStatus, remoteRevision)
     && !geometryTransition && !geometryGesture;
@@ -4802,6 +4659,8 @@ export function ChartStylePanel({
     && selectedThemeSource?.deletable === true
     && Boolean(selectedThemeSource.profileId);
   const canRenameTheme = canDeleteTheme && nameForm == null;
+  const canSaveWheelStyle = canSaveAs && editorDomain === "chart" && wheelContextSource != null
+    && wheelContextSource === remoteSourceThemeName && nameForm == null;
   const canCopyElement = editorDomain === "chart"
     && Boolean(selectedElement)
     && transferControls.some((control) => !isWheelGeometryKey(control.semanticId));
@@ -4818,7 +4677,6 @@ export function ChartStylePanel({
     ? syncDetail ?? t(`styleLab.status.${syncStatus}`)
     : syncStatus === "synced" ? syncDetail : null;
   const retryWrite = () => {
-    rebaseCountRef.current = 0;
     if (!initializedRef.current || !remoteAvailableRef.current) {
       reconnectRef.current();
       return;
@@ -4835,7 +4693,7 @@ export function ChartStylePanel({
       case "import": importInputRef.current?.click(); break;
       case "export": exportProfile(); break;
       case "selectTheme": selectThemeSource(request.sourceThemeName); break;
-      default: void rebaseAndRetry(request?.draftId ?? useChartStyleEditorStore.getState().remoteDraftId);
+      default: void retryStyleDraftWrites().catch(() => undefined);
     }
   };
 
@@ -4900,6 +4758,15 @@ export function ChartStylePanel({
               </DropdownMenuItem>
               <DropdownMenuItem disabled={!canRestoreFactory} onClick={restoreFactoryTheme}>
                 {t("styleLab.action.restoreFactoryTheme")}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!canSaveWheelStyle}
+                onClick={() => {
+                  setNewThemeName("");
+                  setNameForm("wheelStyle");
+                }}
+              >
+                {t("styleLab.action.saveWheelAsStyle")}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
@@ -5193,13 +5060,13 @@ export function ChartStylePanel({
       {nameForm ? (
         <form
           className="shrink-0 border-t border-[color:var(--aries-inspector-divider-color)] p-2"
-          onSubmit={nameForm === "rename" ? renameTheme : saveAsTheme}
+          onSubmit={nameForm === "rename" ? renameTheme : nameForm === "wheelStyle" ? saveWheelStyle : saveAsTheme}
         >
           <label
             htmlFor="style-lab-new-theme-name"
             className="mb-1 block text-[length:var(--aries-font-size-micro)] text-[color:var(--aries-inspector-muted-color)]"
           >
-            {t("styleLab.saveAs.name")}
+            {nameForm === "wheelStyle" ? t("wheelPreset.name") : t("styleLab.saveAs.name")}
           </label>
           <input
             data-aries-control-appearance="local"
@@ -5207,7 +5074,7 @@ export function ChartStylePanel({
             autoFocus
             maxLength={80}
             value={newThemeName}
-            placeholder={t("styleLab.saveAs.placeholder")}
+            placeholder={nameForm === "wheelStyle" ? t("wheelPreset.name") : t("styleLab.saveAs.placeholder")}
             className="h-8 w-full rounded-[var(--aries-radius-control-compact)] border border-[color:var(--aries-inspector-divider-color)] bg-[var(--aries-inspector-background)] px-2 text-[length:var(--aries-font-size-small)] text-[color:var(--aries-inspector-value-color)] outline-none focus:border-[color:var(--aries-inspector-interactive-color)]"
             onChange={(event) => setNewThemeName(event.currentTarget.value)}
           />
@@ -5227,10 +5094,12 @@ export function ChartStylePanel({
               disabled={
                 !newThemeName.trim()
                 || (nameForm === "rename" ? !canDeleteTheme : !canSaveAs)
+                || (nameForm === "wheelStyle" && wheelContextSource !== remoteSourceThemeName)
               }
               className="inline-flex h-7 items-center rounded-[var(--aries-radius-control-compact)] border border-[color:var(--aries-inspector-divider-color)] px-2 text-[length:var(--aries-font-size-small)] text-[color:var(--aries-inspector-title-color)] hover:bg-[var(--aries-navbar-hover-bg)] disabled:cursor-default disabled:opacity-30"
             >
-              {nameForm === "rename" ? t("styleLab.rename.save") : t("styleLab.saveAs.save")}
+              {nameForm === "rename" ? t("styleLab.rename.save")
+                : nameForm === "wheelStyle" ? t("wheelPreset.save") : t("styleLab.saveAs.save")}
             </button>
           </div>
         </form>

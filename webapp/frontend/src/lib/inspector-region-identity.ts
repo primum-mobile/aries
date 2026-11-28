@@ -29,6 +29,9 @@ export function regionObjectId(region: HoverRegion): string | null {
     return `${region.p1}:${region.p2}:${region.aspectType}`;
   }
   if (region.kind === "drishti") return region.relationId;
-  if (region.kind === "declination") return region.partner != null ? `${region.seId}:${region.partner}` : String(region.seId);
+  if (region.kind === "declination") {
+    if (region.partner == null) return String(region.seId);
+    return `${region.scope === "interchart" ? "interchart:" : ""}${region.seId}:${region.partner}`;
+  }
   return null;
 }

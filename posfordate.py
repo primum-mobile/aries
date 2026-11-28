@@ -24,6 +24,7 @@ import chart
 import houses
 import planets
 import primdirs
+import untimed_chart
 import util
 
 # Progression methods
@@ -951,6 +952,9 @@ def make_progressed_chart_by_symbolic_age(radix_chart, options, symbolic_age,
     prg._progressed_angle_method = angle_method
     prg._progression_age_years = float(age_years)
     prg._progression_symbolic_age = float(symbolic_age)
+    # Built from the radix moment: an untimed radix has no progressed angles,
+    # cusps or Lots (the chart draws the "None" wheel).
+    untimed_chart.mark_derived(prg, radix_chart)
 
     years_passed = int(math.floor(age_years + 1e-12)) if age_years >= 0.0 else int(math.ceil(age_years - 1e-12))
     return years_passed, age_years, (int(py), int(pm), int(pd)), prg
@@ -1085,4 +1089,7 @@ def _make_solar_arc_chart(radix_chart, options, birth_jd, age_years, calflag,
     prg._progression_age_years = float(age_years)
     prg._progression_symbolic_age = float(age_years)
     prg._solar_arc_degrees = float(arc)
+    # A directed copy of the radix: an untimed radix has no directed angles,
+    # cusps or Lots (the chart draws the "None" wheel).
+    untimed_chart.mark_derived(prg, radix_chart)
     return years_passed, age_years, (int(py), int(pm), int(pd)), prg

@@ -20,7 +20,7 @@ import {
   type DirectionCustomSignificator,
   type SupplementaryBindingPayload,
   type WorkspaceOpenResult,
-  type EditorCursorSeed,
+  type EditorSession,
 } from "@/lib/daemon/client";
 import {
   sourceLiveFollowPolicy,
@@ -31,6 +31,7 @@ import { hasRadixPane, livePane, radixPaneOwner, retainRadixPanes } from "@/lib/
 import { noteTouchPaneOpened, restoreTouchPane } from "@/stores/touch-pane-store";
 import { rightPaneWidthPolicy, useFrameLayoutStore } from "@/stores/frame-layout-store";
 import { activeRightPaneModule } from "@/components/workshell/right-pane-layout";
+import type { EclipseSarosRequest } from "@/lib/eclipse-saros";
 
 export type HoverRegion = {
   viewDocumentId?: string;
@@ -86,7 +87,7 @@ export type HoverRegion = {
   | { kind: "aspect"; p1: string; p2: string; aspectType: number; scope?: "primary" | "interchart"; method?: string; contactId?: string }
   | { kind: "drishti"; relationId: string; method: "parashari" | "jaimini" }
   /** Chart dashboard: a body's parallels / contraparallels in orb, or one pair. */
-  | { kind: "declination"; seId: number; partner?: number });
+  | { kind: "declination"; seId: number; partner?: number; scope?: "interchart" });
 
 export function hoverRegionKey(region: HoverRegion | null): string | null {
   const semantic = semanticHoverRegionKey(region);
@@ -127,7 +128,7 @@ function semanticHoverRegionKey(region: HoverRegion | null): string | null {
     case "secondary_ring":
       return `secondary_ring:${region.family}:${region.itemId}:${region.starCode ?? ""}:${region.searchObjectId ?? ""}:${region.label}${role}`;
     case "declination":
-      return `declination:${region.seId}:${region.partner ?? ""}`;
+      return `declination:${region.scope ?? "primary"}:${region.seId}:${region.partner ?? ""}`;
     case "aspect":
       return region.contactId ? `aspect:${region.method}:${region.contactId}`
         : `aspect:${region.scope ?? "primary"}:${region.p1}:${region.p2}:${region.aspectType}`;
@@ -194,8 +195,6 @@ export type TimeLordPaneState = {
   followPolicy?: ListFollowPolicy;
 };
 
-export type VimshottariPreferences =
-  SidebarListPreferencesPayload["vimshottari"];
 
 // Zodiacal Releasing right pane — the webapp surface for the wx in-frame ZR
 // table (zodiacalreleasingwnd.ZRWnd hosted by morin._workspace_table_zodiacal_releasing,
@@ -245,14 +244,11 @@ export type EclipsesPaneState = {
   documentId: string;
   sourceName: string;
   followPolicy?: ListFollowPolicy;
+  /** A Saros series to show once (eclipse-saros-actions.showSarosSeriesInEclipseList). */
+  sarosRequest?: EclipseSarosRequest;
 };
 
 export type PdPositionsPaneState = {
-  documentId: string;
-  sourceName: string;
-};
-
-export type LunarMansionsPaneState = {
   documentId: string;
   sourceName: string;
 };
@@ -483,6 +479,11 @@ export type AstrocartControlsPaneState = {
   documentId: string;
 };
 
+/** The Graphic Ephemeris view controls for one ephemeris document. */
+export type EphemerisControlsPaneState = {
+  documentId: string;
+};
+
 export type CalendarPaneState = {
   documentId: string;
 };
@@ -522,11 +523,11 @@ export type RightInspectorPaneState =
   | { kind: "profections"; state: ProfectionsPaneState }
   | { kind: "eclipses"; state: EclipsesPaneState }
   | { kind: "pd-positions"; state: PdPositionsPaneState }
-  | { kind: "lunar-mansions"; state: LunarMansionsPaneState }
   | { kind: "synodic-cycles"; state: SynodicCyclesPaneState }
   | { kind: "aspect-list"; state: AspectListPaneState }
   | { kind: "calendar"; state: CalendarPaneState }
   | { kind: "astrocart-controls"; state: AstrocartControlsPaneState }
+  | { kind: "ephemeris-controls"; state: EphemerisControlsPaneState }
   | { kind: "feature-catalog"; state: FeatureCatalogPaneState };
 
 export type RightInspectorPaneKind = RightInspectorPaneState["kind"];
@@ -542,12 +543,12 @@ type RightPaneKey =
   | "profectionsPane"
   | "eclipsesPane"
   | "pdPositionsPane"
-  | "lunarMansionsPane"
   | "synodicCyclesPane"
   | "chartEventsPane"
   | "aspectListPane"
   | "calendarPane"
   | "astrocartControlsPane"
+  | "ephemerisControlsPane"
   | "featureCatalogPane";
 
 export const RIGHT_PANE_KEYS = [
@@ -561,12 +562,12 @@ export const RIGHT_PANE_KEYS = [
   "profectionsPane",
   "eclipsesPane",
   "pdPositionsPane",
-  "lunarMansionsPane",
   "synodicCyclesPane",
   "chartEventsPane",
   "aspectListPane",
   "calendarPane",
   "astrocartControlsPane",
+  "ephemerisControlsPane",
   "featureCatalogPane",
 ] as const satisfies readonly RightPaneKey[];
 
@@ -641,8 +642,6 @@ export type WorkspaceDocument = {
     | "directions"
     | "astrolabe"
     | "astrolog-sphere"
-    | "square-chart"
-    | "mundane-chart"
     | "ephemeris"
     | "transit-search"
     | "ascensional-transits"
@@ -704,6 +703,17 @@ export type WorkspaceDocument = {
    * children may have no chart session; callers can fall back to their parent
    * radix document's gate for sidebar/menu launchers. */
   enabledActions?: Record<string, boolean>;
+  /** The bottom-pane tables this chart shows unavailable (daemon
+   * bottomPaneUnavailable): left out of the pane's document, kept in its list. */
+  bottomPaneUnavailable?: readonly string[];
+};
+
+/** Open the chart editor for a document, optionally with a session the
+ * caller already fetched (the chart events pane checks its lane first). */
+export type ChartEditorRequest = {
+  documentId: string;
+  intent?: "new-event";
+  session?: EditorSession;
 };
 
 /** Resolve a daemon document's stable semantic title in the active locale.
@@ -736,7 +746,6 @@ type WorkspaceState = {
   profectionsPane: ProfectionsPaneState | null;
   eclipsesPane: EclipsesPaneState | null;
   pdPositionsPane: PdPositionsPaneState | null;
-  lunarMansionsPane: LunarMansionsPaneState | null;
   synodicCyclesPane: SynodicCyclesPaneState | null;
   synodicListPreferencesByDocument: Record<string, SynodicListPreferences>;
   chartEventsPane: ChartEventsPaneState | null;
@@ -747,6 +756,7 @@ type WorkspaceState = {
   calendarView: CalendarView;
   calendarEvents: CalendarEventState[] | null;
   astrocartControlsPane: AstrocartControlsPaneState | null;
+  ephemerisControlsPane: EphemerisControlsPaneState | null;
   featureCatalogPane: FeatureCatalogPaneState | null;
   timedChartListRowLinkDocumentIds: Record<string, true>;
 
@@ -801,15 +811,10 @@ type WorkspaceState = {
     | ((radix: WorkspaceDocument) => void)
     | null;
 
-  // Edit-chart bridge. The Personal Data editor dialog is local React state in
-  // home-client; the radix-wheel context menu's "Edit chart data" item triggers
-  // it without prop-drilling. home-client registers its editor opener here; the
-  // menu calls requestEditChart with the radix to edit. Ephemeral (a function).
-  editChartRequester:
-    | ((radix: WorkspaceDocument) => void)
-    | null;
-  eventEditorRequester: ((documentId: string, seed?: EditorCursorSeed) => void) | null;
-  setEventEditorRequester: (fn: ((documentId: string, seed?: EditorCursorSeed) => void) | null) => void;
+  // Chart editor bridge. The editor dialog is local React state in home-client;
+  // the toolbar pencil, Chart > Data and the chart events pane open it through
+  // the opener home-client registers here. Ephemeral (a function).
+  chartEditorRequester: ((request: ChartEditorRequest) => void) | null;
 
   // UX-state actions
   setHoveredRegion: (region: HoverRegion | null) => void;
@@ -834,9 +839,6 @@ type WorkspaceState = {
   ) => void;
   openTimeLordPane: (state: TimeLordPaneState) => void;
   closeTimeLordPane: () => void;
-  setVimshottariPreferences: (
-    patch: Partial<VimshottariPreferences>,
-  ) => void;
   openZodiacalReleasingPane: (state: ZodiacalReleasingPaneState) => void;
   closeZodiacalReleasingPane: () => void;
   openFirdariaPane: (state: FirdariaPaneState) => void;
@@ -849,8 +851,6 @@ type WorkspaceState = {
   closeEclipsesPane: () => void;
   openPdPositionsPane: (state: PdPositionsPaneState) => void;
   closePdPositionsPane: () => void;
-  openLunarMansionsPane: (state: LunarMansionsPaneState) => void;
-  closeLunarMansionsPane: () => void;
   openSynodicCyclesPane: (state: SynodicCyclesPaneState) => void;
   closeSynodicCyclesPane: () => void;
   setSynodicListPreferences: (
@@ -872,6 +872,8 @@ type WorkspaceState = {
   setCalendarEvents: (events: CalendarEventState[]) => void;
   openAstrocartControlsPane: (state: AstrocartControlsPaneState) => void;
   closeAstrocartControlsPane: () => void;
+  openEphemerisControlsPane: (state: EphemerisControlsPaneState) => void;
+  closeEphemerisControlsPane: () => void;
   openFeatureCatalogPane: () => void;
   openHelpPane: () => void;
   openLegalDocumentPane: (document: "license" | "notices") => void;
@@ -932,14 +934,10 @@ type WorkspaceState = {
    * registered). Called by the radix-wheel context menu's Synastry item. */
   requestSynastryPartner: (radix: WorkspaceDocument) => void;
 
-  /** Register (or clear) the edit-chart editor opener. home-client sets this to
-   * its editor-dialog opener on mount. */
-  setEditChartRequester: (
-    fn: ((radix: WorkspaceDocument) => void) | null,
-  ) => void;
-  /** Invoke the registered edit-chart editor for a radix (no-op if none
-   * registered). Called by the radix-wheel context menu's "Edit chart data". */
-  requestEditChart: (radix: WorkspaceDocument) => void;
+  /** Register (or clear) the chart editor opener (home-client, on mount). */
+  setChartEditorRequester: (fn: ((request: ChartEditorRequest) => void) | null) => void;
+  /** Open the chart editor for a document; the daemon decides what it edits. */
+  requestChartEditor: (request: ChartEditorRequest) => void;
 };
 
 const EMPTY_RIGHT_PANES = {
@@ -953,12 +951,12 @@ const EMPTY_RIGHT_PANES = {
   profectionsPane: null,
   eclipsesPane: null,
   pdPositionsPane: null,
-  lunarMansionsPane: null,
   synodicCyclesPane: null,
   chartEventsPane: null,
   aspectListPane: null,
   calendarPane: null,
   astrocartControlsPane: null,
+  ephemerisControlsPane: null,
   featureCatalogPane: null,
 } satisfies Pick<WorkspaceState, RightPaneKey>;
 
@@ -1095,7 +1093,6 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   profectionsPane: null,
   eclipsesPane: null,
   pdPositionsPane: null,
-  lunarMansionsPane: null,
   synodicCyclesPane: null,
   synodicListPreferencesByDocument: {},
   chartEventsPane: null,
@@ -1106,6 +1103,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   calendarView: "month",
   calendarEvents: null,
   astrocartControlsPane: null,
+  ephemerisControlsPane: null,
   featureCatalogPane: null,
   timedChartListRowLinkDocumentIds: {},
   selectedAspectBody: null,
@@ -1118,9 +1116,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   timedChartShowRadix: false,
   aspectListPerfectionLinkMode: "transits",
   synastryPartnerRequester: null,
-  editChartRequester: null,
-  eventEditorRequester: null,
-  setEventEditorRequester: (fn) => set({ eventEditorRequester: fn }),
+  chartEditorRequester: null,
 
   setHoveredRegion: (region) => {
     if (hoverRegionKey(get().hoveredRegion) === hoverRegionKey(region)) return;
@@ -1232,22 +1228,6 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       }),
     ),
   closeTimeLordPane: () => set({ timeLordPane: null }),
-  setVimshottariPreferences: (patch) => {
-    set((current) => {
-      const defaults =
-        current.sidebarListPreferenceDefaults ?? DEFAULT_SIDEBAR_LIST_PREFERENCES;
-      return {
-        sidebarListPreferenceDefaults: {
-          ...defaults,
-          vimshottari: {
-            ...defaults.vimshottari,
-            ...patch,
-          },
-        },
-      };
-    });
-    persistSidebarListPreferencePatch({ vimshottari: patch });
-  },
   openZodiacalReleasingPane: (state) =>
     set((current) =>
       activateRetainedRightPane(current, "zodiacalReleasingPane", {
@@ -1291,11 +1271,6 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   openPdPositionsPane: (state) =>
     set((current) => activateRetainedRightPane(current, "pdPositionsPane", state)),
   closePdPositionsPane: () => set({ pdPositionsPane: null }),
-  openLunarMansionsPane: (state) =>
-    set((current) =>
-      activateRetainedRightPane(current, "lunarMansionsPane", state),
-    ),
-  closeLunarMansionsPane: () => set({ lunarMansionsPane: null }),
   openSynodicCyclesPane: (state) =>
     set((current) =>
       activateRetainedRightPane(current, "synodicCyclesPane", {
@@ -1377,6 +1352,9 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   openAstrocartControlsPane: (state) =>
     set(openExclusiveRightPane("astrocartControlsPane", state)),
   closeAstrocartControlsPane: () => set({ astrocartControlsPane: null }),
+  openEphemerisControlsPane: (state) =>
+    set((current) => activateRetainedRightPane(current, "ephemerisControlsPane", state)),
+  closeEphemerisControlsPane: () => set({ ephemerisControlsPane: null }),
   openFeatureCatalogPane: () =>
     set((current) =>
       openExclusiveRightPane("featureCatalogPane", {
@@ -1455,10 +1433,9 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     const fn = useWorkspaceStore.getState().synastryPartnerRequester;
     if (fn) fn(radix);
   },
-  setEditChartRequester: (fn) => set({ editChartRequester: fn }),
-  requestEditChart: (radix) => {
-    const fn = useWorkspaceStore.getState().editChartRequester;
-    if (fn) fn(radix);
+  setChartEditorRequester: (fn) => set({ chartEditorRequester: fn }),
+  requestChartEditor: (request) => {
+    useWorkspaceStore.getState().chartEditorRequester?.(request);
   },
 }));
 
@@ -1517,6 +1494,7 @@ function radixPaneModule(chrome: RadixPaneChrome) {
     notesOpen: chrome.notesPane !== null,
     styleEditorOpen: chrome.stylePane !== null,
     activeAstrocartDocumentId: map?.documentId ?? null,
+    activeEphemerisDocumentId: active?.launcherKind === "ephemeris" ? active.documentId : null,
   });
 }
 
@@ -1594,7 +1572,7 @@ function reopenRememberedRadixPane(options?: { skipStyleEditor?: boolean }): boo
   panesByRadix = restored.retained;
   const next = restored.panes;
   if (!hasRadixPane(next)) return false;
-  if (next.astrocartControlsPane && !radixPaneModule(next)) return false;
+  if ((next.astrocartControlsPane || next.ephemerisControlsPane) && !radixPaneModule(next)) return false;
   // Inspector intent must not revive the editor; branch navigation still can.
   if (options?.skipStyleEditor && next.stylePane) return false;
   // Reopen the saved object directly: no activation counter, new launch seed,
@@ -1644,7 +1622,7 @@ useDaemonWorkspaceStore.subscribe((state, previous) => {
   activePaneRadix = nextOwner;
   let next = !wasOpen && changedTab && nextOwner
     ? panesByRadix[nextOwner] ?? restored.panes : restored.panes;
-  if (next.astrocartControlsPane && !radixPaneModule(next)) {
+  if ((next.astrocartControlsPane || next.ephemerisControlsPane) && !radixPaneModule(next)) {
     next = EMPTY_RADIX_CHROME;
   }
   // Same-tab updates never undo a close. Keep visible Inspector chrome even

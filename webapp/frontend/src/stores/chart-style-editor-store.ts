@@ -5,7 +5,6 @@ import { create } from "zustand";
 import { isWheelGeometryKey, wheelGeometryOverrides, wheelAppearanceOverrides } from "@/lib/chart/wheel-geometry-ownership";
 import type { WheelComposition } from "@/lib/chart/wheel-composition";
 import type { WheelTypographyProfile } from "@/lib/chart/wheel-render-style";
-import type { WheelGeometryReceipts } from "@/lib/chart/wheel-geometry-preset";
 import { wheelPresetAppearanceForLayout, wheelPresetAppearanceDelta } from '@/lib/chart/wheel-preset-appearance';
 import type { ThemeState } from "@/lib/daemon/client";
 import type { WheelPresetsState } from "@/lib/daemon/wheel-presets-client";
@@ -18,7 +17,8 @@ import { WHEEL_SEMANTIC_CLASS_MANIFEST, getWheelSemanticClass } from "@/lib/styl
 import {
   styleLabDraftEditorOverrides,
   type StyleLabDraft,
-  type StyleLabWheelBaseline,
+  type StyleLabWheelDesign,
+  type StyleLabWheelDesigns,
   type StyleLabScalarValue,
   type StyleLabTokenValue,
 } from "@/lib/style-lab/client";
@@ -299,18 +299,32 @@ export type ChartStyleEditorState = {
   geometryOverrides: ChartStyleSemanticOverrides;
   geometryProfile: WheelTypographyProfile | null;
   geometryTransition: boolean;
-  syncedGeometryOverrides: ChartStyleSemanticOverrides;
+  /** The wheel-style catalog, selections and the chart's ring choices.
+   * Metadata only: geometry and rings come from the theme's draft. */
   wheelPresetState: WheelPresetsState | null;
-  wheelGeometryReceipts: WheelGeometryReceipts;
+  /**
+   * The theme's wheel as this editor holds it: all five wheel types, unsent
+   * edits included. The wheel type being edited keeps its geometry in
+   * `semanticOverrides` (the editing surface); `localWheelDesign` joins them.
+   */
+  wheelDesigns: StyleLabWheelDesigns;
+  /** The same wheel as the daemon last acknowledged it (`remoteRevision`). */
+  syncedWheelDesigns: StyleLabWheelDesigns;
+  /** Published wheel revision after this editor's last wheel write; the chart
+   * keeps the editor's wheel until a snapshot at least this new arrives. */
+  wheelRevision: number;
+  /**
+   * The wheel type's appearance when its wheel was loaded. Live edits since
+   * then paint above a copied style's own paint (`wheelPresetAppearanceEdits`).
+   */
   wheelAppearanceBaseline: {profile: WheelTypographyProfile; overrides: Record<string, unknown>} | null;
-  themeWheelBaseline: StyleLabWheelBaseline | null;
-  pendingWheelCompositions: Partial<Record<WheelTypographyProfile, WheelComposition>>;
-  acceptWheelPresets: (presets: WheelPresetsState, profile: WheelTypographyProfile,
-    options?: {preserveLocalChanges?: boolean; clearHistory?: boolean; metadataOnly?: boolean; acknowledgeGeometry?: boolean;
-      appearanceBaseline?: Record<string, unknown>}) => void;
-  clearWheelGeometryContext: () => void;
-  markWheelGeometrySynced: (presets: WheelPresetsState, profile: WheelTypographyProfile,
-    sent: ChartStyleSemanticOverrides) => void;
+  acceptWheelPresets: (presets: WheelPresetsState,
+    options?: {appearanceBaseline?: Record<string, unknown>; profile?: WheelTypographyProfile}) => void;
+  /** Edit this wheel type: its geometry moves into `semanticOverrides`. */
+  setWheelProfile: (profile: WheelTypographyProfile) => void;
+  /** A ring list edit: the theme's own rings for one wheel type. */
+  setWheelComposition: (profile: WheelTypographyProfile, composition: WheelComposition) => void;
+  setWheelRevision: (revision: number) => void;
   tokenMetadata: Record<string, ChartStyleTokenMetadata>;
   tokenBounds: Record<string, ChartStyleTokenBounds>;
   revision: number;
@@ -385,10 +399,14 @@ export type ChartStyleEditorState = {
     overrides: Readonly<ChartStyleSemanticOverrides>,
     options?: Readonly<{ clearHistory?: boolean }>,
   ) => void;
-  setSyncedOverrides: (overrides: Readonly<ChartStyleSemanticOverrides>) => void;
-  acceptRemoteDraft: (
+  /**
+   * Take a draft as the acknowledged document. With `keepUnsent`, edits not
+   * yet written stay on top of it (the next write sends them); otherwise the
+   * draft replaces the working copy.
+   */
+  adoptDraft: (
     draft: StyleLabDraft,
-    options?: Readonly<{ preserveLocalChanges?: boolean; clearHistory?: boolean }>,
+    options?: Readonly<{ keepUnsent?: boolean; clearHistory?: boolean; sent?: StyleDraftDelta }>,
   ) => void;
   setSyncStatus: (status: ChartStyleSyncStatus, detail?: string | null) => void;
   setRemoteDraftMeta: (
@@ -397,7 +415,6 @@ export type ChartStyleEditorState = {
     draftId?: string | null,
   ) => void;
   setStyleLabBaseTheme: (theme: ChartStyleLabBaseTheme) => void;
-  markSynced: (draft: StyleLabDraft, overrides?: Readonly<ChartStyleSemanticOverrides>) => void;
 };
 
 function capabilitiesOf(definition: (typeof WHEEL_SEMANTIC_CLASS_MANIFEST)[number]): readonly string[] {
@@ -411,6 +428,17 @@ function classSupportsProperty(classId: string, property: string): boolean {
   const definition = getWheelSemanticClass(classId);
   if (!definition || !MANIFEST_PROPERTIES.has(property)) return true;
   return capabilitiesOf(definition).includes(property);
+}
+
+/**
+ * A face is written only to members that draw the same kind of text. A
+ * position reading mixes digits (text) with a sign (symbols); a symbol face on
+ * the digits would draw them as glyphs, and a text face on the sign would draw
+ * a letter where its glyph belongs.
+ */
+function classSharesFontRole(member: string, classId: string, property: string): boolean {
+  if (property !== "fontRef") return true;
+  return getWheelSemanticClass(member)?.fontRole === getWheelSemanticClass(classId)?.fontRole;
 }
 
 /**
@@ -440,7 +468,8 @@ export function expandFamilyOverrideIds(
   // member that has no such property (a ray's font size) is left alone: the
   // daemon would refuse it.
   const members = (scope === WHEEL_VINTAGE_AUTHORING_SCOPE ? family.filter(isVintageClass) : family)
-    .filter((member) => member === classId || classSupportsProperty(member, property));
+    .filter((member) => member === classId
+      || (classSupportsProperty(member, property) && classSharesFontRole(member, classId, property)));
   return members.map(
     (member) => `${WHEEL_AUTHORING_OVERRIDE_PREFIX}${scope}.${member}.${property}`,
   );
@@ -552,18 +581,6 @@ function radiusPriorityEdit(overrides: ChartStyleSemanticOverrides, changedIds: 
   }
 }
 
-function wheelGeometryReceipt(presets: WheelPresetsState, profile: WheelTypographyProfile) {
-  const draft = presets.drafts[profile];
-  const preset = presets.activePresets?.[profile] ?? presets.presets.find(item => item.id === presets.selected[profile]);
-  const presetId = draft?.sourcePresetId ?? presets.selected[profile];
-  const composition = draft?.composition ?? preset?.composition;
-  return presetId && composition ? {presetId, revision: presets.revision,
-    sourceThemeName: presets.context?.sourceThemeName,
-    overrides: cloneChartStyleOverrides(draft?.overrides ?? preset?.overrides ?? {}),
-    appearance: draft?.appearance ?? preset?.appearance,
-    appearanceRoles: draft?.appearanceRoles ?? preset?.appearanceRoles, composition} : undefined;
-}
-
 export function wheelPresetAppearanceEdits(state: Pick<ChartStyleEditorState,
   'semanticOverrides' | 'resolvedOverrides' | 'tokenMetadata' | 'wheelAppearanceBaseline'>,
   profile: WheelTypographyProfile) {
@@ -573,57 +590,109 @@ export function wheelPresetAppearanceEdits(state: Pick<ChartStyleEditorState,
     wheelPresetAppearanceForLayout(state.resolvedOverrides, profile, state.tokenMetadata)) : {};
 }
 
-function wheelGeometryReply(state: Pick<ChartStyleEditorState, 'wheelPresetState' | 'wheelGeometryReceipts'>,
-  presets: WheelPresetsState, profile: WheelTypographyProfile, acknowledge: boolean) {
-  const wheelPresetState = !state.wheelPresetState || presets.revision >= state.wheelPresetState.revision
-    ? presets : state.wheelPresetState;
-  const staleContext = wheelPresetState.revision > presets.revision && (
-    wheelPresetState.selected[profile] !== presets.selected[profile]
-    || (wheelPresetState.context && presets.context
-      && wheelPresetState.context.sourceThemeName !== presets.context.sourceThemeName));
-  const candidate = acknowledge && !staleContext ? wheelGeometryReceipt(presets, profile) : undefined;
-  const previous = state.wheelGeometryReceipts[profile];
-  const receipt = candidate && (!previous || candidate.revision >= previous.revision) ? candidate : undefined;
-  return {wheelPresetState, receipt, wheelGeometryReceipts: receipt
-    ? {...state.wheelGeometryReceipts, [profile]: receipt} : state.wheelGeometryReceipts};
+const WHEEL_PROFILES: readonly WheelTypographyProfile[] = ['classic', 'compact', 'anglo', 'houses', 'cusps'];
+
+function cloneDesigns(designs: Readonly<StyleLabWheelDesigns>): StyleLabWheelDesigns {
+  const result: StyleLabWheelDesigns = {};
+  for (const profile of WHEEL_PROFILES) {
+    const design = designs[profile];
+    if (design) result[profile] = {...design, overrides: cloneChartStyleOverrides(design.overrides)};
+  }
+  return result;
 }
 
-/** Theme dirtiness compares saved values, never preset ids/revisions or whether
- * a separately saved public geometry has a dirty draft of its own. */
-export function themeWheelModified(state: Pick<ChartStyleEditorState,
-  'themeWheelBaseline' | 'wheelPresetState' | 'geometryProfile' | 'geometryOverrides' | 'pendingWheelCompositions'>): boolean {
-  const baseline = state.themeWheelBaseline;
-  const current = state.wheelPresetState;
-  if (!baseline || !current) return false;
-  const profiles: WheelTypographyProfile[] = ['classic', 'compact', 'anglo', 'houses', 'cusps'];
-  if (baseline.geometry?.layout && current.display
-    && profiles[current.display.theme] !== baseline.geometry.layout) return true;
-  for (const profile of profiles) {
-    const design = baseline.geometry?.designs[profile];
-    const draft = current.drafts[profile];
-    if (!draft) continue;
-    const composition = state.pendingWheelCompositions[profile] ?? draft.composition;
-    if (design) {
-      if (!equalChartStyleOverrides(draft.appearance ?? {}, design.appearance ?? {})) return true;
-      const overrides = state.geometryProfile === profile ? state.geometryOverrides : draft.overrides;
-      if (!equalChartStyleOverrides(overrides, design.overrides)) return true;
-      if (composition.projection !== design.composition.projection
-        || composition.rings.length !== design.composition.rings.length) return true;
-      for (let index = 0; index < composition.rings.length; index++) {
-        const ring = composition.rings[index];
-        const saved = design.composition.rings[index];
-        // `customized` and revision metadata are not visual changes.
-        if (ring.instanceId !== saved.instanceId || ring.archetypeId !== saved.archetypeId
-          || ring.chartRole !== saved.chartRole) return true;
-        const enabled = baseline.visibility?.[profile]?.[ring.archetypeId] ?? saved.enabled;
-        if (ring.enabled !== enabled) return true;
-      }
-    } else if (baseline.visibility?.[profile]) {
-      if (composition.rings.some(ring => baseline.visibility?.[profile]?.[ring.archetypeId] != null
-        && ring.enabled !== baseline.visibility[profile]![ring.archetypeId])) return true;
-    }
+function sameJson(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+type WheelDocumentState = Pick<ChartStyleEditorState,
+  'wheelDesigns' | 'syncedWheelDesigns' | 'geometryProfile' | 'geometryOverrides'>;
+
+/** One wheel type as this editor holds it, unsent edits included. */
+export function localWheelDesign(state: WheelDocumentState,
+  profile: WheelTypographyProfile): StyleLabWheelDesign | undefined {
+  const design = state.wheelDesigns[profile];
+  if (!design) return undefined;
+  return profile === state.geometryProfile ? {...design, overrides: state.geometryOverrides} : design;
+}
+
+/** What the next draft write sends: every difference from the acknowledged
+ * document, as per-key set/clear ops and whole ring lists. */
+export type StyleDraftDelta = {
+  overrides: Record<string, StyleLabTokenValue | null>;
+  wheelGeometry: Partial<Record<WheelTypographyProfile, Record<string, StyleLabTokenValue | null>>>;
+  wheelCompositions: Partial<Record<WheelTypographyProfile, WheelComposition>>;
+};
+
+function keyDelta(previous: Readonly<ChartStyleSemanticOverrides>, next: Readonly<ChartStyleSemanticOverrides>) {
+  const result: Record<string, StyleLabTokenValue | null> = {};
+  for (const id of new Set([...Object.keys(previous), ...Object.keys(next)])) {
+    if (sameValue(previous[id], next[id])) continue;
+    const value = next[id];
+    result[id] = value === undefined ? null : cloneValue(value);
   }
-  return false;
+  return result;
+}
+
+/** Only the wheel part of the unsent edits. */
+export function unsentWheelEdits(state: WheelDocumentState,
+  only?: WheelTypographyProfile): Pick<StyleDraftDelta, 'wheelGeometry' | 'wheelCompositions'> {
+  const wheelGeometry: StyleDraftDelta['wheelGeometry'] = {};
+  const wheelCompositions: StyleDraftDelta['wheelCompositions'] = {};
+  for (const profile of only ? [only] : WHEEL_PROFILES) {
+    const local = localWheelDesign(state, profile);
+    const synced = state.syncedWheelDesigns[profile];
+    if (!local || !synced) continue;
+    const geometry = keyDelta(synced.overrides, local.overrides);
+    if (Object.keys(geometry).length) wheelGeometry[profile] = geometry;
+    if (!sameJson(local.composition, synced.composition)) wheelCompositions[profile] = local.composition;
+  }
+  return {wheelGeometry, wheelCompositions};
+}
+
+export function unsentStyleEdits(state: WheelDocumentState & Pick<ChartStyleEditorState,
+  'semanticOverrides' | 'syncedOverrides'>): StyleDraftDelta {
+  return {overrides: keyDelta(state.syncedOverrides, wheelAppearanceOverrides(state.semanticOverrides)),
+    ...unsentWheelEdits(state)};
+}
+
+/** The acknowledged document as it is once `sent` has been applied. */
+function withSentDelta<T extends Pick<ChartStyleEditorState, 'syncedOverrides' | 'syncedWheelDesigns'>>(
+  state: T, sent: StyleDraftDelta): T {
+  const syncedOverrides = cloneChartStyleOverrides(state.syncedOverrides);
+  for (const [id, value] of Object.entries(sent.overrides)) {
+    if (value === null) delete syncedOverrides[id];
+    else syncedOverrides[id] = cloneValue(value);
+  }
+  const syncedWheelDesigns = cloneDesigns(state.syncedWheelDesigns);
+  for (const profile of WHEEL_PROFILES) {
+    const design = syncedWheelDesigns[profile];
+    if (!design) continue;
+    for (const [id, value] of Object.entries(sent.wheelGeometry[profile] ?? {})) {
+      if (value === null) delete design.overrides[id];
+      else design.overrides[id] = cloneValue(value);
+    }
+    const composition = sent.wheelCompositions[profile];
+    if (composition) syncedWheelDesigns[profile] = {...design, composition};
+  }
+  return {...state, syncedOverrides, syncedWheelDesigns};
+}
+
+export function styleDraftDeltaIsEmpty(delta: StyleDraftDelta): boolean {
+  return !Object.keys(delta.overrides).length && !Object.keys(delta.wheelGeometry).length
+    && !Object.keys(delta.wheelCompositions).length;
+}
+
+export function hasUnsentStyleEdits(state: Parameters<typeof unsentStyleEdits>[0]): boolean {
+  return !styleDraftDeltaIsEmpty(unsentStyleEdits(state));
+}
+
+/** Unsent wheel edits make the theme edited before the write returns; after
+ * it, the draft's own "modified" covers the wheel. The user's houses, terms
+ * and decans choices are not in the document, so they never count. */
+export function themeWheelModified(state: WheelDocumentState): boolean {
+  const {wheelGeometry, wheelCompositions} = unsentWheelEdits(state);
+  return Object.keys(wheelGeometry).length > 0 || Object.keys(wheelCompositions).length > 0;
 }
 
 /**
@@ -672,7 +741,7 @@ export function applyOverrideEdit(
   };
 }
 
-export const useChartStyleEditorStore = create<ChartStyleEditorState>()((set, get) => ({
+export const useChartStyleEditorStore = create<ChartStyleEditorState>()((set) => ({
   active: false,
   liveAppThemePreview: false,
   hoveredElement: null,
@@ -692,12 +761,11 @@ export const useChartStyleEditorStore = create<ChartStyleEditorState>()((set, ge
   geometryOverrides: {},
   geometryProfile: null,
   geometryTransition: false,
-  syncedGeometryOverrides: {},
   wheelPresetState: null,
-  wheelGeometryReceipts: {},
+  wheelDesigns: {},
+  syncedWheelDesigns: {},
+  wheelRevision: -1,
   wheelAppearanceBaseline: null,
-  themeWheelBaseline: null,
-  pendingWheelCompositions: {},
   tokenMetadata: {},
   tokenBounds: {},
   revision: 0,
@@ -992,104 +1060,129 @@ export const useChartStyleEditorStore = create<ChartStyleEditorState>()((set, ge
       ...(options?.clearHistory ? { undoStack: [], redoStack: [] } : {}),
     };
   }),
-  setSyncedOverrides: (syncedOverrides) => set({
-    syncedOverrides: cloneChartStyleOverrides(wheelAppearanceOverrides(syncedOverrides)),
-  }),
-  acceptRemoteDraft: (draft, options) => set((state) => {
-    const remote = cloneChartStyleOverrides(wheelAppearanceOverrides(styleLabDraftEditorOverrides(draft)));
-    let semanticOverrides = {...remote, ...wheelGeometryOverrides(state.semanticOverrides)};
-    let gestureStart: ChartStyleSemanticOverrides | null = null;
-    if (options?.preserveLocalChanges) {
-      const rebase = (local: ChartStyleSemanticOverrides): ChartStyleSemanticOverrides => {
-        const merged = {...cloneChartStyleOverrides(remote), ...wheelGeometryOverrides(local)};
-        for (const semanticId of new Set([...Object.keys(state.syncedOverrides), ...Object.keys(local)])) {
-          if (isWheelGeometryKey(semanticId) || sameValue(state.syncedOverrides[semanticId], local[semanticId])) continue;
-          const value = local[semanticId];
-          if (value === undefined) delete merged[semanticId];
-          else merged[semanticId] = cloneValue(value);
+  adoptDraft: (draft, options) => set((state) => {
+    const sameDraft = state.remoteDraftId === draft.id;
+    // A restart can hand the same theme's working copy back under a new id.
+    const sameDocument = sameDraft || (draft.sourceThemeName != null
+      && draft.sourceThemeName === state.remoteSourceThemeName);
+    // A write's reply is the truth for what it sent (the daemon may have
+    // normalized a value); only edits made after the send stay unsent.
+    const keep = options?.keepUnsent && sameDocument
+      ? unsentStyleEdits(options.sent ? withSentDelta(state, options.sent) : state) : null;
+    const syncedOverrides = cloneChartStyleOverrides(wheelAppearanceOverrides(styleLabDraftEditorOverrides(draft)));
+    const syncedWheelDesigns = cloneDesigns(draft.wheelGeometry?.designs ?? {});
+    // Edits not yet written stay on top of the newer document; everything
+    // else in it applies as it is.
+    const appearance = cloneChartStyleOverrides(syncedOverrides);
+    const wheelDesigns = cloneDesigns(syncedWheelDesigns);
+    if (keep) {
+      for (const [id, value] of Object.entries(keep.overrides)) {
+        if (value === null) delete appearance[id];
+        else appearance[id] = cloneValue(value);
+      }
+      for (const profile of WHEEL_PROFILES) {
+        const design = wheelDesigns[profile];
+        if (!design) continue;
+        const geometry = keep.wheelGeometry[profile];
+        if (geometry) for (const [id, value] of Object.entries(geometry)) {
+          if (value === null) delete design.overrides[id];
+          else design.overrides[id] = cloneValue(value);
         }
-        return merged;
-      };
-      semanticOverrides = rebase(state.semanticOverrides);
-      // A revision refresh is not the end of a live numeric/colour gesture.
-      // Rebase its origin too, so Escape/Undo keep unrelated remote edits.
-      if (!options.clearHistory && state.gestureStart
-        && (state.remoteDraftId === draft.id || state.remoteDraftId == null)) {
-        gestureStart = rebase(state.gestureStart);
+        const composition = keep.wheelCompositions[profile];
+        if (composition) wheelDesigns[profile] = {...design, composition};
       }
     }
-    const resolved = overrideState(semanticOverrides, state.tokenMetadata, state.styleLabBaseTheme);
+    const profile = state.geometryProfile;
+    const semanticOverrides = {...appearance,
+      ...(profile ? cloneChartStyleOverrides(wheelDesigns[profile]?.overrides ?? {}) : {})};
+    const unchanged = equalChartStyleOverrides(semanticOverrides, state.semanticOverrides);
+    // An outside change to the wheel being edited ends its undo history: an
+    // undo must not quietly write the replaced wheel back.
+    const wheelReplaced = !keep && profile != null
+      && !sameJson(state.syncedWheelDesigns[profile], syncedWheelDesigns[profile]);
+    const clearHistory = options?.clearHistory || (!sameDraft && !keep) || wheelReplaced;
+    // A wheel newly loaded, or its copied paint replaced, starts a new
+    // appearance baseline for live edits.
+    const appearanceReplaced = profile != null && !sameJson(
+      state.wheelDesigns[profile]?.appearance ?? {}, wheelDesigns[profile]?.appearance ?? {});
+    // A gesture's origin is rebased too, so Escape/Undo keep the newer
+    // document's other values.
+    let gestureStart: ChartStyleSemanticOverrides | null = null;
+    if (keep && state.gestureStart) {
+      const origin = {...syncedOverrides,
+        ...(profile ? cloneChartStyleOverrides(syncedWheelDesigns[profile]?.overrides ?? {}) : {})};
+      const before = {...state.syncedOverrides,
+        ...(profile ? state.syncedWheelDesigns[profile]?.overrides ?? {} : {})};
+      for (const [id, value] of Object.entries(keyDelta(before, state.gestureStart))) {
+        if (value === null) delete origin[id];
+        else origin[id] = cloneValue(value);
+      }
+      gestureStart = origin;
+    }
+    const unsent = keep != null && !styleDraftDeltaIsEmpty(unsentStyleEdits({semanticOverrides, syncedOverrides,
+      wheelDesigns, syncedWheelDesigns, geometryProfile: profile,
+      geometryOverrides: wheelGeometryOverrides(semanticOverrides)}));
     return {
-      ...resolved,
-      ...(state.wheelAppearanceBaseline && state.remoteDraftId !== draft.id ? {
-        wheelAppearanceBaseline: {profile: state.wheelAppearanceBaseline.profile,
-          overrides: wheelPresetAppearanceForLayout(resolved.semanticOverrides, state.wheelAppearanceBaseline.profile, state.tokenMetadata)},
-      } : {}),
-      syncedOverrides: remote,
+      // An acknowledgement that changes nothing visible keeps the semantic
+      // maps stable instead of rebuilding them and waking every editor row.
+      ...(unchanged && !clearHistory ? {} : {
+        ...overrideState(semanticOverrides, state.tokenMetadata, state.styleLabBaseTheme),
+        revision: state.revision + 1,
+      }),
+      wheelDesigns: sameJson(wheelDesigns, state.wheelDesigns) ? state.wheelDesigns : wheelDesigns,
+      syncedWheelDesigns,
+      syncedOverrides,
+      ...(profile && (clearHistory || appearanceReplaced || state.wheelAppearanceBaseline?.profile !== profile)
+        ? {wheelAppearanceBaseline: {profile,
+          overrides: wheelPresetAppearanceForLayout(semanticOverrides, profile, state.tokenMetadata)}} : {}),
       remoteRevision: draft.revision,
       remoteEtag: draft.etag ?? null,
       remoteDraftId: draft.id,
       remoteSourceThemeName: draft.sourceThemeName ?? null,
       remoteModifiedFromBaseline: Boolean(draft.modifiedFromBaseline),
-      themeWheelBaseline: draft.wheelBaseline ?? null,
-      syncStatus: equalChartStyleOverrides(remote, wheelAppearanceOverrides(semanticOverrides)) ? "synced" : "saving",
+      syncStatus: unsent ? "saving" : "synced",
       syncDetail: null,
-      revision: state.revision + 1,
-      gestureStart,
-      gestureOwner: gestureStart ? state.gestureOwner : null,
-      ...(options?.clearHistory ? { undoStack: [], redoStack: [] } : {}),
+      ...(clearHistory
+        ? { undoStack: [], redoStack: [], gestureStart: null, gestureOwner: null }
+        : keep ? (gestureStart ? { gestureStart } : {}) : { gestureStart: null, gestureOwner: null }),
     };
   }),
-  acceptWheelPresets: (presets, profile, options) => set((state) => {
-    const {wheelPresetState, wheelGeometryReceipts, receipt} = wheelGeometryReply(state, presets, profile,
-      options?.acknowledgeGeometry ?? !options?.metadataOnly);
-    if (options?.metadataOnly || !receipt) {
-      return {wheelPresetState, wheelGeometryReceipts};
+  acceptWheelPresets: (presets, options) => set((state) => ({
+    // Replies and reads can cross; the newest catalog wins.
+    wheelPresetState: !state.wheelPresetState || presets.revision >= state.wheelPresetState.revision
+      ? presets : state.wheelPresetState,
+    ...(options?.appearanceBaseline && options.profile
+      ? {wheelAppearanceBaseline: {profile: options.profile, overrides: options.appearanceBaseline}} : {}),
+  })),
+  setWheelProfile: (profile) => set((state) => {
+    if (state.geometryProfile === profile) return state;
+    const wheelDesigns = {...state.wheelDesigns};
+    const previous = state.geometryProfile;
+    // The wheel type left behind keeps its (possibly unsent) geometry.
+    if (previous && wheelDesigns[previous]) {
+      wheelDesigns[previous] = {...wheelDesigns[previous]!,
+        overrides: cloneChartStyleOverrides(state.geometryOverrides)};
     }
-    const draft = presets.drafts[profile];
-    const preset = presets.activePresets?.[profile] ?? presets.presets.find(item => item.id === presets.selected[profile]);
-    const previousPreset = state.wheelPresetState?.activePresets?.[profile]
-      ?? state.wheelPresetState?.presets.find(item => item.id === state.wheelPresetState?.selected[profile]);
-    const replaced = state.wheelPresetState?.selected[profile] !== presets.selected[profile]
-      || (presets.selected[profile]?.startsWith('working.') && !equalChartStyleOverrides(previousPreset?.overrides ?? {}, preset?.overrides ?? {}));
-    const remote = cloneChartStyleOverrides(draft?.overrides ?? preset?.overrides ?? {});
-    let geometry = remote;
-    if (options?.preserveLocalChanges && !replaced && state.geometryProfile === profile) {
-      geometry = {...remote};
-      for (const id of new Set([...Object.keys(state.syncedGeometryOverrides), ...Object.keys(state.geometryOverrides)])) {
-        if (sameValue(state.syncedGeometryOverrides[id], state.geometryOverrides[id])) continue;
-        const value = state.geometryOverrides[id];
-        if (value === undefined) delete geometry[id];
-        else geometry[id] = cloneValue(value);
-      }
-    }
-    const history = options?.clearHistory || replaced || state.geometryProfile !== profile
-      ? {undoStack: [], redoStack: [], gestureStart: null, gestureOwner: null} : {};
-    const appearanceChanged = Object.keys(wheelPresetAppearanceDelta(
-      state.wheelGeometryReceipts[profile]?.appearance ?? {}, receipt.appearance ?? {})).length > 0;
-    const appearanceBaseline = options?.appearanceBaseline || options?.clearHistory || replaced || appearanceChanged
-      || state.wheelAppearanceBaseline?.profile !== profile
-      ? {wheelAppearanceBaseline: {profile,
-        overrides: options?.appearanceBaseline ?? wheelPresetAppearanceForLayout(state.semanticOverrides, profile, state.tokenMetadata)}} : {};
-    // A ring toggle/order acknowledgement changes composition metadata only.
-    // Keep semantic maps stable instead of rebuilding and waking every editor row.
-    if (state.geometryProfile === profile && equalChartStyleOverrides(geometry, state.geometryOverrides)) {
-      return {wheelPresetState, wheelGeometryReceipts, ...history, ...appearanceBaseline,
-        syncedGeometryOverrides: equalChartStyleOverrides(remote, state.syncedGeometryOverrides)
-          ? state.syncedGeometryOverrides : remote};
-    }
+    const appearance = wheelAppearanceOverrides(state.semanticOverrides);
+    const semanticOverrides = {...appearance,
+      ...cloneChartStyleOverrides(wheelDesigns[profile]?.overrides ?? {})};
     return {
-      ...overrideState({...wheelAppearanceOverrides(state.semanticOverrides), ...geometry}, state.tokenMetadata, state.styleLabBaseTheme),
-      geometryProfile: profile, syncedGeometryOverrides: remote, wheelPresetState, wheelGeometryReceipts,
-      revision: state.revision + 1, ...history, ...appearanceBaseline,
+      ...overrideState(semanticOverrides, state.tokenMetadata, state.styleLabBaseTheme),
+      geometryProfile: profile,
+      wheelDesigns,
+      wheelAppearanceBaseline: {profile,
+        overrides: wheelPresetAppearanceForLayout(semanticOverrides, profile, state.tokenMetadata)},
+      revision: state.revision + 1,
+      undoStack: [], redoStack: [], gestureStart: null, gestureOwner: null,
     };
   }),
-  clearWheelGeometryContext: () => set({wheelGeometryReceipts: {}, pendingWheelCompositions: {}, wheelAppearanceBaseline: null}),
-  markWheelGeometrySynced: (presets, profile, sent) => set((state) => {
-    const {wheelPresetState, wheelGeometryReceipts, receipt} = wheelGeometryReply(state, presets, profile, true);
-    return {wheelPresetState, wheelGeometryReceipts,
-      ...(receipt && state.geometryProfile === profile ? {syncedGeometryOverrides: cloneChartStyleOverrides(sent)} : {})};
+  setWheelComposition: (profile, composition) => set((state) => {
+    const design = state.wheelDesigns[profile];
+    if (!design || sameJson(design.composition, composition)) return state;
+    return {wheelDesigns: {...state.wheelDesigns, [profile]: {...design, composition}}};
   }),
+  setWheelRevision: (wheelRevision) => set((state) => (
+    wheelRevision > state.wheelRevision ? {wheelRevision} : state)),
   setSyncStatus: (syncStatus, syncDetail = null) => set({ syncStatus, syncDetail }),
   setRemoteDraftMeta: (remoteRevision, remoteEtag, remoteDraftId) => set((state) => ({
     remoteRevision,
@@ -1106,20 +1199,6 @@ export const useChartStyleEditorStore = create<ChartStyleEditorState>()((set, ge
     return {styleLabBaseTheme,
       ...overrideState(state.semanticOverrides, state.tokenMetadata, styleLabBaseTheme)};
   }),
-  markSynced: (draft, overrides) => {
-    const desired = cloneChartStyleOverrides(wheelAppearanceOverrides(overrides ?? get().semanticOverrides));
-    set({
-      syncedOverrides: desired,
-      remoteRevision: draft.revision,
-      remoteEtag: draft.etag ?? null,
-      remoteDraftId: draft.id,
-      remoteSourceThemeName: draft.sourceThemeName ?? null,
-      remoteModifiedFromBaseline: Boolean(draft.modifiedFromBaseline),
-      themeWheelBaseline: draft.wheelBaseline ?? null,
-      syncStatus: "synced",
-      syncDetail: null,
-    });
-  },
 }));
 
 export function chartStyleCssValue(cssVar: string): string | undefined {

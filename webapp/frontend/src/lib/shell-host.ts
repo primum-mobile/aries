@@ -44,6 +44,12 @@ export type NativeDaemonResponse = {
 export type ShellMenuStateSnapshot = {
   enabled: Record<string, boolean>;
   checked: Record<string, boolean>;
+  /** Live labels (View > Tab follows the active view). */
+  labels?: Record<string, string>;
+  /** Items taken out of their menu for now (View > Tab on a radix chart). */
+  hidden?: Record<string, boolean>;
+  /** Live shortcuts (View > Dashboard: Tab on a radix chart, else Shift+Tab). */
+  accelerators?: Record<string, string>;
 };
 
 export type ShellHostCapabilities = {
@@ -126,6 +132,10 @@ export type ShellHost = {
   syncMenuChecked: (states: ShellMenuCheckedState[]) => Promise<void>;
   syncMenuEnablement: (states: ShellMenuEnabledState[]) => Promise<void>;
   syncMenuLabels: (labels: ShellMenuLabelState[]) => Promise<void>;
+  /** Show or hide View > Tab (native menu and the in-app menu bar). */
+  syncViewTabVisible: (visible: boolean) => Promise<void>;
+  /** The shortcut View > Dashboard shows (native menu and the in-app menu bar). */
+  syncViewDashboardAccelerator: (accelerator: string) => Promise<void>;
   syncRecentCharts: (entries: ShellRecentChartEntry[]) => Promise<void>;
   syncWheelStyles: (entries: ShellWheelStyleEntry[]) => Promise<void>;
 };
@@ -237,7 +247,7 @@ export function subscribeWindowsCaptionInset(onInset: (inset: number) => void): 
   };
 }
 
-const emptyShellMenuState: ShellMenuStateSnapshot = { enabled: {}, checked: {} };
+const emptyShellMenuState: ShellMenuStateSnapshot = { enabled: {}, checked: {}, labels: {} };
 let browserShellMenuState: ShellMenuStateSnapshot = emptyShellMenuState;
 const browserShellMenuListeners = new Set<() => void>();
 
@@ -251,6 +261,23 @@ function mirrorShellMenuChecked(states: ShellMenuCheckedState[]): void {
   const checked = { ...browserShellMenuState.checked };
   for (const state of states) checked[state.id] = state.checked;
   publishBrowserShellMenuState({ ...browserShellMenuState, checked });
+}
+
+function mirrorShellMenuHidden(id: string, hidden: boolean): void {
+  if (Boolean(browserShellMenuState.hidden?.[id]) === hidden) return;
+  publishBrowserShellMenuState({ ...browserShellMenuState, hidden: { ...(browserShellMenuState.hidden ?? {}), [id]: hidden } });
+}
+
+function mirrorShellMenuAccelerator(id: string, accelerator: string): void {
+  if (browserShellMenuState.accelerators?.[id] === accelerator) return;
+  publishBrowserShellMenuState({ ...browserShellMenuState, accelerators: { ...(browserShellMenuState.accelerators ?? {}), [id]: accelerator } });
+}
+
+function mirrorShellMenuLabels(states: ShellMenuLabelState[]): void {
+  if (states.length === 0) return;
+  const labels = { ...(browserShellMenuState.labels ?? {}) };
+  for (const state of states) labels[state.id] = state.label;
+  publishBrowserShellMenuState({ ...browserShellMenuState, labels });
 }
 
 function mirrorShellMenuEnablement(states: ShellMenuEnabledState[]): void {
@@ -267,6 +294,24 @@ export function subscribeShellMenuState(listener: () => void): () => void {
 
 export function getShellMenuStateSnapshot(): ShellMenuStateSnapshot {
   return browserShellMenuState;
+}
+
+/**
+ * Whether a daemon menu item is enabled in a menu the page draws (the Windows
+ * titlebar menu, browser and mobile menus, in-page accelerators). Mirrors the
+ * native menu: it starts from the manifest's `enabled`, and only the runtime
+ * enablement pushes (`syncMenuEnablement`) change it, so an item the manifest
+ * disables without a runtime gate (a deferred command) stays disabled.
+ */
+export function shellMenuItemEnabled(
+  item: { id: string; enabled?: boolean; runtimeEnablement?: string },
+  menuState: ShellMenuStateSnapshot,
+  isCommandEnabled: (command: string) => boolean,
+): boolean {
+  const runtime = menuState.enabled[item.id];
+  if (runtime !== undefined) return runtime;
+  if (item.enabled === false && !item.runtimeEnablement) return false;
+  return isCommandEnabled(item.id);
 }
 
 export function getServerShellMenuStateSnapshot(): ShellMenuStateSnapshot {
@@ -427,6 +472,8 @@ export const browserShellHost: ShellHost = {
     mirrorShellMenuEnablement(states);
   },
   syncMenuLabels: async () => {},
+  syncViewTabVisible: async (visible: boolean) => mirrorShellMenuHidden("menu.view.tab", !visible),
+  syncViewDashboardAccelerator: async (accelerator: string) => mirrorShellMenuAccelerator("menu.view.dashboard", accelerator),
   syncRecentCharts: async () => {},
   syncWheelStyles: async () => {},
 };
@@ -615,9 +662,22 @@ export const tauriShellHost: ShellHost = {
     await invoke("set_native_menu_enabled", { states });
   },
   syncMenuLabels: async (labels: ShellMenuLabelState[]) => {
+    mirrorShellMenuLabels(labels);
     if (labels.length === 0 || !hasNativeMenuBar()) return;
     const { invoke } = await import("@tauri-apps/api/core");
     await invoke("set_native_menu_labels", { labels });
+  },
+  syncViewTabVisible: async (visible: boolean) => {
+    mirrorShellMenuHidden("menu.view.tab", !visible);
+    if (!hasNativeMenuBar()) return;
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("set_view_tab_item_visible", { visible });
+  },
+  syncViewDashboardAccelerator: async (accelerator: string) => {
+    mirrorShellMenuAccelerator("menu.view.dashboard", accelerator);
+    if (!hasNativeMenuBar()) return;
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("set_view_dashboard_accelerator", { accelerator });
   },
   syncRecentCharts: async (entries: ShellRecentChartEntry[]) => {
     if (!hasNativeMenuBar()) return;

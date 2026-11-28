@@ -7,12 +7,13 @@ import sys
 
 from setuptools import Extension, setup
 
-# Windows builds keep one process-wide Swiss Ephemeris state, as macOS builds
-# do (sweodef.h turns TLS off for __APPLE__ but tests WIN32, which MSVC never
-# defines). With TLS on, the ephemeris path, sidereal mode and topocentric
-# position set on one thread are missing on every other daemon thread, which
-# then silently falls back to Moshier without Chiron or the fixed stars.
-define_macros = [('TLSOFF', None)] if sys.platform == 'win32' else []
+# Every build keeps one process-wide Swiss Ephemeris state. sweodef.h turns
+# TLS off only for __APPLE__ (and tests WIN32, which MSVC never defines), so
+# Windows and Linux need TLSOFF. With TLS on, the ephemeris path, sidereal mode
+# and topocentric position set on one thread are missing on every other daemon
+# thread, which then silently falls back to Moshier without Chiron or the
+# fixed stars.
+define_macros = [('TLSOFF', None)]
 
 module1 = Extension('sweastrology', define_macros = define_macros, sources = ['astrologymodule.c', 'swecl.c', 'swedate.c', 'swehel.c', 'swehouse.c', 'swejpl.c', 'swemmoon.c', 'swemplan.c', 'swepcalc.c', 'swepdate.c', 'sweph.c', 'swephlib.c'])
 

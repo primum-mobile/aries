@@ -401,7 +401,7 @@ const SETTINGS_WINDOW: &str = "settings";
 const CHART_EDITOR_WINDOW: &str = "chart-editor";
 const CHART_EDITOR_MIN_WIDTH: f64 = 600.0;
 const CHART_EDITOR_MIN_HEIGHT: f64 = 480.0;
-const CHART_PICKER_INITIAL_WIDTH: f64 = 552.0;
+const CHART_PICKER_INITIAL_WIDTH: f64 = 622.0;
 const CHART_PICKER_MIN_WIDTH: f64 = 276.0;
 const DAEMON_READY_TIMEOUT_SECS: u64 = 60;
 const APP_ABOUT_MENU_ID: &str = "menu.app.about";
@@ -636,6 +636,66 @@ fn install_macos_scrollbar_policy() {
 
 #[cfg(not(target_os = "macos"))]
 fn install_macos_scrollbar_policy() {}
+
+/// Display-rate rendering flag (off by default, undecided product choice; see
+/// the native frame baseline). WKWebView renders near 60 fps on any
+/// display unless WebKit's `PreferPageRenderingUpdatesNear60FPSEnabled` is
+/// turned off. Packaged app:
+/// `defaults write sh.aries.desktop AriesDisplayRateRendering -bool true`;
+/// `make run`: `ARIES_DISPLAY_RATE=1`.
+#[cfg(target_os = "macos")]
+const DISPLAY_RATE_DEFAULTS_KEY: &str = "AriesDisplayRateRendering";
+#[cfg(target_os = "macos")]
+const DISPLAY_RATE_ENV: &str = "ARIES_DISPLAY_RATE";
+#[cfg(target_os = "macos")]
+const WEBKIT_NEAR_60FPS_FEATURE: &str = "PreferPageRenderingUpdatesNear60FPSEnabled";
+
+#[cfg(target_os = "macos")]
+fn display_rate_rendering_enabled() -> bool {
+    use objc2_foundation::{NSString, NSUserDefaults};
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var(DISPLAY_RATE_ENV).as_deref() == Ok("1")
+            || NSUserDefaults::standardUserDefaults()
+                .boolForKey(&NSString::from_str(DISPLAY_RATE_DEFAULTS_KEY))
+    })
+}
+
+/// Turn WebKit's near-60 fps preference off for this webview's preferences,
+/// so rendering follows the display's refresh rate. WebKit private SPI
+/// (`+[WKPreferences _features]`, `-[WKPreferences _setEnabled:forFeature:]`);
+/// returns false, changing nothing, when this WebKit lacks it.
+///
+/// # Safety
+/// `preferences` must be a live WKPreferences, used on the main thread.
+#[cfg(target_os = "macos")]
+unsafe fn prefer_display_rate_rendering(preferences: &objc2_web_kit::WKPreferences) -> bool {
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol};
+    use objc2::{msg_send, sel};
+    use objc2_foundation::NSString;
+
+    let Some(class) = AnyClass::get(c"WKPreferences") else {
+        return false;
+    };
+    if !class.responds_to(sel!(_features)) || !preferences.respondsToSelector(sel!(_setEnabled:forFeature:)) {
+        return false;
+    }
+    let features: Option<Retained<AnyObject>> = msg_send![class, _features];
+    let Some(features) = features else {
+        return false;
+    };
+    let count: usize = msg_send![&*features, count];
+    for index in 0..count {
+        let feature: *mut AnyObject = msg_send![&*features, objectAtIndex: index];
+        let key: Option<Retained<NSString>> = msg_send![feature, key];
+        if key.is_some_and(|key| key.to_string() == WEBKIT_NEAR_60FPS_FEATURE) {
+            let _: () = msg_send![preferences, _setEnabled: false, forFeature: feature];
+            return true;
+        }
+    }
+    false
+}
 
 fn record_native_startup_perf(name: &str, started_at: Instant, detail: serde_json::Value) {
     if !frontend_perf_enabled() {
@@ -979,6 +1039,12 @@ fn attach_daemon_logs(command: &mut Command, handle: &AppHandle) {
     }
     let stdout_path = log_dir.join("aries-daemon.out.log");
     let stderr_path = log_dir.join("aries-daemon.err.log");
+    // Appended to forever otherwise: keep one older copy of an oversized file.
+    for path in [&stdout_path, &stderr_path] {
+        if fs::metadata(path).is_ok_and(|meta| meta.len() > diagnostics::DAEMON_LOG_MAX_BYTES) {
+            let _ = fs::rename(path, path.with_extension("1.log"));
+        }
+    }
     match fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -1397,7 +1463,6 @@ fn start_daemon_if_permitted(app: &AppHandle<Wry>, reason: &str) -> Result<Optio
                     log::warn!("next aries daemon start attempt in {}s", delay.as_secs());
                 }
             }
-            #[cfg(target_os = "windows")]
             diagnostics::note_daemon_spawn_error(app, &error);
             return Err(format!("failed to spawn aries daemon: {error}"));
         }
@@ -1417,7 +1482,6 @@ fn start_daemon_if_permitted(app: &AppHandle<Wry>, reason: &str) -> Result<Optio
     drop(child_guard);
 
     log::info!("started aries daemon pid {pid} during {reason}");
-    #[cfg(target_os = "windows")]
     diagnostics::watch_daemon_startup(app.clone(), state.daemon_base_url.clone());
     install_daemon_native_menu_when_ready(
         app.clone(),
@@ -1485,8 +1549,7 @@ fn start_daemon_supervisor(app: AppHandle<Wry>) {
                                 delay.as_secs()
                             );
                         }
-                        #[cfg(target_os = "windows")]
-                        diagnostics::note_daemon_exit(&app, status);
+                                    diagnostics::note_daemon_exit(&app, status);
                         let _ = guard.take();
                         true
                     }
@@ -1844,7 +1907,24 @@ fn prewarm_chart_picker_window_impl(
 // the app is never menu-less. The const is valid JSON checked in alongside this
 // source, so this should not fail; expect() documents the invariant.
 fn baked_native_menu_manifest() -> NativeMenuManifest {
-    serde_json::from_str(NATIVE_MENU_MANIFEST_JSON).expect("invalid baked native menu manifest")
+    let mut manifest: NativeMenuManifest =
+        serde_json::from_str(NATIVE_MENU_MANIFEST_JSON).expect("invalid baked native menu manifest");
+    for node in &mut manifest.menus {
+        drop_postponed_table_menu_rows(node);
+    }
+    manifest
+}
+
+// The daemon catalog excludes the same tables from the live menu.
+const POSTPONED_TABLE_MENU_IDS: [&str; 2] = ["menu.table.strip", "menu.table.aspects"];
+
+fn drop_postponed_table_menu_rows(node: &mut NativeMenuNode) {
+    node.children.retain(|child| {
+        !child.id.as_deref().is_some_and(|id| POSTPONED_TABLE_MENU_IDS.contains(&id))
+    });
+    for child in &mut node.children {
+        drop_postponed_table_menu_rows(child);
+    }
 }
 
 fn collect_native_menu_command_ids(node: &NativeMenuNode, ids: &mut HashSet<String>) {
@@ -2297,12 +2377,18 @@ async fn sample_screen_color(app: AppHandle) -> Result<Option<String>, String> {
     }
 }
 
+// Menu labels from the daemon and frontend are plain text. Tauri uses
+// ampersands as mnemonics on native menu items.
+fn native_menu_label(label: &str) -> String {
+    label.replace('&', "&&")
+}
+
 fn build_manifest_submenu(
     handle: &AppHandle,
     node: &NativeMenuNode,
 ) -> tauri::Result<Submenu<Wry>> {
     let id = node.id.as_deref().unwrap_or("menu.unknown");
-    let label = node.label.as_deref().unwrap_or("");
+    let label = native_menu_label(node.label.as_deref().unwrap_or(""));
     let mut builder =
         SubmenuBuilder::with_id(handle, id, label).enabled(node.enabled.unwrap_or(true));
 
@@ -2322,7 +2408,7 @@ fn build_manifest_submenu(
             }
             "check" => {
                 let id = child.id.as_deref().unwrap_or("menu.check.unknown");
-                let label = child.label.as_deref().unwrap_or("");
+                let label = native_menu_label(child.label.as_deref().unwrap_or(""));
                 let mut item = CheckMenuItemBuilder::with_id(id, label)
                     .enabled(child.enabled.unwrap_or(false))
                     .checked(child.checked.unwrap_or(false));
@@ -2334,7 +2420,7 @@ fn build_manifest_submenu(
             }
             _ => {
                 let id = child.id.as_deref().unwrap_or("menu.item.unknown");
-                let label = child.label.as_deref().unwrap_or("");
+                let label = native_menu_label(child.label.as_deref().unwrap_or(""));
                 let mut item =
                     MenuItemBuilder::with_id(id, label).enabled(child.enabled.unwrap_or(false));
                 if let Some(accelerator) = child.accelerator.as_deref() {
@@ -2385,6 +2471,7 @@ fn set_menu_enabled_in_items(
 // a full menu rebuild would reset. Predefined items (Undo/Cut/Quit/…) are
 // OS-localized and never appear in the pushed set.
 fn set_menu_item_text(item: &MenuItemKind<Wry>, text: &str) -> tauri::Result<()> {
+    let text = native_menu_label(text);
     match item {
         MenuItemKind::MenuItem(item) => item.set_text(text),
         MenuItemKind::Submenu(item) => item.set_text(text),
@@ -2727,6 +2814,66 @@ fn find_submenu_in_items(
     Ok(None)
 }
 
+/// View > Tab, while taken out of the View menu (a radix chart, where the
+/// Dashboard toggle already is what Tab does). Kept to put back at the top.
+#[derive(Default)]
+struct HiddenViewTabItem(Mutex<Option<MenuItemKind<Wry>>>);
+
+const VIEW_SUBMENU_ID: &str = "menu.view";
+const VIEW_TAB_ITEM_ID: &str = "menu.view.tab";
+
+/// Show or hide View > Tab: the menu names Tab's action only where it is not
+/// the dashboard toggle below it (frontend lib/view-menu-keys.ts).
+#[tauri::command]
+async fn set_view_tab_item_visible(app: tauri::AppHandle, visible: bool) -> Result<(), String> {
+    app.state::<NativeMenuReadiness>().wait().await?;
+    let menu = app.menu().ok_or_else(|| "native menu is not installed".to_string())?;
+    let submenu = find_submenu_in_items(menu.items().map_err(|e| e.to_string())?, VIEW_SUBMENU_ID)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "view submenu not found".to_string())?;
+    let hidden = app.state::<HiddenViewTabItem>();
+    let mut slot = hidden.0.lock().map_err(|e| e.to_string())?;
+    let shown = submenu
+        .items()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|item| item.id().as_ref() == VIEW_TAB_ITEM_ID);
+    match (visible, shown) {
+        (false, Some(item)) => {
+            submenu.remove(&item).map_err(|e| e.to_string())?;
+            *slot = Some(item);
+        }
+        (true, None) => {
+            if let Some(item) = slot.take() {
+                submenu.insert(&item, 0).map_err(|e| e.to_string())?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+const VIEW_DASHBOARD_ITEM_ID: &str = "menu.view.dashboard";
+
+/// The key View > Dashboard shows: Tab on a radix chart (where Tab is the
+/// dashboard toggle), Shift+Tab where Tab does something else.
+#[tauri::command]
+async fn set_view_dashboard_accelerator(app: tauri::AppHandle, accelerator: String) -> Result<(), String> {
+    app.state::<NativeMenuReadiness>().wait().await?;
+    let menu = app.menu().ok_or_else(|| "native menu is not installed".to_string())?;
+    let submenu = find_submenu_in_items(menu.items().map_err(|e| e.to_string())?, VIEW_SUBMENU_ID)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "view submenu not found".to_string())?;
+    for item in submenu.items().map_err(|e| e.to_string())? {
+        if item.id().as_ref() == VIEW_DASHBOARD_ITEM_ID {
+            if let MenuItemKind::Check(check) = item {
+                check.set_accelerator(Some(accelerator.as_str())).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn update_recent_menu_command_ids(app: &AppHandle, ids: Vec<String>) -> Result<(), String> {
     if let Some(commands) = app.try_state::<NativeMenuCommandIds>() {
         commands.replace_recent_entries(ids)?;
@@ -3026,9 +3173,8 @@ pub fn verify_store_distribution_contract() -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Shell panics land in %LOCALAPPDATA%\Aries\logs\aries-crash.log with a
-    // backtrace before the release build aborts.
-    #[cfg(target_os = "windows")]
+    // Shell panics land in aries-crash.log in the log folder with a backtrace
+    // before the release build aborts (Windows and Linux).
     diagnostics::install_crash_logging();
     // Rehearsal builds only: the crash-dump scenario's deliberate crash.
     #[cfg(all(feature = "ci-licence-bypass", target_os = "windows"))]
@@ -3054,8 +3200,8 @@ pub fn run() {
         Ok(port) => port,
         Err(error) => {
             eprintln!("failed to choose aries daemon port: {error}");
-            // A release Windows build has no console for eprintln.
-            #[cfg(target_os = "windows")]
+            // A release Windows build has no console for eprintln, and a
+            // Linux AppImage started from the desktop has none either.
             diagnostics::append_crash_record(&format!(
                 "failed to choose aries daemon port: {error}"
             ));
@@ -3106,7 +3252,11 @@ pub fn run() {
                 // SAFETY: Tauri supplies a live WKWebView on its main thread.
                 unsafe {
                     let webview = &*platform.inner().cast::<objc2_web_kit::WKWebView>();
-                    webview.configuration().preferences().setTabFocusesLinks(false);
+                    let preferences = webview.configuration().preferences();
+                    preferences.setTabFocusesLinks(false);
+                    if display_rate_rendering_enabled() && !prefer_display_rate_rendering(&preferences) {
+                        log::warn!("display-rate rendering requested but this WebKit lacks the preference");
+                    }
                 }
             }) {
                 log::warn!("failed to configure native tab navigation: {error}");
@@ -3156,6 +3306,8 @@ pub fn run() {
             set_native_menu_checked,
             set_native_menu_labels,
             set_recent_charts,
+            set_view_tab_item_visible,
+            set_view_dashboard_accelerator,
             set_wheel_styles,
             confirm_quit,
             record_frontend_perf,
@@ -3201,6 +3353,7 @@ pub fn run() {
             app.manage(NativeMenuCommandIds::from_manifest(
                 &baked_native_menu_manifest(),
             ));
+            app.manage(HiddenViewTabItem::default());
 
             let native_log_level = if cfg!(debug_assertions) || frontend_perf_enabled() {
                 log::LevelFilter::Info
@@ -3209,23 +3362,8 @@ pub fn run() {
             };
             // The shell log's folder and file name come from
             // diagnostics::shell_log_target, which the bug report also reads.
-            #[cfg(not(target_os = "windows"))]
-            {
-                let mut log_builder = tauri_plugin_log::Builder::default()
-                    .level(native_log_level)
-                    .clear_targets()
-                    .target(tauri_plugin_log::Target::new(
-                        tauri_plugin_log::TargetKind::Stdout,
-                    ));
-                if let Some(target) = diagnostics::shell_log_target(handle) {
-                    log_builder = log_builder.target(target);
-                }
-                handle.plugin(log_builder.build())?;
-            }
-            // Windows testers' logs are the only signal from that platform:
-            // Aries' own info lines (daemon starts, exits, startup failures)
-            // go to a rotated %LOCALAPPDATA%\Aries\logs\aries-shell.log.
-            #[cfg(target_os = "windows")]
+            // Testers' logs are the only signal from beta platforms: Aries' own info lines (daemon starts, exits, startup
+            // failures) go to a rotated shell log in the log folder.
             {
                 let mut log_builder = tauri_plugin_log::Builder::default()
                     .level(log::LevelFilter::Warn)
@@ -3246,6 +3384,8 @@ pub fn run() {
                     distribution::current().as_str(),
                     std::env::consts::ARCH
                 );
+                // Noticed at the next start if this session never exits cleanly.
+                diagnostics::begin_session(handle);
             }
             // The main window is created here rather than from the config, so a
             // vanilla launch can give it a webview store of its own.
@@ -3304,8 +3444,7 @@ pub fn run() {
                 // it for the restart backoff and reported it to the window,
                 // which shows the start-up failure dialog; the supervisor
                 // below keeps retrying in case the file is restored.
-                #[cfg(target_os = "windows")]
-                let started = started.or_else(|error| {
+                    let started = started.or_else(|error| {
                     log::error!("aries daemon did not start at startup: {error}");
                     Ok::<_, String>(None)
                 });
@@ -3468,6 +3607,7 @@ pub fn run() {
             }
             tauri::RunEvent::Exit => {
                 stop_daemon(app, "tauri run exit");
+                    diagnostics::end_session(app);
                 vanilla::relaunch(app);
             }
             _ => {}

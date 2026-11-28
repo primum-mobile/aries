@@ -688,7 +688,7 @@ def _validate_runtime_pack(pack):
     intentionally tolerates for third-party data: duplicate rule identities,
     unsupported builders, and unknown executable predicates.
     """
-    semantic_values = corpus_semantics.SEMANTIC_ALLOWED_VALUES
+    semantic_values = corpus_semantics.PACK_SEMANTIC_ALLOWED_VALUES
     statuses = {'good', 'caution', 'avoid', 'info'}
     fidelities = {
         'literal', 'interpretive', 'disputed', 'approximation',
@@ -1034,6 +1034,22 @@ def _build_moon_sign_alert(rule, chrt, Alert_cls, context=None):
 
 
 def _build_predicate_alert(rule, chrt, Alert_cls, context=None):
+    """Build one predicate card; tag every sign-crossing perfection it used."""
+    with corpus_predicates.crossing_perfection_collector() as crossings:
+        alert = _build_predicate_alert_scoped(
+            rule, chrt, Alert_cls, context=context,
+        )
+    crossing_evidence = corpus_predicates.crossing_perfection_evidence(
+        crossings,
+    )
+    if alert is not None and crossing_evidence:
+        alert.evidence = ' · '.join(
+            filter(None, (alert.evidence, crossing_evidence)),
+        )
+    return alert
+
+
+def _build_predicate_alert_scoped(rule, chrt, Alert_cls, context=None):
     data = rule.data
     predicate = data.get('predicate')
     if not predicate:
@@ -1066,7 +1082,9 @@ def _build_predicate_alert(rule, chrt, Alert_cls, context=None):
     )
     base_context['_corpus_semantics'] = {
         field: args[field]
-        for field in corpus_semantics.SEMANTIC_FIELDS if field in args
+        for field in (*corpus_semantics.SEMANTIC_FIELDS,
+                      *corpus_semantics.SOURCE_DOCTRINE_FIELDS)
+        if field in args
     }
     if not corpus_predicates.evaluate_predicate(predicate, chrt, args,
                                                 context=base_context):

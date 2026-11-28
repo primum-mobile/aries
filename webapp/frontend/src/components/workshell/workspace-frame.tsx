@@ -10,9 +10,11 @@ import type { DateConvention } from "@/lib/date-display";
 import { AppSidebar } from "@/components/workshell/app-sidebar";
 import { SidebarSash } from "@/components/workshell/sidebar-sash";
 import { UraniaWalkthrough } from "@/components/workshell/urania-walkthrough";
+import { findChartLaunchParent } from "@/components/workshell/chart-launch-parent";
 import {
   StatusBar,
   UnifiedTitleBar,
+  type ChartMomentControls,
   type KeyHintPlacement,
 } from "@/components/workshell/workspace-content";
 import { cn } from "@/lib/utils";
@@ -48,6 +50,8 @@ type WorkspaceFrameProps = {
   recentCharts?: RecentChartItem[];
   onRevealKeyHints?: (placement: KeyHintPlacement) => void;
   dateConvention?: DateConvention;
+  /** The active chart's moment, retyped by double-clicking the title date. */
+  chartMoment?: ChartMomentControls | null;
   children: React.ReactNode;
 };
 
@@ -67,6 +71,7 @@ export function WorkspaceFrame({
   recentCharts,
   onRevealKeyHints,
   dateConvention,
+  chartMoment,
   children,
 }: WorkspaceFrameProps) {
   // First-paint settle guard. The frame renders at the default sidebar width,
@@ -126,6 +131,11 @@ export function WorkspaceFrame({
   // The map and the astrolabe fill the frame under the floating title bar,
   // with no opaque bar above and no status bar below.
   const fullBleed = activeAstrocartDocumentId !== null || activeDocument?.kind === "astrolabe";
+  // The chart the title bar's Search and Events act on from any tab.
+  const chartLaunchParent = React.useMemo(
+    () => findChartLaunchParent(documents, activeDocument?.id ?? null),
+    [documents, activeDocument?.id],
+  );
   const canCopyChart = Boolean(
     activeDocument &&
       activeDocument.kind !== "directions" &&
@@ -195,12 +205,12 @@ export function WorkspaceFrame({
   return (
     <div
       className={cn(
-        "app-shell relative grid h-dvh overflow-hidden bg-background text-foreground",
+        "app-shell grid overflow-hidden bg-background text-foreground",
         mobile
-          ? "app-shell-mobile grid-rows-[minmax(0,1fr)]"
+          ? "app-shell-mobile relative h-dvh grid-rows-[minmax(0,1fr)]"
           : fullBleed
-            ? "app-shell-full-bleed grid-rows-[minmax(0,1fr)]"
-            : "grid-rows-[minmax(0,1fr)_var(--morinus-status-height)]",
+            ? "app-shell-full-bleed fixed inset-0 grid-rows-[minmax(0,1fr)]"
+            : "fixed inset-0 grid-rows-[minmax(0,1fr)_var(--morinus-status-height)]",
       )}
       style={sidebarVars}
       onPointerMove={handleShellPointerMove}
@@ -208,6 +218,7 @@ export function WorkspaceFrame({
       <UnifiedTitleBar
         chart={chart}
         activeDoc={activeDocument}
+        chartLaunchParent={chartLaunchParent}
         manifest={manifest}
         overlay={fullBleed}
         onOpenSettings={onOpenSettings}
@@ -217,6 +228,7 @@ export function WorkspaceFrame({
         canCopyChart={canCopyChart}
         onCopyChart={handleCopyChart}
         dateConvention={dateConvention}
+        chartMoment={chartMoment}
       />
       <SidebarProvider
         open={sidebarOpen}

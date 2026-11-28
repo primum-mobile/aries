@@ -20,3 +20,26 @@ Rebuild:
 DotGothic16-Regular.ttf
 Source: https://github.com/google/fonts/tree/main/ofl/dotgothic16
 License: SIL Open Font License 1.1, see OFL-dotgothic16.txt
+
+NASASolarSystemSymbols-Regular.otf, NASAPlanets.ttf
+Source: traced from NASA's Solar System Symbols PNGs,
+https://science.nasa.gov/resource/solar-system-symbols/ (originals kept in
+Res/font-sources/nasa-solar-system-symbols/). NASA media usage guidelines:
+https://www.nasa.gov/nasa-brand-center/images-and-media/
+NASASolarSystemSymbols-Regular.otf: standalone face, 11 symbols on their
+Unicode codepoints (Sun U+2609, Moon U+263E/U+263D, Mercury U+263F, Venus
+U+2640, Earth U+2295/U+2641, Mars U+2642, Jupiter U+2643, Saturn U+2644,
+Uranus U+26E2/U+2645, Neptune U+2646, Pluto U+2647).
+NASAPlanets.ttf: a planets-only Aries glyph set, family
+'AriesGlyphs NASA Planets': the NASA outlines on the Aries Morinus planet
+slots A-J and the Uranus (6) and Pluto (7, 8, 9) variants, in Morinus' metric
+frame, and no other glyphs. It ships as
+webapp/frontend/public/fonts/glyphs/NASAPlanets.ttf, registered in globals.css
+with the planets unicode-range; the Application tab's Glyphs > Planets choice
+stacks it before AriesMorinus, so every other symbol falls back to Morinus.
+Rebuild (needs fontTools, Pillow, potrace):
+  python3 scripts/fonts/build_nasa_symbols.py \
+      Res/font-sources/nasa-solar-system-symbols Res/Morinus.ttf Res/FontTrials \
+      webapp/frontend/public/fonts/glyphs/NASAPlanets.ttf
+  webapp/.venv/bin/python scripts/fonts/build_chart_glyph_metrics.py
+Hashes and slot map: NASASymbols.json.

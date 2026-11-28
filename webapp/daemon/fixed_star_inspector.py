@@ -11,6 +11,7 @@ import fixstars
 import fortune
 import planets
 import rule_engine
+import untimed_chart
 import util
 
 
@@ -43,17 +44,22 @@ def conjunction_facts(chrt, star, display_options=None) -> dict:
                 body = common.get_chart_planet(chrt, body_id)
                 if body is not None:
                     append("planet", body_id, body.data[planets.Planet.LONG])
+    # Birth time unknown: no star-on-angle, star-on-cusp or star-on-Fortune
+    # contact for the chart (untimed_chart); planets keep theirs.
+    angles_ok = untimed_chart.point_unsupported_reason(chrt, "asc") is None
+    cusps_ok = untimed_chart.point_unsupported_reason(chrt, "cusp") is None
+    fortune_ok = untimed_chart.point_unsupported_reason(chrt, "fortune") is None
     angle_keys = ("asc", "dsc", "mc", "ic")
-    for index, angle_ids in getattr(chrt, "fsaspmatrixangles", ()) or ():
+    for index, angle_ids in (getattr(chrt, "fsaspmatrixangles", ()) or ()) if angles_ok else ():
         if index == star_index:
             for angle_id in angle_ids:
                 key = angle_keys[angle_id]
                 append("angle", key, chart.semantic_angle_longitude(chrt, key))
-    for index, cusp_ids in getattr(chrt, "fsaspmatrixhcs", ()) or ():
+    for index, cusp_ids in (getattr(chrt, "fsaspmatrixhcs", ()) or ()) if cusps_ok else ():
         if index == star_index:
             for cusp_id in cusp_ids:
                 append("house", cusp_id + 1, chrt.houses.cusps[cusp_id + 1])
-    if star_index in (getattr(chrt, "fsaspmatrixlof", ()) or ()):
+    if fortune_ok and star_index in (getattr(chrt, "fsaspmatrixlof", ()) or ()):
         append("fortune", "fortune", chrt.fortune.fortune[fortune.Fortune.LON])
     if limit is not None:
         opts = display_options if display_options is not None else chrt.options

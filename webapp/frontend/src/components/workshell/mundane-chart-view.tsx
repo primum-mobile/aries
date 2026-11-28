@@ -51,11 +51,13 @@ import {
 } from "@/lib/daemon/client";
 import { useDaemonWorkspaceStore } from "@/stores/daemon-workspace-store";
 import { useT } from "@/lib/i18n/i18n";
+import { isUntimedUnavailable, UntimedUnavailableNotice } from "@/lib/untimed-unavailable";
 import {
   createResolvedSemanticChartColorResolver,
   semanticChartColor,
 } from "@/lib/theme/semantic-color";
 import { useThemeStore } from "@/stores/theme-store";
+import { resolveSymbolFont } from "@/lib/chart/symbol-font";
 
 // Mundane Chart renderer. The wx source is mundanechart.py: drawChart() owns
 // the radius table, tick rings, ASC/MC axes, planet-line rings, position labels,
@@ -1028,7 +1030,10 @@ export function MundaneChartView({
   const [fetchedData, setData] = React.useState<MundaneChartData | null>(null);
   const [fetchedSnapshot, setFetchedSnapshot] = React.useState<ChartRenderSnapshot | null>(null);
   const effectiveSnapshot = renderSnapshot ?? fetchedSnapshot;
-  const data = snapshotData ?? effectiveSnapshot?.mundaneChart ?? fetchedData;
+  const payload = snapshotData ?? effectiveSnapshot?.mundaneChart ?? fetchedData;
+  // Untimed chart: the daemon sends the unavailable payload, never geometry.
+  const unavailable = isUntimedUnavailable(payload);
+  const data = unavailable ? null : payload;
   const theme = useThemeStore((state) => state.theme);
   const [outerStyle, setOuterStyle] = React.useState(DEFAULT_WHEEL_RENDER_STYLE);
   const outerProfile = wheelTypographyProfileForTheme(effectiveSnapshot?.primaryChart.options.theme ?? 0);
@@ -1091,7 +1096,7 @@ export function MundaneChartView({
     if (!host) return;
     const css = getComputedStyle(host);
     const textFontFamily = css.getPropertyValue("--morinus-font-text").trim() || "'FreeSans', ui-sans-serif, system-ui, sans-serif";
-    const symbolFontFamily = css.getPropertyValue("--aries-font-symbols").trim() || '"AriesMorinus"';
+    const symbolFontFamily = resolveSymbolFont(css);
     if (effectiveSnapshot) {
       setOuterStyle(resolveWheelGeometryPresetStyle(
         (key) => css.getPropertyValue(key).trim(),
@@ -1248,6 +1253,8 @@ export function MundaneChartView({
             />
           ) : null}
         </>
+      ) : unavailable ? (
+        <UntimedUnavailableNotice />
       ) : error ? (
         <div className="text-[length:var(--aries-font-size-base)] text-destructive">{t("mundane.failed", { error })}</div>
       ) : (

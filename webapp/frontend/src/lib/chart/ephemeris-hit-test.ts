@@ -28,6 +28,7 @@ import {
 } from "./ephemeris-radix";
 import type { EphemerisRenderStyle } from "./ephemeris-render-style";
 import type { EphemerisScene } from "./ephemeris-scene";
+import { eclipseSarosSelectionOf, type EclipseSarosSelection } from "../eclipse-saros";
 
 export type EphemerisHoverInfo = {
   date: string;
@@ -67,6 +68,15 @@ export type EphemerisHit = {
   info: EphemerisHoverInfo;
   /** SE id of the snapped body (station or lunation disc); absent on the free readout. */
   planet?: number;
+  /** A snapped lunation disc: New or Full Moon, and the engine's eclipse name
+   * and Saros identity (the Eclipse list row's) when it is one. */
+  lunation?: {
+    kind: "new" | "full";
+    eclipseLabel?: string;
+    saros?: EclipseSarosSelection;
+    /** A central solar eclipse's path request (the Eclipse list's path item). */
+    path?: { jdUt: number; retflag: number };
+  };
   /** Snapped body's plotted value: longitude, or declination in declination mode. */
   value?: number;
 };
@@ -91,13 +101,17 @@ type Target = {
   code: string;
   planet: number;
   label?: string;
+  lunation?: EphemerisHit["lunation"];
   contact?: EphemerisHoverInfo["contact"];
 };
 
-function dayLabel(jd: number, monthLabels: readonly string[]): string {
-  const { month, day } = calendarOfJd(jd);
-  const monthTxt = monthLabels[month - 1] ?? "";
-  return `${monthTxt.charAt(0).toUpperCase()}${monthTxt.slice(1)} ${day}`;
+/** The flag's date: the scene's localized day-month-year, else day, month
+ * label and year (every hover kind carries the year). */
+function dayLabel(jd: number, scene: EphemerisScene): string {
+  if (scene.dateLabel) return scene.dateLabel(jd);
+  const { year, month, day } = calendarOfJd(jd);
+  const monthTxt = scene.monthLabels[month - 1] ?? "";
+  return `${day} ${monthTxt.charAt(0).toUpperCase()}${monthTxt.slice(1)} ${year}`;
 }
 
 export function hitTestEphemeris(
@@ -135,7 +149,8 @@ export function hitTestEphemeris(
   const fromJd = jdNear(px - snapX - 1);
   const toJd = jdNear(px + snapX + 1);
   const near = (jd: number) => jd >= fromJd && jd <= toJd;
-  const stations =
+  // Hidden station letters take no hover snap.
+  const stations = scene.showStations === false ? [] :
     mode === "declination"
       ? data.blocks.flatMap((block) => block.declinationStations)
       : data.stationYears.flatMap((layer) => layer.longitude);
@@ -146,25 +161,37 @@ export function hitTestEphemeris(
       y: mapEphemerisY(geo, mode, st.value, modulus),
       jd: st.jd,
       value: st.value,
-      date: st.date,
+      date: dayLabel(st.jd, scene),
       code: st.code,
       planet: st.planet,
     });
   }
-  if (scene.showLunations && lunationVisibility(geo, style, pxPerDay)) {
-    for (const block of data.blocks) {
-      for (const lunation of block.lunations) {
-        if (!near(lunation.jd)) continue;
+  if (scene.showLunations) {
+    // Eclipses show at every zoom; ordinary discs only while they show.
+    const ordinary = lunationVisibility(geo, style, pxPerDay);
+    // The marks' rows of resident months, the eclipse index's of the rest:
+    // daemon rows both, never the same eclipse twice.
+    for (const rows of [...data.blocks.map((block) => block.lunations), data.eclipses ?? []]) {
+      for (const lunation of rows) {
+        if (!near(lunation.jd) || (!ordinary && !lunation.eclipse)) continue;
         const value = mode === "declination" ? lunation.declination : lunation.longitude;
+        const saros = eclipseSarosSelectionOf(lunation);
         consider({
           x: xOf(lunation.jd),
           y: mapEphemerisY(geo, mode, value, modulus),
           jd: lunation.jd,
           value,
-          date: lunation.date,
+          date: dayLabel(lunation.jd, scene),
           code: "",
           planet: MOON_ID,
           label: lunation.eclipseLabel || (lunation.kind === "new" ? scene.lunationLabels.new : scene.lunationLabels.full),
+          lunation: {
+            kind: lunation.kind,
+            ...(lunation.eclipseLabel ? { eclipseLabel: lunation.eclipseLabel } : {}),
+            ...(saros ? { saros } : {}),
+            ...(lunation.eclipsePathRetflag != null && lunation.eclipseJd != null
+              ? { path: { jdUt: lunation.eclipseJd, retflag: lunation.eclipsePathRetflag } } : {}),
+          },
         });
       }
     }
@@ -180,7 +207,7 @@ export function hitTestEphemeris(
         y: mapEphemerisY(geo, mode, point.lon, modulus),
         jd: crossing.jd,
         value: radixCrossingLongitude(point, crossing.aspect),
-        date: dayLabel(crossing.jd, scene.monthLabels),
+        date: dayLabel(crossing.jd, scene),
         code: "",
         planet: crossing.planet,
         contact: {
@@ -199,7 +226,7 @@ export function hitTestEphemeris(
         y: mapEphemerisY(geo, mode, contact.lon, modulus),
         jd: contact.jd,
         value: contact.lon,
-        date: dayLabel(contact.jd, scene.monthLabels),
+        date: dayLabel(contact.jd, scene),
         code: "",
         planet: contact.a,
         contact: {
@@ -235,6 +262,7 @@ export function hitTestEphemeris(
         jd: snapped.jd,
         planet: snapped.planet,
         value: snapped.value,
+        ...(snapped.lunation ? { lunation: snapped.lunation } : {}),
         info: { ...common, sign: "", signName: "", degree: deg, minute: min, declination: true, declSign: snapped.value >= 0 ? "+" : "-" },
       };
     }
@@ -247,6 +275,7 @@ export function hitTestEphemeris(
       jd: snapped.jd,
       planet: snapped.planet,
       value: lon,
+      ...(snapped.lunation ? { lunation: snapped.lunation } : {}),
       info: {
         ...common,
         sign: scene.signGlyphs[signIdx] ?? "",
@@ -262,7 +291,7 @@ export function hitTestEphemeris(
   // Free-cursor readout inside the plot rect.
   if (px < geo.xOrig || px > geo.plotRight || py < geo.yTop || py > geo.yBottom) return null;
   const jd = jdNear(px);
-  const date = dayLabel(jd, scene.monthLabels);
+  const date = dayLabel(jd, scene);
   const raw = valueAtEphemerisY(geo, mode, py, modulus);
   if (mode === "declination") {
     const { deg, min } = degMin(raw);

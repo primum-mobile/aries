@@ -19,8 +19,15 @@ class Houses:
 	"""
 
 	HOUSE_NUM = 12
-	hsystems = ('P', 'K', 'R', 'C', 'E', 'W', 'F', 'X', 'Q', 'M', 'H', 'T', 'B', 'O', 'N')
+	hsystems = ('P', 'K', 'R', 'C', 'E', 'W', 'F', 'X', 'Q', 'M', 'H', 'T', 'B', 'O', 'N', 'Z')
 	FORTUNE_WHOLE_SIGN = 'F'
+	# Display-only "no houses" choices. Both calculate Whole Sign geometry so
+	# every house-based technique keeps working; only the drawing differs.
+	#   N = Angles only: no cusp lines, wheel still turns with the Asc.
+	#   Z = None: no cusp lines and no angles, 15° Aries fixed on the left.
+	ANGLES_ONLY = 'N'
+	FIXED_ZODIAC = 'Z'
+	NO_CUSP_SYSTEMS = frozenset((ANGLES_ONLY, FIXED_ZODIAC))
 	TRUE_ASCENDANT = 'Q'
 
 	# Angular point indices into ascmc2[] (returned by swe_houses_ex)
@@ -42,7 +49,7 @@ class Houses:
 
 	def __init__(self, tjd_ut, flag, geolat, geolon, hsys, obl, ayanopt, ayan):
 		self.ui_hsys = hsys
-		if hsys == 'N':
+		if hsys in Houses.NO_CUSP_SYSTEMS:
 			self.hsys = 'W'
 		elif hsys in Houses.hsystems:
 			self.hsys = hsys

@@ -43,8 +43,7 @@
         { "type": "separator" },
         { "type": "item", "id": "menu.import.charts", "label": "Import Charts...", "enabled": true, "status": "live", "source": "morin.py:14222-14224,14582-14584; drawer in React; /api/io/import" },
         { "type": "separator" },
-        { "type": "item", "id": "synastry", "label": "Synastry", "accelerator": "CmdOrCtrl+Y", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14227,14591,21273" },
-        { "type": "item", "id": "menu.find-time", "label": "Find Time and Place", "enabled": false, "status": "deferred", "deferredTo": "rectification-find-time", "source": "morin.py:14228,14592" }
+        { "type": "item", "id": "synastry", "label": "Synastry", "accelerator": "CmdOrCtrl+Y", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14227,14591,21273" }
       ]
     },
     {
@@ -52,6 +51,12 @@
       "id": "menu.view",
       "label": "View",
       "children": [
+        { "type": "item", "id": "menu.view.tab", "label": "Switch View", "enabled": false, "status": "live", "runtimeEnablement": "view-keys", "accelerator": "Tab", "source": "Tab on the active view (2026-11-27); label follows the view" },
+        { "type": "check", "id": "menu.view.dashboard", "label": "Dashboard", "enabled": false, "checked": false, "status": "live", "runtimeEnablement": "view-keys", "accelerator": "Shift+Tab", "source": "Shift+Tab chart dashboard (2026-11-27)" },
+        { "type": "separator" },
+        { "type": "check", "id": "menu.view.mundane", "label": "In mundo", "accelerator": "Alt+A", "enabled": false, "checked": false, "status": "live", "runtimeEnablement": "active-chart", "runtimeActionId": "ascensional-view", "helpFromRegistry": true, "source": "View twin of Charts > Alternative Charts > In mundo (2026-11-27)" },
+        { "type": "check", "id": "menu.view.square", "label": "Square Chart", "accelerator": "Alt+M", "enabled": false, "checked": false, "status": "live", "runtimeEnablement": "active-chart", "runtimeActionId": "square-chart", "helpFromRegistry": true, "source": "View twin of Charts > Alternative Charts > Square Chart (2026-11-27)" },
+        { "type": "separator" },
         { "type": "item", "id": "menu.view.edit-sidebar", "label": "Edit Sidebar…", "enabled": true, "status": "live", "source": "design A2 (2026-10-16)" }
       ]
     },
@@ -149,7 +154,7 @@
             { "type": "item", "id": "menu.table.user-speculum", "label": "User Speculum", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14289,14634" }
           ]
         },
-        { "type": "item", "id": "transit-search", "label": "Search...", "accelerator": "CmdOrCtrl+F", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14294,14623,21297" },
+        { "type": "item", "id": "transit-search", "label": "Calendar & Search", "accelerator": "CmdOrCtrl+F", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14294,14623,21297" },
         { "type": "item", "id": "menu.table.surveil-studies", "label": "Surveil Studies...", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14295,14624" }
       ]
     },
@@ -169,8 +174,7 @@
           "runtimeActionId": "secondary-progression",
           "source": "morin.py:14306-14309,14655-14657,21318",
           "children": [
-            { "type": "item", "id": "secondary-progression", "label": "Secondary Progressions", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14307,14656,21320" },
-            { "type": "item", "id": "menu.secprog.positions", "label": "Positions for Date", "enabled": false, "status": "deferred", "deferredTo": "secondary-directions-list", "source": "morin.py:14308,14657" }
+            { "type": "item", "id": "secondary-progression", "label": "Secondary Progressions", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14307,14656,21320" }
           ]
         },
         {
@@ -185,7 +189,7 @@
           "source": "morin.py:14298-14301,14659,14661-14662,21319",
           "children": [
             { "type": "check", "id": "menu.chart.square", "label": "Square Chart", "enabled": false, "checked": false, "status": "live", "runtimeEnablement": "active-chart", "runtimeActionId": "square-chart", "source": "morin.py:14298,14659" },
-            { "type": "check", "id": "menu.chart.mundane", "label": "Mundane Chart", "enabled": false, "checked": false, "status": "live", "runtimeEnablement": "active-chart", "runtimeActionId": "mundane-chart", "source": "morin.py:14299,14661" },
+            { "type": "check", "id": "menu.chart.mundane", "label": "In mundo", "enabled": false, "checked": false, "status": "live", "runtimeEnablement": "active-chart", "runtimeActionId": "ascensional-view", "source": "morin.py:14299,14661" },
             { "type": "check", "id": "astrolabe", "label": "Astrolabe Chart", "enabled": false, "checked": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14300,14662,21319" }
           ]
         },
@@ -219,8 +223,7 @@
           "runtimeActionId": "transits",
           "source": "morin.py:14334-14337,14643-14654",
           "children": [
-            { "type": "item", "id": "transits", "label": "Transits", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14335,14643,21315" },
-            { "type": "item", "id": "menu.sun-transits", "label": "Sun Transits", "enabled": false, "status": "deferred", "deferredTo": "transit-chart-variants", "source": "morin.py:14336,14654" }
+            { "type": "item", "id": "transits", "label": "Transits", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14335,14643,21315" }
           ]
         },
         {

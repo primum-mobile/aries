@@ -4,16 +4,17 @@
 import os
 
 
-PROFILE_DEFAULT = 'freesans'
 PROFILE_KOSUGI = 'kosugi'
 PROFILE_KOSUGI_ARIES = 'kosugi_aries'
 PROFILE_ARIES_UI = 'aries_ui'
 PROFILE_DOT_GOTHIC = 'dot_gothic16'
 PROFILE_SYSTEM = 'system'
 PROFILE_MPLUS_CODE = 'mplus1_code'
+PROFILE_HERSHEY_SIMPLEX = 'hershey_simplex'
+PROFILE_DEFAULT = PROFILE_HERSHEY_SIMPLEX
 
 PROFILE_CHOICES = (
-	(PROFILE_DEFAULT, 'FreeSans (default)'),
+	('freesans', 'FreeSans (default)'),
 	(PROFILE_ARIES_UI, 'Aries UI'),
 	(PROFILE_KOSUGI, 'Kosugi'),
 	(PROFILE_KOSUGI_ARIES, 'Kosugi Aries'),
@@ -21,13 +22,14 @@ PROFILE_CHOICES = (
 )
 
 # The Tauri app can persist the platform's native system-ui stack and the
-# web-only M PLUS 1 Code face even though the legacy wx picker cannot show
+# web-only M PLUS 1 Code and Hershey Simplex faces even though the legacy wx picker cannot show
 # them. Keep persistence broader than the legacy picker without adding
 # misleading wx-only choices.
 _PERSISTED_PROFILE_KEYS = {
 	*(key for key, _label in PROFILE_CHOICES),
 	PROFILE_SYSTEM,
 	PROFILE_MPLUS_CODE,
+	PROFILE_HERSHEY_SIMPLEX,
 }
 
 # 'kosugi' keeps meaning upstream Kosugi so no saved setting is silently

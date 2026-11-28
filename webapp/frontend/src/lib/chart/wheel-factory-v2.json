@@ -610,7 +610,7 @@
           {
             "instanceId": "anglo-terms",
             "archetypeId": "terms",
-            "enabled": false,
+            "enabled": true,
             "chartRole": "primary"
           },
           {

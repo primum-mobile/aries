@@ -9,6 +9,7 @@ import { ChartContextMenu } from "./chart-context-menu";
 import { ChartHoverFlag, type FlagAnchor } from "./chart-hover-flag";
 import { multiwheelOuterScene, paintMultiwheelOuterRing } from "@/lib/chart/multiwheel-outer-ring";
 import { CanvasDraw } from "@/lib/chart/canvas-draw";
+import { awaitFonts, chartFontsAreReady } from "@/lib/chart/draw-chart";
 import { morinusTextFontFromTokens } from "@/lib/chart/chart-fonts";
 import {
   registerChartExportRenderer,
@@ -45,6 +46,7 @@ import { onCopyEditorRepaint } from "@/lib/i18n/copy-editor/copy-store";
 import { useThemeStore } from "@/stores/theme-store";
 import { useColorSettingsPreviewStore, withZodiacFieldOpacityPreview } from "@/stores/color-settings-preview-store";
 import { hoverRegionKey, useWorkspaceStore, type HoverRegion } from "@/stores/workspace-store";
+import { resolveSymbolFont } from "@/lib/chart/symbol-font";
 
 function multiwheelHitToHover(hit: MultiwheelHitRegion): HoverRegion {
   const identity = {
@@ -132,16 +134,16 @@ export function MultiwheelChartCanvas({
   ));
   const geometryProfile = useChartStyleEditorStore((state) => state.geometryProfile);
   const geometryOverrides = useChartStyleEditorStore((state) => state.geometryOverrides);
-  const syncedGeometryOverrides = useChartStyleEditorStore((state) => state.syncedGeometryOverrides);
-  const wheelGeometryReceipts = useChartStyleEditorStore((state) => state.wheelGeometryReceipts);
+  const wheelDesigns = useChartStyleEditorStore((state) => state.wheelDesigns);
+  const syncedWheelDesigns = useChartStyleEditorStore((state) => state.syncedWheelDesigns);
+  const wheelRevision = useChartStyleEditorStore((state) => state.wheelRevision);
+  const wheelDocumentSource = useChartStyleEditorStore((state) => state.remoteSourceThemeName);
   const wheelAppearanceBaseline = useChartStyleEditorStore(state => state.wheelAppearanceBaseline);
   const resolvedOverrides = useChartStyleEditorStore(state => state.resolvedOverrides);
   const semanticOverrides = useChartStyleEditorStore(state => state.semanticOverrides);
   const tokenMetadata = useChartStyleEditorStore(state => state.tokenMetadata);
   const liveAppThemePreview = useChartStyleEditorStore(state => state.liveAppThemePreview);
-  const pendingWheelCompositions = useChartStyleEditorStore((state) => state.pendingWheelCompositions);
-  const wheelContextSource = useChartStyleEditorStore((state) => state.wheelPresetState?.context?.sourceThemeName);
-  const wheelContextRevision = useChartStyleEditorStore((state) => state.wheelPresetState?.revision ?? -1);
+  const wheelPresetMetadata = useChartStyleEditorStore((state) => state.wheelPresetState);
   const gestureActive = useChartStyleEditorStore((state) => state.gestureStart != null);
   const editorRevision = useChartStyleEditorStore((state) => state.revision);
   const theme = useMemo(
@@ -164,8 +166,7 @@ export function MultiwheelChartCanvas({
     ...readPaletteProfileOverrides(theme),
   }), [chart.primaryChart.palette, theme]);
   const fontUi = morinusTextFontFromTokens(theme?.appTokens);
-  const fontSymbols = theme?.appTokens?.["--aries-font-symbols"]?.trim()
-    || '"AriesMorinus"';
+  const fontSymbols = resolveSymbolFont(theme?.appTokens);
   const wheelRenderStyle = useMemo(
     () => resolveWheelGeometryPresetStyle(
       (cssVar) => theme?.chartPalette?.[cssVar],
@@ -182,17 +183,17 @@ export function MultiwheelChartCanvas({
         appearanceOverrides: theme?.profileOverrides?.wheelAuthoring ?? {},
         preview: assembleWheelGeometryPreview({
           resolvedOverrides, semanticOverrides, tokenMetadata, wheelAppearanceBaseline, liveAppThemePreview,
-          geometryProfile, geometryOverrides, syncedGeometryOverrides,
-          wheelPresetState: {revision: wheelContextRevision, context: wheelContextSource ? {sourceThemeName: wheelContextSource} : undefined},
-          wheelGeometryReceipts, pendingWheelCompositions,
+          geometryProfile, geometryOverrides, wheelDesigns, syncedWheelDesigns, wheelRevision,
+          remoteSourceThemeName: wheelDocumentSource, wheelPresetState: wheelPresetMetadata,
           revision: editorRevision,
           gestureStart: gestureActive ? true : null,
         }),
       },
     ),
-    [fontSymbols, fontUi, palette, theme, chart.primaryChart.options, geometryProfile, geometryOverrides, syncedGeometryOverrides, wheelGeometryReceipts,
+    [fontSymbols, fontUi, palette, theme, chart.primaryChart.options, geometryProfile, geometryOverrides, wheelDesigns,
+      syncedWheelDesigns, wheelRevision, wheelDocumentSource, wheelPresetMetadata,
       resolvedOverrides, semanticOverrides, tokenMetadata, wheelAppearanceBaseline, liveAppThemePreview,
-      pendingWheelCompositions, wheelContextSource, wheelContextRevision, gestureActive, editorRevision],
+      gestureActive, editorRevision],
   );
 
   const setTrackedFlagAnchor = useCallback((next: FlagAnchor | null) => {
@@ -361,8 +362,10 @@ export function MultiwheelChartCanvas({
       });
     };
 
-    if (document.fonts?.status === "loaded") paint();
-    else void document.fonts?.ready.then(schedule, schedule);
+    // The glyph stack's per-kind set faces load on demand (unicode-range), so
+    // wait for this stack explicitly, not just for pending loads to settle.
+    if (chartFontsAreReady(fontUi, fontSymbols) && document.fonts?.status === "loaded") paint();
+    else void awaitFonts(fontUi, fontSymbols).then(() => document.fonts?.ready).then(schedule, schedule);
     const observer = new ResizeObserver(schedule);
     observer.observe(wrap);
     const stopCopyEditorRepaint = onCopyEditorRepaint(schedule);

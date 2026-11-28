@@ -13,10 +13,10 @@ export function registerGraphicEphemerisNavigator(documentId, navigate, release)
   };
 }
 
-export function navigateGraphicEphemeris(documentId, key) {
+export function navigateGraphicEphemeris(documentId, key, modifiers = {}) {
   const registration = navigators.get(documentId);
   if (!registration) return false;
-  registration.navigate(key);
+  registration.navigate(key, modifiers);
   return true;
 }
 
@@ -67,4 +67,35 @@ export function toggleGraphicEphemerisRadix(documentId) {
   if (!toggle) return false;
   toggle();
   return true;
+}
+
+// The plate's current date (its reading line, the camera centre) as an ISO
+// date on the plate's own calendar (UT, proleptic Gregorian). The view
+// publishes it from its frame as the camera moves; the titlebar shows it.
+const centreDates = new Map();
+const centreDateListeners = new Set();
+
+/** ISO date ("2026-11-17", "-0044-03-15") of a calendar triple. */
+export function graphicEphemerisIsoDate({ year, month, day }) {
+  const sign = year < 0 ? "-" : "";
+  const pad = (value, width) => String(Math.abs(value)).padStart(width, "0");
+  return `${sign}${pad(year, 4)}-${pad(month, 2)}-${pad(day, 2)}`;
+}
+
+export function publishGraphicEphemerisCentreDate(documentId, isoDate) {
+  if ((centreDates.get(documentId) ?? null) === (isoDate ?? null)) return;
+  if (isoDate == null) centreDates.delete(documentId);
+  else centreDates.set(documentId, isoDate);
+  for (const listener of centreDateListeners) listener();
+}
+
+export function graphicEphemerisCentreDate(documentId) {
+  return (documentId && centreDates.get(documentId)) || null;
+}
+
+export function subscribeGraphicEphemerisCentreDates(listener) {
+  centreDateListeners.add(listener);
+  return () => {
+    centreDateListeners.delete(listener);
+  };
 }

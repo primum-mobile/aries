@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import type { ChartHitRegion, OuterLabelCollisionBounds } from "./draw-chart";
-import { dashboardModuleBoxes, reservedDashboardCorners, solveDashboardLayout, type CornerReservationMetrics, type DashboardCorners, type DashboardLayout, type DashRect } from "./dashboard-layout";
+import { dashboardModuleBoxes, reservedDashboardCorners, solveDashboardLayout, type CornerReservationMetrics, type CrossLayoutOptions, type DashboardCorners, type DashboardLayout, type DashRect } from "./dashboard-layout";
 import { resolveWheelOverlayMetrics, type WheelRenderStyle } from "./wheel-render-style";
 import type { DashObstacles } from "./dashboard-paint";
+import { crossGridBodies } from "./dashboard-cross-grid";
 import { SE_TRUE_NODE } from "./glyphs";
 import type { ChartDashboard, ChartDashboardBody, ChartRenderSnapshot } from "./types";
 
@@ -27,11 +28,17 @@ export function aspectGridBodies(dashboard: ChartDashboard): ChartDashboardBody[
 
 /** The dashboard replaces the centred wheel only while a module shows. */
 export function dashboardShown(dashboard: ChartDashboard | null | undefined): dashboard is ChartDashboard {
-  return Boolean(
-    dashboard?.enabled
-    && dashboard.bodies
-    && (dashboard.modules.aspectGrid || dashboard.modules.declination || dashboard.modules.moon),
-  );
+  if (!dashboard?.enabled || !dashboard.bodies) return false;
+  // A biwheel shows its cross grid only (none until its cells arrive).
+  if (dashboard.kind === "biwheel") return Boolean(dashboard.modules.aspectGrid && dashboard.cross);
+  return dashboard.modules.aspectGrid || dashboard.modules.declination || dashboard.modules.moon;
+}
+
+/** Biwheel cross grid row and column counts for the layout, else undefined. */
+function crossGridCounts(dashboard: ChartDashboard): { inner: number; outer: number } | undefined {
+  if (dashboard.kind !== "biwheel" || !dashboard.cross) return undefined;
+  const { inner, outer } = crossGridBodies(dashboard);
+  return { inner: inner.length, outer: outer.length };
 }
 
 /**
@@ -179,15 +186,38 @@ export function cornerReservationMetrics(
 }
 
 /**
+ * The title bar's row as a dashboard obstacle: a band across the full host
+ * width, from the host's top down to the title row's bottom plus `clearance`.
+ * Its inputs are the host box and the row's vertical extent only, never the
+ * title text, so every title string gives the same solver input. Null when
+ * the row does not reach into the host.
+ */
+export function titlebarDashboardBand(
+  host: { top: number; width: number; height: number },
+  titleRow: { top: number; bottom: number } | null,
+  clearance: number,
+): DashRect | null {
+  if (!titleRow || titleRow.bottom <= titleRow.top) return null;
+  const bottom = titleRow.bottom + clearance - host.top;
+  if (bottom <= 0 || titleRow.top - clearance - host.top >= host.height) return null;
+  return { x: 0, y: 0, w: host.width, h: Math.min(host.height, bottom) };
+}
+
+/**
  * The dashboard layout for a surface: one call for screen, export and hover.
  * The solver sees reserved corner areas from stable inputs, never measured
- * corner text; `obstacles` are further fixed boxes (the screen's title bar).
+ * corner text; `obstacles` are further fixed boxes (the screen's title bar
+ * band, `titlebarDashboardBand`).
  */
 export function solveDashboardSurface(
   dashboard: ChartDashboard,
   surface: { width: number; height: number },
   overlays: WheelRenderStyle["overlays"],
   obstacles: readonly DashRect[] = [],
+  /** Cross-grid placement: the dev panel side, or a design round's options. */
+  crossOptions?: CrossLayoutOptions,
+  /** A composite's second identity block bottom right (see `dashboardSplitsData`). */
+  otherData = false,
 ): DashboardLayout {
   const viewport = { width: surface.width, height: surface.height };
   const metrics = cornerReservationMetrics(overlays, viewport);
@@ -203,7 +233,50 @@ export function solveDashboardSurface(
     mirrored: dashboard.declinationMirrored,
     horizontal: dashboard.declinationHorizontal,
     moonRows: moonListRowCount(dashboard),
+    cross: crossGridCounts(dashboard),
+    ...(crossOptions ? { crossOptions } : {}),
+    ...(otherData && dashboard.kind === "relationship" ? { otherData: true } : {}),
   });
+}
+
+/** Share of the wheel's outer-label band (rim to envelope) that may reach toward a biwheel's grid (50 %). */
+export const CROSS_LABEL_BAND = 0.5;
+
+/** The cross grid's `reach` for a wheel envelope: labels in that band shorten against the grid. */
+export function crossGridReach(
+  envelope: { paintRadiusScale: number; targetScale: number; rimRadiusScale: number },
+  /** Share of the band (dev panel "Label band"). */
+  band = CROSS_LABEL_BAND,
+): number {
+  const env = Math.max(1, envelope.paintRadiusScale, envelope.targetScale);
+  return Math.max(0, Math.min(1, band * (env - envelope.rimRadiusScale) / env));
+}
+
+/** What a chart's on-screen dashboard was solved with besides its payload and
+ * surface: the title bar's band and the cross-grid placement. */
+export type DashboardSurfaceInputs = { obstacles: readonly DashRect[]; crossOptions?: CrossLayoutOptions; otherData?: boolean };
+
+/**
+ * The dashboard puts a second chart-data block in a bottom corner: a biwheel
+ * (the other chart, or the place), and a composite of two people (the other
+ * person). Everything else keeps one top-left block.
+ */
+export function dashboardSplitsData(dashboard: ChartDashboard | null | undefined, pairedParticipants: boolean): boolean {
+  return dashboard?.kind === "biwheel" || (dashboard?.kind === "relationship" && pairedParticipants);
+}
+
+const screenInputs = new Map<string, { width: number; height: number; inputs: DashboardSurfaceInputs }>();
+
+/** Record the screen's inputs (chart-canvas), so a copy at the same size solves the same layout. */
+export function recordScreenDashboardInputs(documentId: string | null | undefined, surface: { width: number; height: number }, inputs: DashboardSurfaceInputs) {
+  if (!documentId) return;
+  screenInputs.set(documentId, { width: Math.round(surface.width), height: Math.round(surface.height), inputs });
+}
+
+/** The screen's inputs for a surface of the same size, else none (a page export). */
+export function screenDashboardInputs(documentId: string | null | undefined, surface: { width: number; height: number }): DashboardSurfaceInputs | null {
+  const hit = documentId ? screenInputs.get(documentId) : undefined;
+  return hit && hit.width === Math.round(surface.width) && hit.height === Math.round(surface.height) ? hit.inputs : null;
 }
 
 /** Thickness of the strips just outside the surface that outer labels may not cross. */
@@ -262,6 +335,8 @@ export function dashboardOuterLabelBounds(
   return abbreviate([
     ...dashboardModuleBoxes(layout), corners.topLeft, corners.topRight,
     beyond(painted?.topLeft, corners.topLeft), beyond(painted?.topRight, corners.topRight),
+    // A biwheel's second data block sits in a bottom corner.
+    ...(layout.cross ? [painted?.bottomLeft, painted?.bottomRight].map((box) => (box ? wholePixels(box) : null)) : []),
     ...surfaceEdgeStrips(surface),
   ]);
 }

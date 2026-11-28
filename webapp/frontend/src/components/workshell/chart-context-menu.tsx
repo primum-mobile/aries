@@ -430,6 +430,7 @@ function MenuNode({
   item: WorkspaceContextMenuNode;
   onAction: (actionId?: string, payload?: Record<string, unknown>) => void;
 }) {
+  const t = useT();
   const tf = useTFallback();
   // Prefer the daemon-emitted stable labelKey (rendered from the shared catalog);
   // fall back to the daemon's English label (dynamic labels have no key).
@@ -452,6 +453,8 @@ function MenuNode({
   }
 
   if (item.type === "radioGroup") {
+    // tooltipKey: the daemon's reason a greyed radio is unavailable
+    // (e.g. "untimed.unavailable" on the House System menu).
     const radios = item.children.filter(
       (child): child is Extract<WorkspaceContextMenuNode, { type: "radio" }> =>
         child.type === "radio",
@@ -477,10 +480,19 @@ function MenuNode({
               {label(radio)}
             </ContextMenuRadioItem>
           );
-          return radio.trailingToggle ? (
-            <div key={`${radio.value}-${radio.label}`} className="relative" data-asteroid-menu-row data-context-menu-toggle-row>
+          if (radio.trailingToggle) {
+            return (
+              <div key={`${radio.value}-${radio.label}`} className="relative" data-asteroid-menu-row data-context-menu-toggle-row>
+                {choice}
+                <InlineMenuToggle toggle={radio.trailingToggle} onAction={onAction} />
+              </div>
+            );
+          }
+          // A disabled item takes no pointer events, so its reason rides on
+          // a wrapper that still receives the hover.
+          return radio.tooltipKey ? (
+            <div key={`${radio.value}-${radio.label}`} title={t(radio.tooltipKey)}>
               {choice}
-              <InlineMenuToggle toggle={radio.trailingToggle} onAction={onAction} />
             </div>
           ) : <Fragment key={`${radio.value}-${radio.label}`}>{choice}</Fragment>;
         })}
@@ -503,12 +515,15 @@ function MenuNode({
         {label(item)}
       </ContextMenuCheckboxItem>
     );
+    // A disabled checkbox's reason rides on a wrapper that still receives the
+    // hover (e.g. "untimed.unavailable" on the Ascensional toggle).
+    const title = item.tooltipKey ? t(item.tooltipKey) : undefined;
     return item.trailingToggle ? (
-      <div className="relative" data-context-menu-toggle-row>
+      <div className="relative" data-context-menu-toggle-row title={title}>
         {choice}
         <InlineMenuToggle toggle={item.trailingToggle} onAction={onAction} />
       </div>
-    ) : choice;
+    ) : title ? <div title={title}>{choice}</div> : choice;
   }
 
   if (item.type === "item") {

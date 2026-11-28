@@ -7,7 +7,7 @@
     "src/lib/chart/multiwheel-render-style.ts",
     "src/lib/chart/mundane-render-style.ts",
     "src/lib/chart/sphere-render-style.ts",
-    "src/lib/chart/square-render-style.ts",
+    "src/lib/chart/square-figure-render-style.ts",
     "src/lib/chart/strip-render-style.ts",
     "src/lib/chart/wheel-effect-render-style.ts",
     "src/lib/chart/wheel-render-style.ts"
@@ -457,6 +457,8 @@
         "--aries-astrolabe-tropic-dash-on",
         "--aries-astrolabe-zoom-glyph-cap",
         "--aries-astrolabe-zoom-glyph-exponent",
+        "--aries-astrolabe-zoom-grab-cap",
+        "--aries-astrolabe-zoom-grab-exponent",
         "--aries-astrolabe-zoom-house-number-cap",
         "--aries-astrolabe-zoom-house-number-exponent",
         "--aries-astrolabe-zoom-lattice-fade",
@@ -467,7 +469,9 @@
         "--aries-astrolabe-zoom-star-cap",
         "--aries-astrolabe-zoom-star-exponent",
         "--aries-astrolabe-zoom-star-label-cap",
-        "--aries-astrolabe-zoom-star-label-exponent"
+        "--aries-astrolabe-zoom-star-label-exponent",
+        "--aries-astrolabe-zoom-stroke-cap",
+        "--aries-astrolabe-zoom-stroke-exponent"
       ],
       "set": {
         "class": "public",
@@ -564,25 +568,6 @@
         "--aries-sphere-width-scale-min",
         "--aries-sphere-wire",
         "--aries-sphere-wire-faint"
-      ],
-      "set": {
-        "class": "public",
-        "provider": "css-declaration"
-      }
-    },
-    {
-      "match": [
-        "--aries-square-frame-inner-width-large",
-        "--aries-square-frame-inner-width-medium",
-        "--aries-square-frame-inner-width-small",
-        "--aries-square-frame-outer-width-large",
-        "--aries-square-frame-outer-width-medium",
-        "--aries-square-frame-outer-width-small",
-        "--aries-square-radius-scale",
-        "--aries-square-small-symbol-font-divisor",
-        "--aries-square-small-text-scale",
-        "--aries-square-smaller-text-scale",
-        "--aries-square-symbol-font-divisor"
       ],
       "set": {
         "class": "public",
@@ -7685,6 +7670,50 @@
         "step": 0.01
       }
     },
+    "--aries-astrolabe-zoom-grab-cap": {
+      "semanticId": "renderer.astrolabe.metric.zoomGrabCap",
+      "label": "Astrolabe zoom grab cap",
+      "description": "Astrolabe zoom grab cap design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "scope": "chart",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrolabe.metric.zoomGrabCap; fallback webapp/frontend/src/lib/chart/astrolabe-render-style.ts",
+      "affectedSurfaces": [
+        "Astrolabe"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrolabe renderer parity tests."
+      ],
+      "bounds": {
+        "min": 0,
+        "max": 16,
+        "step": 0.01
+      }
+    },
+    "--aries-astrolabe-zoom-grab-exponent": {
+      "semanticId": "renderer.astrolabe.metric.zoomGrabExponent",
+      "label": "Astrolabe zoom grab exponent",
+      "description": "Astrolabe zoom grab exponent design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "scope": "chart",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrolabe.metric.zoomGrabExponent; fallback webapp/frontend/src/lib/chart/astrolabe-render-style.ts",
+      "affectedSurfaces": [
+        "Astrolabe"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrolabe renderer parity tests."
+      ],
+      "bounds": {
+        "min": 0,
+        "max": 16,
+        "step": 0.01
+      }
+    },
     "--aries-astrolabe-zoom-house-number-cap": {
       "semanticId": "renderer.astrolabe.metric.zoomHouseNumberCap",
       "label": "Astrolabe zoom house number cap",
@@ -7925,6 +7954,50 @@
         "min": 0,
         "max": 16,
         "step": 0.01
+      }
+    },
+    "--aries-astrolabe-zoom-stroke-cap": {
+      "semanticId": "renderer.astrolabe.metric.zoomStrokeCap",
+      "label": "Astrolabe zoom stroke cap",
+      "description": "Astrolabe zoom stroke cap design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "scope": "chart",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrolabe.metric.zoomStrokeCap; fallback webapp/frontend/src/lib/chart/astrolabe-render-style.ts",
+      "affectedSurfaces": [
+        "Astrolabe"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrolabe renderer parity tests."
+      ],
+      "bounds": {
+        "min": 0.25,
+        "max": 8,
+        "step": 0.25
+      }
+    },
+    "--aries-astrolabe-zoom-stroke-exponent": {
+      "semanticId": "renderer.astrolabe.metric.zoomStrokeExponent",
+      "label": "Astrolabe zoom stroke exponent",
+      "description": "Astrolabe zoom stroke exponent design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "scope": "chart",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrolabe.metric.zoomStrokeExponent; fallback webapp/frontend/src/lib/chart/astrolabe-render-style.ts",
+      "affectedSurfaces": [
+        "Astrolabe"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrolabe renderer parity tests."
+      ],
+      "bounds": {
+        "min": 0.25,
+        "max": 8,
+        "step": 0.25
       }
     },
     "--aries-mundane-ascmc-medium-width": {
@@ -9671,248 +9744,6 @@
       "safetyNotes": [
         "Review Astrolog Sphere foreground/background contrast after changing this role."
       ]
-    },
-    "--aries-square-frame-inner-width-large": {
-      "semanticId": "renderer.square.metric.frameInnerWidthLarge",
-      "label": "Square chart frame inner width large",
-      "description": "Square chart frame inner width large design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "scope": "chart",
-      "effectiveAuthority": "daemon-style-profile",
-      "editTarget": "daemon style profile renderer.square.metric.frameInnerWidthLarge; fallback webapp/frontend/src/lib/chart/square-render-style.ts",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "bounds": {
-        "min": 0.25,
-        "max": 12,
-        "step": 0.25
-      }
-    },
-    "--aries-square-frame-inner-width-medium": {
-      "semanticId": "renderer.square.metric.frameInnerWidthMedium",
-      "label": "Square chart frame inner width medium",
-      "description": "Square chart frame inner width medium design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "scope": "chart",
-      "effectiveAuthority": "daemon-style-profile",
-      "editTarget": "daemon style profile renderer.square.metric.frameInnerWidthMedium; fallback webapp/frontend/src/lib/chart/square-render-style.ts",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "bounds": {
-        "min": 0.25,
-        "max": 8,
-        "step": 0.25
-      }
-    },
-    "--aries-square-frame-inner-width-small": {
-      "semanticId": "renderer.square.metric.frameInnerWidthSmall",
-      "label": "Square chart frame inner width small",
-      "description": "Square chart frame inner width small design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "scope": "chart",
-      "effectiveAuthority": "daemon-style-profile",
-      "editTarget": "daemon style profile renderer.square.metric.frameInnerWidthSmall; fallback webapp/frontend/src/lib/chart/square-render-style.ts",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "bounds": {
-        "min": 0.25,
-        "max": 8,
-        "step": 0.25
-      }
-    },
-    "--aries-square-frame-outer-width-large": {
-      "semanticId": "renderer.square.metric.frameOuterWidthLarge",
-      "label": "Square chart frame outer width large",
-      "description": "Square chart frame outer width large design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "scope": "chart",
-      "effectiveAuthority": "daemon-style-profile",
-      "editTarget": "daemon style profile renderer.square.metric.frameOuterWidthLarge; fallback webapp/frontend/src/lib/chart/square-render-style.ts",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "bounds": {
-        "min": 0.25,
-        "max": 16,
-        "step": 0.25
-      }
-    },
-    "--aries-square-frame-outer-width-medium": {
-      "semanticId": "renderer.square.metric.frameOuterWidthMedium",
-      "label": "Square chart frame outer width medium",
-      "description": "Square chart frame outer width medium design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "scope": "chart",
-      "effectiveAuthority": "daemon-style-profile",
-      "editTarget": "daemon style profile renderer.square.metric.frameOuterWidthMedium; fallback webapp/frontend/src/lib/chart/square-render-style.ts",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "bounds": {
-        "min": 0.25,
-        "max": 12,
-        "step": 0.25
-      }
-    },
-    "--aries-square-frame-outer-width-small": {
-      "semanticId": "renderer.square.metric.frameOuterWidthSmall",
-      "label": "Square chart frame outer width small",
-      "description": "Square chart frame outer width small design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "scope": "chart",
-      "effectiveAuthority": "daemon-style-profile",
-      "editTarget": "daemon style profile renderer.square.metric.frameOuterWidthSmall; fallback webapp/frontend/src/lib/chart/square-render-style.ts",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "bounds": {
-        "min": 0.25,
-        "max": 8,
-        "step": 0.25
-      }
-    },
-    "--aries-square-radius-scale": {
-      "semanticId": "renderer.square.metric.radiusScale",
-      "label": "Square chart radius scale",
-      "description": "Square chart radius scale design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "scope": "chart",
-      "effectiveAuthority": "daemon-style-profile",
-      "editTarget": "daemon style profile renderer.square.metric.radiusScale; fallback webapp/frontend/src/lib/chart/square-render-style.ts",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "bounds": {
-        "min": 0.72,
-        "max": 0.96,
-        "step": 0.01
-      }
-    },
-    "--aries-square-small-symbol-font-divisor": {
-      "semanticId": "renderer.square.metric.smallSymbolFontDivisor",
-      "label": "Square chart small symbol font divisor",
-      "description": "Square chart small symbol font divisor design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "scope": "chart",
-      "effectiveAuthority": "daemon-style-profile",
-      "editTarget": "daemon style profile renderer.square.metric.smallSymbolFontDivisor; fallback webapp/frontend/src/lib/chart/square-render-style.ts",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "bounds": {
-        "min": 9,
-        "max": 36,
-        "step": 1
-      }
-    },
-    "--aries-square-small-text-scale": {
-      "semanticId": "renderer.square.metric.smallTextScale",
-      "label": "Square chart small text scale",
-      "description": "Square chart small text scale design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "scope": "chart",
-      "effectiveAuthority": "daemon-style-profile",
-      "editTarget": "daemon style profile renderer.square.metric.smallTextScale; fallback webapp/frontend/src/lib/chart/square-render-style.ts",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "bounds": {
-        "min": 0.1875,
-        "max": 2.25,
-        "step": 0.01
-      }
-    },
-    "--aries-square-smaller-text-scale": {
-      "semanticId": "renderer.square.metric.smallerTextScale",
-      "label": "Square chart smaller text scale",
-      "description": "Square chart smaller text scale design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "scope": "chart",
-      "effectiveAuthority": "daemon-style-profile",
-      "editTarget": "daemon style profile renderer.square.metric.smallerTextScale; fallback webapp/frontend/src/lib/chart/square-render-style.ts",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "bounds": {
-        "min": 0.125,
-        "max": 1.5,
-        "step": 0.01
-      }
-    },
-    "--aries-square-symbol-font-divisor": {
-      "semanticId": "renderer.square.metric.symbolFontDivisor",
-      "label": "Square chart symbol font divisor",
-      "description": "Square chart symbol font divisor design metric shared by every dependent paint and geometry path.",
-      "tier": "renderer-metric",
-      "scope": "chart",
-      "effectiveAuthority": "daemon-style-profile",
-      "editTarget": "daemon style profile renderer.square.metric.symbolFontDivisor; fallback webapp/frontend/src/lib/chart/square-render-style.ts",
-      "affectedSurfaces": [
-        "Square chart"
-      ],
-      "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
-      "safetyNotes": [
-        "Keep the recorded safe bounds and run the Square chart renderer parity tests."
-      ],
-      "bounds": {
-        "min": 8,
-        "max": 32,
-        "step": 1
-      }
     },
     "--aries-strip-axis": {
       "semanticId": "renderer.strip.color.axis",
@@ -14556,9 +14387,9 @@
         "Chart wheel"
       ],
       "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
+      "handoffStatus": "blocked-by-coupling",
       "safetyNotes": [
-        "Use daemon-validated font assets and verify Chart wheel glyph coverage."
+        "Blocked for themes: an alias of the shared app-wide glyph-set stack (--aries-font-symbols), set by the Glyphs option."
       ]
     },
     "--aries-wheel-font-body-symbols": {
@@ -14573,9 +14404,9 @@
         "Chart wheel"
       ],
       "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
+      "handoffStatus": "blocked-by-coupling",
       "safetyNotes": [
-        "Use daemon-validated font assets and verify Chart wheel glyph coverage."
+        "Blocked for themes: an alias of the shared app-wide glyph-set stack (--aries-font-symbols), set by the Glyphs option."
       ]
     },
     "--aries-wheel-font-decan-symbols": {
@@ -14590,9 +14421,9 @@
         "Chart wheel"
       ],
       "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
+      "handoffStatus": "blocked-by-coupling",
       "safetyNotes": [
-        "Use daemon-validated font assets and verify Chart wheel glyph coverage."
+        "Blocked for themes: an alias of the shared app-wide glyph-set stack (--aries-font-symbols), set by the Glyphs option."
       ]
     },
     "--aries-wheel-font-sign-symbols": {
@@ -14607,9 +14438,9 @@
         "Chart wheel"
       ],
       "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
+      "handoffStatus": "blocked-by-coupling",
       "safetyNotes": [
-        "Use daemon-validated font assets and verify Chart wheel glyph coverage."
+        "Blocked for themes: an alias of the shared app-wide glyph-set stack (--aries-font-symbols), set by the Glyphs option."
       ]
     },
     "--aries-wheel-font-symbols": {
@@ -14624,9 +14455,9 @@
         "Chart wheel"
       ],
       "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
+      "handoffStatus": "blocked-by-coupling",
       "safetyNotes": [
-        "Use daemon-validated font assets and verify Chart wheel glyph coverage."
+        "Blocked for themes: an alias of the shared app-wide glyph-set stack (--aries-font-symbols), set by the Glyphs option."
       ]
     },
     "--aries-wheel-font-term-symbols": {
@@ -14641,9 +14472,9 @@
         "Chart wheel"
       ],
       "inheritanceMode": "profile-overrides-css-fallback",
-      "handoffStatus": "editable",
+      "handoffStatus": "blocked-by-coupling",
       "safetyNotes": [
-        "Use daemon-validated font assets and verify Chart wheel glyph coverage."
+        "Blocked for themes: an alias of the shared app-wide glyph-set stack (--aries-font-symbols), set by the Glyphs option."
       ]
     },
     "--aries-wheel-font-text": {
@@ -18018,26 +17849,6 @@
         "--aries-wheel-aspect-anglo-thickness-max"
       ],
       "description": "Chart wheel minimum does not exceed its maximum."
-    },
-    {
-      "id": "renderer.square.frame-outer-width.order",
-      "kind": "ascending",
-      "tokens": [
-        "--aries-square-frame-outer-width-small",
-        "--aries-square-frame-outer-width-medium",
-        "--aries-square-frame-outer-width-large"
-      ],
-      "description": "Responsive renderer strokes grow monotonically."
-    },
-    {
-      "id": "renderer.square.frame-inner-width.order",
-      "kind": "ascending",
-      "tokens": [
-        "--aries-square-frame-inner-width-small",
-        "--aries-square-frame-inner-width-medium",
-        "--aries-square-frame-inner-width-large"
-      ],
-      "description": "Responsive renderer strokes grow monotonically."
     },
     {
       "id": "renderer.mundane.heavy-width.order",

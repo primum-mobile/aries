@@ -40,6 +40,7 @@ export type DaemonStartupFailure = {
  */
 export function startupFailureMessage(t: (key: string) => string, failure: DaemonStartupFailure): string {
   if (failure.reason === "spawn") {
+    if (resolveNativeShellPlatform() !== "windows") return t("supportDiagnostics.startupSpawnOther");
     if (failure.cause === "missing") return t("supportDiagnostics.startupSpawnMissing");
     if (failure.cause === "blocked") return t("supportDiagnostics.startupSpawnBlocked");
     return t("supportDiagnostics.startupSpawn");
@@ -62,8 +63,14 @@ export type FrontendDiagnosticsFacts = {
   userAgent?: string;
 };
 
-/** True in the Windows desktop app, the only host that offers these tools. */
+/** True in the desktop app on every platform. */
 export function supportDiagnosticsAvailable(): boolean {
+  return resolveShellHost().kind === "tauri";
+}
+
+/** True where the Help menu is drawn in the page (Windows), so the page adds
+ * the diagnostics items; Linux keeps its native menu and Report a bug. */
+export function supportMenuDrawnInPage(): boolean {
   return resolveShellHost().kind === "tauri" && resolveNativeShellPlatform() === "windows";
 }
 

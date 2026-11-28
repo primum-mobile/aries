@@ -19,6 +19,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type FormEvent,
 } from "react";
 import dynamic from "next/dynamic";
@@ -52,16 +53,21 @@ import {
 } from "lucide-react";
 
 import {
+  navigationStepUnitForKey,
   WorkspaceContent,
+  type ChartMomentControls,
   type ModeHintRailProps,
 } from "@/components/workshell/workspace-content";
 import { CHART_UPPER_NAVIGATION_BAR_ENABLED } from "@/components/workshell/chart-navigation-bar-flag";
+import type { NavbarOptions, NavbarOptionsPatch } from "@/components/workshell/navbar-menu";
 import { WorkspaceFrame } from "@/components/workshell/workspace-frame";
 import { SettingsWindowBridge } from "@/components/workshell/settings-window-bridge";
 import { prewarmToolWindows } from "@/lib/shell/tool-window-lifecycle";
 import { openNativeSettings, hideNativeSettings } from "@/lib/shell/settings-window";
-import { findChartLaunchParent } from "@/components/workshell/chart-launch-parent";
+import { bottomPaneShows, findChartLaunchParent, hostsRightPanes, natalChartDocument, primaryDirectionsMayOpenChart } from "@/components/workshell/chart-launch-parent";
+import { FALLBACK_WORKSPACE_MANIFEST } from "@/lib/daemon/fallback-workspace-manifest";
 import type { EditTarget } from "@/components/workshell/chart-editor-dialog";
+import { flushEditorNotes } from "@/lib/shell/chart-editor-window";
 import {
   createLatestWinsWriteQueue,
   flushHoraryLensMirror,
@@ -112,12 +118,15 @@ import {
   fetchWorkspaceManifest,
   fetchStartupRestoreState,
   fetchDocumentSnapshot,
-  fetchEditorCursorSeed,
+  fetchEditorSession,
+  type EditorSession,
   fetchRecentCharts,
   isUnknownDocumentSnapshotError,
   fetchRevolutionLocationPredicate,
   fetchTimedChartShowRadixDefault,
   fetchProgressionLaunchPredicate,
+  fetchPrimaryDirectionsLaunchPredicate,
+  workspaceLaunchPdInChart,
   fetchGenericTablePayload,
   ioSaveChart,
   quitPreflight,
@@ -165,6 +174,8 @@ import {
   type QuitPreflightPrompt,
 } from "@/lib/daemon/client";
 import type { ChartRenderSnapshot } from "@/lib/chart/types";
+import { getCachedGenericTablePayload } from "@/lib/table/payload-cache";
+import { loadBottomPaneRows } from "@/lib/table/bottom-pane-rows";
 import {
   fetchCachedDocumentSnapshot,
   getDocumentSnapshot,
@@ -178,6 +189,7 @@ import {
   recordStartupPerfOnce,
   setChartStepBurstActive,
 } from "@/lib/chart/perf";
+import { ASTROLABE_NEXT_PROJECTION_EVENT, VIEW_DASHBOARD_COMMAND, VIEW_TAB_COMMAND, viewKeyState } from "@/lib/view-menu-keys";
 import {
   flushGraphicEphemerisCamera,
   navigateGraphicEphemeris,
@@ -186,7 +198,15 @@ import {
   type GraphicEphemerisNavigationKey,
   type GraphicEphemerisStepKey,
 } from "@/lib/chart/graphic-ephemeris-navigation.mjs";
-import { navigateAstrolabe, type AstrolabeNavigationKey } from "@/lib/chart/astrolabe-navigation.mjs";
+import {
+  astrolabeFollowsChartTime,
+  beginAstrolabeChartStep,
+  navigateAstrolabe,
+  subscribeAstrolabeChartTime,
+  type AstrolabeChartStep,
+  type AstrolabeNavigationKey,
+} from "@/lib/chart/astrolabe-navigation.mjs";
+import { navigatePdList, usePdListOwnsNavigation } from "@/lib/chart/pd-list-navigation";
 import { dispatchAstrolabeDisplayCommand } from "@/lib/chart/astrolabe-display-commands.mjs";
 import {
   canReusePaintedDocumentCanvas,
@@ -239,6 +259,7 @@ import {
 import { renderChartSurfaceExport } from "@/lib/chart/chart-export-renderer";
 import { useShortcut } from "@/shortcuts/use-shortcut";
 import { useDesignTunerShortcut } from "@/shortcuts/design-tuner-shortcut";
+import { TypefaceTunerHost } from "@/components/workshell/typeface-tuner";
 import { useManifestShortcutDispatch } from "@/shortcuts/manifest-shortcuts";
 import { useInPageMenuAccelerators } from "@/shortcuts/menu-accelerators";
 import { useBrowserHistoryKeyGuard } from "@/shortcuts/browser-history-guard";
@@ -276,7 +297,7 @@ import {
   prewarmChartPickerRows,
 } from "@/lib/chart-picker/rows-cache";
 import { isAbortError, isTransientDaemonFetchError } from "@/lib/abort-error";
-import { liveSurfaceRequests } from "@/lib/live-surfaces";
+import { liveSurfaceRequests, publishUnpaintedLiveSurfaces } from "@/lib/live-surfaces";
 import { beginStepBurst, endStepBurst, noteStepBurstCursor } from "@/lib/chart/step-burst";
 import {
   closeInspectorAndNotes,
@@ -284,7 +305,9 @@ import {
   toggleWorkspaceInspector,
   toggleWorkspaceNotes,
 } from "@/components/workshell/workspace-ui-commands";
-import { useFrameLayoutStore } from "@/stores/frame-layout-store";
+import { frameDashboardView, useFrameLayoutStore } from "@/stores/frame-layout-store";
+import { openBottomPaneTable } from "@/stores/bottom-pane-document-store";
+import { greyUnavailableTableLaunchers } from "@/components/workshell/bottom-document/document-model";
 import { usePosterExportStore } from "@/stores/poster-export-store";
 import { PosterExportHost } from "./poster-export-host";
 import { useSidebarVisibilityStore } from "@/stores/sidebar-visibility-store";
@@ -416,9 +439,7 @@ const SAVE_CHART_COMMANDS = new Set([
 // these rows status:"live"); unmapped rows stay deferred with their citations.
 const TABLE_ID_BY_MENU_COMMAND: Record<string, string> = {
   "menu.table.positions": "positions",
-  "menu.table.strip": "strip",
   "menu.table.antiscia": "antiscia",
-  "menu.table.aspects": "aspects",
   "menu.table.zodiacal-parallels": "zodpars",
   "menu.table.speeds": "speeds",
   "menu.table.rise-set": "rise_set",
@@ -455,7 +476,7 @@ const TABLE_ID_BY_MENU_COMMAND: Record<string, string> = {
 function stepDashboardVisible(chart: ChartRenderSnapshot | null, docId: string): boolean {
   const dashboard = chart?.document?.documentId === docId ? chart.dashboard : null;
   if (!dashboard?.eligible) return true;
-  return useFrameLayoutStore.getState().dashboardView ?? dashboard.enabled;
+  return frameDashboardView(useFrameLayoutStore.getState(), dashboard) ?? dashboard.enabled;
 }
 
 function exportBaseName(doc: WorkspaceDocument | null): string {
@@ -480,6 +501,8 @@ const MINOR_ASPECT_INDICES = new Set([1, 2, 4, 7, 8, 9, 11]);
 const FIXED_STAR_SUBMODE_VALUES = new Set([1, 6, 7, 8]);
 
 const NATIVE_QUICK_DISPLAY_TOGGLES = [
+  "single_charts_open_square",
+  "square_traditional_points",
   "houses",
   "housesystem",
   "showchiron",
@@ -659,6 +682,8 @@ function nativeQuickOptionPatch(command: string, opts: OptionsPayload): OptionsP
   if (value !== null) return { quickCharts: { progression_day_type: Number(value) } };
   value = quickCommandValue(command, "quick.options.launch-mode:");
   if (value !== null) return { quickCharts: { secondary_progression_launch_mode: Number(value) } };
+  value = quickCommandValue(command, "quick.options.pd-launch-mode:");
+  if (value !== null) return { quickCharts: { primary_directions_launch_mode: Number(value) } };
 
   value = quickCommandValue(command, "quick.options.supplementary-location:");
   if (value === "radix" || value === "default") return { quickCharts: { supplementary_location: value } };
@@ -720,9 +745,13 @@ function nativeQuickOptionPatch(command: string, opts: OptionsPayload): OptionsP
   return null;
 }
 
-function nativeQuickOptionCheckedStates(opts: OptionsPayload): ShellMenuCheckedState[] {
+function nativeQuickOptionCheckedStates(
+  opts: OptionsPayload,
+  timeUnknown: boolean,
+  layerChecks: Record<string, boolean> | null,
+): ShellMenuCheckedState[] {
   const states: ShellMenuCheckedState[] = [];
-  const check = (id: string, checked: boolean) => states.push({ id, checked });
+  const check = (id: string, checked: boolean) => states.push({ id, checked: layerChecks?.[id] ?? checked });
   const radio = (prefix: string, values: Array<string | number | boolean>, selected: string | number | boolean) => {
     for (const value of values) check(`${prefix}:${String(value)}`, String(value) === String(selected));
   };
@@ -730,7 +759,8 @@ function nativeQuickOptionCheckedStates(opts: OptionsPayload): ShellMenuCheckedS
   check("quick.options.true-node", !opts.planetsPoints.meannode);
   check("quick.options.true-apogee", !opts.display.meanapogee);
   radio("quick.options.ayanamsha", opts.ayanamsha.available.map((entry) => entry.index), opts.ayanamsha.ayanamsha);
-  radio("quick.options.house", opts.houseSystem.available.map((entry) => entry.code), opts.houseSystem.hsys);
+  // An untimed chart always draws the "None" wheel; the global hsys stays.
+  radio("quick.options.house", opts.houseSystem.available.map((entry) => entry.code), timeUnknown ? "Z" : opts.houseSystem.hsys);
 
   for (const attr of NATIVE_QUICK_DISPLAY_TOGGLES) {
     check(`quick.options.display:${attr}`, Boolean(opts.display[attr]));
@@ -785,6 +815,7 @@ function nativeQuickOptionCheckedStates(opts: OptionsPayload): ShellMenuCheckedS
   check("quick.options.quickcharts:aspectlist_prebirth_secondary_converse", opts.quickCharts.aspectlist_prebirth_secondary_converse);
   radio("quick.options.progression-day", opts.catalog.progressionDayTypes.map((entry) => entry.value), opts.quickCharts.progression_day_type);
   radio("quick.options.launch-mode", opts.catalog.secondaryLaunchModes.map((entry) => entry.value), opts.quickCharts.secondary_progression_launch_mode);
+  radio("quick.options.pd-launch-mode", opts.catalog.secondaryLaunchModes.map((entry) => entry.value), opts.quickCharts.primary_directions_launch_mode);
 
   radio("quick.options.supplementary-location", ["radix", "default"], opts.quickCharts.supplementary_location);
   radio("quick.options.solar-year", [0, 1], opts.revolutions.revolutions_solaryearmode);
@@ -1158,6 +1189,11 @@ function shellMenuRuntimeStates(
         hasRequiredContext &&
         (actionId in gate ? gate[actionId] : true);
       states.push({ id: node.id, enabled });
+    } else if (node.runtimeEnablement === "chart-scoped") {
+      // Daemon-gated per active chart (birth time unknown greys the angle,
+      // Lot and house quick options); enabled without a chart or a key.
+      const actionId = node.runtimeActionId ?? node.id;
+      states.push({ id: node.id, enabled: runtimeEnabledActions[actionId] ?? true });
     }
     if (node.type === "submenu") {
       for (const child of node.children) visit(child);
@@ -1392,7 +1428,29 @@ export function HomeClient() {
   // chart surface all read the same retained snapshot. During pure self-step we
   // intentionally do not rewrite the document tree just to carry datetime.
   const { chart: activeChart } = useActiveDocumentChart(activeDoc);
+  // Layer choices are stable across steps. Sync the menu only when a choice
+  // or the active drawing changes.
+  const squareLayerChecks = JSON.stringify(activeChart?.squareChart?.layerChecks ?? null);
+  // Birth time unknown: the active wheel's inner chart is untimed.
+  const activeChartTimeUnknown = activeChart?.primaryChart.options.timeUnknown === true;
   const activeDocRef = useRef<WorkspaceDocument | null>(activeDoc);
+  // A chart-time Astrolabe steps its own cursor by its source chart's step
+  // grammar: the navbar's keys and stride describe that chart's kind.
+  const activeAstrolabeChartTime = useSyncExternalStore(
+    subscribeAstrolabeChartTime,
+    () => activeDoc?.kind === "astrolabe" && astrolabeFollowsChartTime(activeDoc.id),
+    () => false,
+  );
+  const navigationDoc = useMemo(
+    () => (activeAstrolabeChartTime && activeDoc?.parentDocumentId
+      ? documents.find((doc) => doc.id === activeDoc.parentDocumentId) ?? activeDoc
+      : activeDoc),
+    [activeAstrolabeChartTime, activeDoc, documents],
+  );
+  const navigationDocRef = useRef<WorkspaceDocument | null>(navigationDoc);
+  useLayoutEffect(() => {
+    navigationDocRef.current = navigationDoc;
+  }, [navigationDoc]);
   const astrocartLayerDocumentIdsRef = useRef<Set<string>>(new Set());
   const activeChartRef = useRef(activeChart);
   const recoveredSynodicTableDocumentRef = useRef<string | null>(null);
@@ -1420,8 +1478,6 @@ export function HomeClient() {
     openAstrocartChild,
     openAstrolabeChild,
     openAstrologSphereChild,
-    openSquareChartChild,
-    openMundaneChartChild,
     openEphemerisChild,
     openAscensionalTransitsChild,
     openTableChild,
@@ -1433,10 +1489,8 @@ export function HomeClient() {
   const setSynastryPartnerRequester = useWorkspaceStore(
     (s) => s.setSynastryPartnerRequester,
   );
-  // The radix-wheel context menu's "Edit chart data" opens THIS editor dialog in
-  // edit mode (same dialog the sidebar's "New chart" opens in create mode).
-  const setEditChartRequester = useWorkspaceStore((s) => s.setEditChartRequester);
-  const requestEditChart = useWorkspaceStore((s) => s.requestEditChart);
+  const setChartEditorRequester = useWorkspaceStore((s) => s.setChartEditorRequester);
+  const requestChartEditor = useWorkspaceStore((s) => s.requestChartEditor);
   const openTransitSearchPane = useWorkspaceStore((s) => s.openTransitSearchPane);
   const openTransitListPane = useWorkspaceStore((s) => s.openTransitListPane);
   const openDirectionsPane = useWorkspaceStore((s) => s.openDirectionsPane);
@@ -1455,7 +1509,6 @@ export function HomeClient() {
   const openEclipsesPane = useWorkspaceStore((s) => s.openEclipsesPane);
   const openPdPositionsPane = useWorkspaceStore((s) => s.openPdPositionsPane);
   const pdPositionsOpenPendingRef = useRef(false);
-  const openLunarMansionsPane = useWorkspaceStore((s) => s.openLunarMansionsPane);
   const openFeatureCatalogPane = useWorkspaceStore((s) => s.openFeatureCatalogPane);
   const openHelpPane = useWorkspaceStore((s) => s.openHelpPane);
   const reconcileWorkspaceChrome = useWorkspaceStore((s) => s.reconcileWorkspaceChrome);
@@ -1539,10 +1592,7 @@ export function HomeClient() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorMounted, setEditorMounted] = useState(false);
   if (editorOpen && !editorMounted) setEditorMounted(true);
-  // Edit-chart target: null → CREATE (new chart from defaults); set → EDIT an
-  // existing radix (the editor prefills from GET /api/editor/load and preserves
-  // its id on save), OR a session-cursor edit (cursorDocId + cursorSeed set,
-  // morin.py:14821). The radix doc's sourceName + fpath address the record.
+  // Chart editor target: null → New chart; set → the daemon's editor session.
   const [editTarget, setEditTarget] = useState<EditTarget | null>(null);
   const [keyHintsVisible, setKeyHintsVisible] = useState(true);
   const [keyHintsPlacement, setKeyHintsPlacement] = useState<"top" | "bottom">("bottom");
@@ -1677,7 +1727,13 @@ export function HomeClient() {
     }
   }, []);
   const executeSpotlightAction = useCallback(
-    async (text: string, action: "open-chart" | SpotlightActionId, chart?: SpotlightChartMatch, place?: SpotlightPreview["geocodedPlace"]): Promise<boolean> => {
+    async (
+      text: string,
+      action: "open-chart" | SpotlightActionId,
+      chart?: SpotlightChartMatch,
+      place?: SpotlightPreview["geocodedPlace"],
+      { quietRejection = false }: { quietRejection?: boolean } = {},
+    ): Promise<boolean> => {
       const finish = beginWorkspaceSnapshotCommand();
       try {
         const activeDocument = activeDocRef.current;
@@ -1699,7 +1755,10 @@ export function HomeClient() {
         applyCursorCommandResult(result);
         return true;
       } catch (err) {
-        console.error("[spotlight-execute]", err);
+        // A typed moment the parser rejects (400) is an answer, not a fault.
+        if (!(quietRejection && err instanceof Error && / failed: 400\b/.test(err.message))) {
+          console.error("[spotlight-execute]", err);
+        }
         return false;
       } finally {
         finish();
@@ -1714,7 +1773,9 @@ export function HomeClient() {
       text: string,
     ) => {
       const chart = preview.kind === "chart" ? preview.chart : undefined;
-      if (await executeSpotlightAction(text, action, chart, preview.geocodedPlace)) setSpotlightOpen(false);
+      if (await executeSpotlightAction(text, action, chart, preview.geocodedPlace, { quietRejection: true })) {
+        setSpotlightOpen(false);
+      }
     },
     [executeSpotlightAction, setSpotlightOpen],
   );
@@ -1722,6 +1783,11 @@ export function HomeClient() {
   // Astrocart layer field and pane time controls such as the Speculum).
   const setAstrocartCursorMoment = useCallback(
     (moment: string) => executeSpotlightAction(moment, "current"),
+    [executeSpotlightAction],
+  );
+  // The navbar date field types moments freely; an unreadable one just fails.
+  const setChartMomentTyped = useCallback(
+    (moment: string) => executeSpotlightAction(moment, "current", undefined, undefined, { quietRejection: true }),
     [executeSpotlightAction],
   );
   const setAstrocartCursorNow = useCallback(async (): Promise<boolean> => {
@@ -1782,6 +1848,8 @@ export function HomeClient() {
     intentTimes: number[];
     inputIds: number[];
     repeat: number;
+    /** Steps per press (the letter bar's custom count); one request moves repeat × stride. */
+    stride: number;
   }>>([]);
   // A queued request may overlap the preceding snapshot's presentation, but
   // its result cannot publish until that snapshot has had a frame boundary.
@@ -1834,6 +1902,21 @@ export function HomeClient() {
     settleRequestRef.current?.abort();
     settleRequestRef.current = null;
   }, []);
+
+  // Charts > Alternative Charts > Square: the active chart's square drawing,
+  // flipped in place like the terrestrial view; never a tab of its own.
+  const toggleSquareDrawing = useCallback(() => {
+    const snapshot = activeChartRef.current;
+    const documentId = snapshot?.document?.documentId;
+    if (!snapshot || !documentId) return;
+    const next = snapshot.document?.chartPresentation?.chartDrawing === "square" ? "wheel" : "square";
+    supersedePendingStepSettle();
+    void runWorkspaceDocumentSnapshotCommand(documentId, () => executeWorkspaceContextMenuAction(
+      "workspace.set_chart_presentation", {documentId, patch: {chartDrawing: next}},
+    )).then(({result, isLatest}) => {
+      if (isLatest && result.snapshot) useDaemonWorkspaceStore.getState().pushCommandSnapshot(documentId, result.snapshot as unknown as ChartRenderSnapshot);
+    }).catch((err) => console.error("[square-drawing]", err));
+  }, [supersedePendingStepSettle]);
   // Close edge for the burst envelope. Idempotent: a keyup, a blur and the lost
   // keyup safety net may all arrive, and only the first does work.
   // The settle waits for EVERY envelope to close, so this is the one place a
@@ -2019,8 +2102,9 @@ export function HomeClient() {
 
   useEffect(() => {
     if (!nativeQuickOptions) return;
-    void syncShellMenuChecked(nativeQuickOptionCheckedStates(nativeQuickOptions));
-  }, [nativeQuickOptions]);
+    const checks = JSON.parse(squareLayerChecks) as Record<string, boolean> | null;
+    void syncShellMenuChecked(nativeQuickOptionCheckedStates(nativeQuickOptions, activeChartTimeUnknown, checks));
+  }, [nativeQuickOptions, activeChartTimeUnknown, squareLayerChecks]);
 
   const wheelMenuEntries = nativeQuickOptions ? JSON.stringify(userWheelStyleMenuEntries(nativeQuickOptions)) : null;
   const wheelMenuCatalog = nativeQuickOptions ? JSON.stringify(nativeQuickOptions.catalog.wheelStyles ?? []) : null;
@@ -2132,7 +2216,8 @@ export function HomeClient() {
         // The Options submenu emits stable labelKeys (optmenu.*); translate them
         // from the shared catalog here so the native menu draws from one source.
         // Other nodes carry their (mtexts-localized) label verbatim.
-        if (node.label) {
+        // View > Tab names the active view's action; its own effect labels it.
+        if (node.label && node.id !== VIEW_TAB_COMMAND) {
           const text = node.labelKey ? tfMenu(node.labelKey, node.label) : node.label;
           labels.push({ id: node.id, label: text });
         }
@@ -2166,6 +2251,19 @@ export function HomeClient() {
 
   const runNativeQuickOptionCommand = useCallback((command: string) => {
     supersedePendingStepSettle();
+    const chart = activeChartRef.current;
+    const documentId = chart?.document?.documentId;
+    const layerChecked = chart?.squareChart?.layerChecks?.[command];
+    if (documentId && documentId === activeDocRef.current?.id && layerChecked !== undefined) {
+      void runWorkspaceDocumentSnapshotCommand(documentId, () => executeWorkspaceContextMenuAction(
+        "workspace.set_chart_presentation", {
+          documentId, patch: { squareLayerOverrides: { [command]: !layerChecked } },
+        },
+      )).then(({ result, isLatest }) => {
+        if (isLatest && result.snapshot) pushCommandSnapshot(documentId, result.snapshot as unknown as ChartRenderSnapshot);
+      }).catch((err) => console.error("[square-chart-layers]", err));
+      return;
+    }
     const current = nativeQuickOptions;
     const load = current ? Promise.resolve(current) : fetchOptions();
     void load
@@ -2202,7 +2300,7 @@ export function HomeClient() {
         handleOptionsPatched(next);
       })
       .catch((err) => console.error("[native-quick-options]", err));
-  }, [handleOptionsPatched, nativeQuickOptions, setNativeQuickOptions, supersedePendingStepSettle]);
+  }, [handleOptionsPatched, nativeQuickOptions, pushCommandSnapshot, setNativeQuickOptions, supersedePendingStepSettle]);
 
   // Sidebar DnD reorder → the daemon move command (POST /api/workspace/move).
   // The tree order is DAEMON-owned: we forward the drop as (docId, beforeId) and
@@ -2342,9 +2440,10 @@ export function HomeClient() {
   const ensureChartSurfaceForPaneLauncher = useCallback(
     (launchParent: WorkspaceDocument) => {
       const doc = activeDoc;
-      // The Astrolabe hosts right panes itself; other view documents return
-      // to their radix chart first.
-      if (isViewDocument(doc) && doc?.kind !== "astrolabe" && doc?.id !== launchParent.id) {
+      // Tabs that show right panes (charts, the Astrolabe, the Graphic
+      // Ephemeris) keep the pane beside them; other tabs return to their
+      // chart first.
+      if (doc && !hostsRightPanes(doc) && doc.id !== launchParent.id) {
         activateDocument(launchParent.id);
       }
     },
@@ -2374,10 +2473,11 @@ export function HomeClient() {
   const commandIsRuntimeEnabled = useCallback(
     (command: string): boolean => {
       if (command === "workspace.close-active") return activeDoc !== null;
-      if (command === "ascensional-view") return hasActiveChart;
+      if (command === "ascensional-view" || command === "menu.chart.mundane" || command === "menu.view.mundane") return hasActiveChart && !activeChartTimeUnknown;
       // A wheel to print, or an astrolabe on screen.
       if (command === "export-poster") return hasActiveChart || activeDoc?.kind === "astrolabe";
       if (command === "toggle-notes") return activeDoc?.kind !== "astrocart";
+      if (command === "toggle-speculum-pane") return bottomPaneShows(activeLaunchParent, "positions");
       if (CHART_INDEPENDENT_COMMANDS.has(command)) return true;
       if (settingsTabForCommand(command)) return true;
       if (command === "menu.copy-chart-png") return hasCopyableActiveChart;
@@ -2395,7 +2495,9 @@ export function HomeClient() {
       return launcherIsRuntimeEnabled(actionId);
     },
     [
+      activeChartTimeUnknown,
       activeDoc,
+      activeLaunchParent,
       activeRadix,
       activeSaveTarget,
       activeChartCommandIds,
@@ -2459,22 +2561,26 @@ export function HomeClient() {
   }, [manifest, inspectorLens]);
 
   // Charts > Alternative Charts checkmark sync — these are radio-like check
-  // items in wx (onSquareChart/onMundaneChart/onAstrolabe, morin.py:14298-14300):
+  // items in wx (onSquareChart/onAstrolabe, morin.py:14298-14300):
   // exactly the active document's alternative-chart kind is checked, all others
   // unchecked. Without this the native CheckMenuItems auto-toggle on click and
-  // get stuck (both Square + Mundane showing checked).
+  // get stuck (both Square + Astrolabe showing checked).
   const activeDocKind = activeDoc?.kind ?? null;
+  const activeChartTerrestrial = activeChart?.document?.chartPresentation?.coordinateMode === "ascensional";
+  const activeChartSquare = activeChart?.document?.chartPresentation?.chartDrawing === "square";
   useEffect(() => {
-    const ALT_CHART_CHECK: Record<string, string> = {
-      "menu.chart.square": "square-chart",
-      "menu.chart.mundane": "mundane-chart",
-      astrolabe: "astrolabe",
-    };
-    const states: ShellMenuCheckedState[] = Object.entries(ALT_CHART_CHECK).map(
-      ([menuId, docKind]) => ({ id: menuId, checked: activeDocKind === docKind }),
-    );
+    const states: ShellMenuCheckedState[] = [
+      { id: "astrolabe", checked: activeDocKind === "astrolabe" },
+      // Terrestrial and Square are the active chart's own drawing (Option+A,
+      // the chart menu checkbox), not document kinds.
+      { id: "menu.chart.mundane", checked: activeChartTerrestrial },
+      { id: "menu.chart.square", checked: activeChartSquare },
+      // View twins (⌥A / ⌥M), the same chart views.
+      { id: "menu.view.mundane", checked: activeChartTerrestrial },
+      { id: "menu.view.square", checked: activeChartSquare },
+    ];
     void syncShellMenuChecked(states);
-  }, [activeDocKind]);
+  }, [activeDocKind, activeChartTerrestrial, activeChartSquare]);
 
   // Corpus Packs submenu checkmark sync — the daemon-generated "Corpus Packs"
   // menu (manifest_service._corpus_packs_submenu) carries one check item per
@@ -2563,6 +2669,49 @@ export function HomeClient() {
     [openSupplementaryChild],
   );
 
+  // Plain tables open in the bottom pane, like an editor's terminal panel:
+  // one document of the active chart tab, the Speculum and then the open
+  // tables as tiles (the daemon's table catalog lists which). Opening a table
+  // adds it to the document if it is not there and scrolls the pane to it,
+  // activating `chartDoc`; the Speculum scrolls to the top. Uncached Speculum
+  // rows (the tab's, and the natal chart's the sidebar then shows) load
+  // first, so the pane and sidebar open with their rows; a tile loads itself.
+  const bottomPaneTableIds = useMemo(
+    () => new Set(manifest?.bottomPaneTables ?? FALLBACK_WORKSPACE_MANIFEST.bottomPaneTables),
+    [manifest],
+  );
+  // A bottom-pane table the active chart shows unavailable (its daemon gate)
+  // is greyed in the sidebar like any launcher that cannot open.
+  const sidebarManifest = useMemo(
+    () => {
+      if (!manifest) return manifest;
+      const groups = greyUnavailableTableLaunchers(manifest.groups, bottomPaneTableIds, launcherEnabledActions);
+      return groups === manifest.groups ? manifest : { ...manifest, groups: [...groups] };
+    },
+    [manifest, bottomPaneTableIds, launcherEnabledActions],
+  );
+  const openBottomPane = useCallback((chartDoc: WorkspaceDocument, tableId: string) => {
+    if (activeDoc?.id !== chartDoc.id) activateDocument(chartDoc.id);
+    const natalId = natalChartDocument(documents, chartDoc)?.id ?? null;
+    const rows = [chartDoc.id, natalId].flatMap((rowsDocumentId) =>
+      !rowsDocumentId || getCachedGenericTablePayload("positions", rowsDocumentId)
+        ? []
+        : [loadBottomPaneRows("positions", rowsDocumentId)]);
+    if (tableId !== "positions") void loadBottomPaneRows(tableId, chartDoc.id);
+    const show = () => openBottomPaneTable(tableId);
+    if (rows.length && !useFrameLayoutStore.getState().bottomPaneOpen) void Promise.all(rows).then(show);
+    else show();
+  }, [activeDoc?.id, activateDocument, documents]);
+  // Cmd+J: the document opens on the Speculum, or closes.
+  const toggleBottomPane = useCallback((chartDoc: WorkspaceDocument) => {
+    const layout = useFrameLayoutStore.getState();
+    if (layout.bottomPaneOpen && activeDoc?.id === chartDoc.id) {
+      layout.closeBottomPane();
+      return;
+    }
+    openBottomPane(chartDoc, "positions");
+  }, [activeDoc?.id, openBottomPane]);
+
   const handleSelect = useCallback(
     (id: string) => {
       // Snapshot the live cursor once per launcher action. Keeping the changing
@@ -2641,6 +2790,10 @@ export function HomeClient() {
         // ("table:<tables_service id>") for the embedded generic table child
         // (wx _show_simple_table_in_workspace, morin.py:15898-15915).
         const launchedTableId = id.slice("table:".length);
+        if (bottomPaneTableIds.has(launchedTableId) && bottomPaneShows(launchParent, launchedTableId)) {
+          openBottomPane(launchParent, launchedTableId);
+          return;
+        }
         if (
           launchedTableId === "zodiacal_releasing" ||
           launchedTableId === "firdaria" ||
@@ -2697,15 +2850,6 @@ export function HomeClient() {
           }
           return;
         }
-        if (launchedTableId === "lunar_mansions") {
-          ensureChartSurfaceForPaneLauncher(launchParent);
-          openLunarMansionsPane({
-            documentId: launchParent.id,
-            sourceName: launchParent.sourceName,
-          });
-          closeInspectorAndNotes();
-          return;
-        }
         if (launchedTableId === "synodic_cycles") {
           ensureChartSurfaceForPaneLauncher(launchParent);
           openSynodicCyclesPane({
@@ -2750,18 +2894,44 @@ export function HomeClient() {
       }
       if (id === "directions") {
         const target = primaryDirectionsTargetForActiveDocument(activeDoc, launchParent);
-        if (target.mode === "radix") ensureChartSurfaceForPaneLauncher(launchParent);
-        openDirectionsPane({
-          documentId: target.doc.id,
-          cursorDocumentId: activeDoc?.id ?? launchParent.id,
-          sourceName: target.doc.sourceName,
-          source: target.doc.fpath ?? launchParent.fpath,
-          focusDatetime:
-            launchDatetime ?? target.doc.displayDatetime ?? launchParent.displayDatetime,
-          initialTab: "primary",
-          initialPrimaryMode: target.mode,
-        });
-        closeInspectorAndNotes();
+        const openList = () => {
+          if (target.mode === "radix") ensureChartSurfaceForPaneLauncher(launchParent);
+          openDirectionsPane({
+            documentId: target.doc.id,
+            cursorDocumentId: activeDoc?.id ?? launchParent.id,
+            sourceName: target.doc.sourceName,
+            source: target.doc.fpath ?? launchParent.fpath,
+            focusDatetime:
+              launchDatetime ?? target.doc.displayDatetime ?? launchParent.displayDatetime,
+            initialTab: "primary",
+            initialPrimaryMode: target.mode,
+          });
+          closeInspectorAndNotes();
+        };
+        // The PDs-in-Chart chart is the radix's: SR/LR directions stay
+        // list-only, and so does a launch over a view of the chart (the
+        // Astrolabe, the Graphic Ephemeris): the list opens beside it.
+        if (target.mode !== "radix" || !primaryDirectionsMayOpenChart(activeDoc, launchParent)) {
+          openList();
+          return;
+        }
+        const openChart = () => {
+          const finishSnapshotCommand = beginWorkspaceSnapshotCommand();
+          void workspaceLaunchPdInChart(launchParent.id)
+            .then((result) => useWorkspaceStore.getState().applyWorkspaceOpenResult(result))
+            .catch((err) => console.error("[pd-in-chart-launch]", err))
+            .finally(finishSnapshotCommand);
+        };
+        void fetchPrimaryDirectionsLaunchPredicate()
+          .then((predicate) => {
+            const mode = normalizeChartListLaunchMode(predicate.mode);
+            if (mode === 1 || mode === 2) openList();
+            if (mode === 0 || mode === 2) openChart();
+          })
+          .catch((err) => {
+            console.error("[primary-directions-launch-predicate]", err);
+            openList();
+          });
         return;
       }
       if (id === "directions:circumambulation") {
@@ -2789,11 +2959,7 @@ export function HomeClient() {
         return;
       }
       if (id === "square-chart") {
-        openSquareChartChild(launchParent.id);
-        return;
-      }
-      if (id === "mundane-chart") {
-        openMundaneChartChild(launchParent.id);
+        toggleSquareDrawing();
         return;
       }
       if (id === "ephemeris") {
@@ -2971,9 +3137,8 @@ export function HomeClient() {
       openTableChild,
       openAstrolabeChild,
       openAstrologSphereChild,
-      openSquareChartChild,
-      openMundaneChartChild,
-      openEphemerisChild,
+      toggleSquareDrawing,
+        openEphemerisChild,
       openAscensionalTransitsChild,
       openTransitSearchPane,
       openTransitListPane,
@@ -2984,9 +3149,10 @@ export function HomeClient() {
       openCalendarPane,
       openEclipsesPane,
       openPdPositionsPane,
-      openLunarMansionsPane,
       openReturnWithSavedLocationMode,
       ensureChartSurfaceForPaneLauncher,
+      bottomPaneTableIds,
+      openBottomPane,
       enabledIds,
       supplementaryIds,
       manifest,
@@ -3071,65 +3237,37 @@ export function HomeClient() {
     return () => setSynastryPartnerRequester(null);
   }, [setSynastryPartnerRequester, t]);
 
-  // Saved events provide an explicit document and seed; never fall back to the radix.
+  // One chart editor opener: the daemon decides what a document's editor edits
+  // (its radix, the tab's own moment, or a new saved event). Notes flush first
+  // so the session seed carries the latest note.
   useEffect(() => {
-    useWorkspaceStore.getState().setEventEditorRequester((documentId, seed) => {
-      setEditTarget(seed ? { name: seed.fields?.name ?? "", cursorDocId: documentId, cursorSeed: seed }
-        : { name: "", eventOwnerDocumentId: documentId });
-      setEditorOpen(true);
-    });
-    return () => useWorkspaceStore.getState().setEventEditorRequester(null);
-  }, []);
-
-  // Register the edit-chart opener so the radix-wheel context menu's "Edit chart
-  // data" item opens THIS editor dialog. Two lanes (onData, morin.py:14813):
-  //   - session-cursor edit: when the ACTIVE document edits its stepping anchor
-  //     (a transit/SR/return/progression child whose cursor carries a live
-  //     display_datetime), the daemon's /api/editor/cursor-seed reports
-  //     usesSessionCursor=true and ships the seed. We open in cursor mode (type
-  //     locked, anchor hint shown, Apply re-derives the cursor — no .jsonl).
-  //   - stored radix: otherwise load the radix record by name+fpath and save.
-  // Cleared on unmount.
-  useEffect(() => {
-    setEditChartRequester((document) => {
-      const radix = document.kind === "astrolabe"
-        ? documents.find((doc) => doc.id === document.parentDocumentId)
-        : document;
-      if (!radix) return;
-      const activeId = activeDoc?.id ?? null;
-      const openStoredRadix = () => {
-        // The radix proper is OPEN as `radix.id` → edit applies in place +
-        // auto-saves to its bound collection (no close/reopen flash, wx onData).
-        setEditTarget({ name: radix.sourceName, source: radix.fpath, radixDocId: radix.id });
+    setChartEditorRequester(({ documentId, intent, session }) => {
+      const doc = documents.find((item) => item.id === documentId);
+      const targetId = doc?.kind === "astrolabe" && doc.parentDocumentId ? doc.parentDocumentId : documentId;
+      const open = (resolved: EditorSession) => {
+        const tab = documents.find((item) => item.id === resolved.documentId);
+        setEditTarget({
+          documentId: targetId,
+          intent,
+          session: resolved,
+          label: tab ? localizedWorkspaceDocumentTitle(tab, t) : undefined,
+        });
         setEditorOpen(true);
       };
-      // Only a derived child (a daemon document distinct from the radix) can be
-      // a cursor-edit target; the radix proper takes the stored path directly.
-      if (!activeId || activeId === radix.id) {
-        openStoredRadix();
+      if (session) {
+        open(session);
         return;
       }
-      void fetchEditorCursorSeed(activeId)
-        .then((seed) => {
-          if (seed.usesSessionCursor) {
-            setEditTarget({
-              name: radix.sourceName,
-              source: radix.fpath,
-              cursorDocId: activeId,
-              cursorSeed: seed,
-            });
-            setEditorOpen(true);
-          } else {
-            openStoredRadix();
-          }
-        })
+      void flushEditorNotes()
+        .then(() => fetchEditorSession(targetId, intent))
+        .then(open)
         .catch((err) => {
-          console.error("[editor-cursor-seed]", err);
-          openStoredRadix();
+          setEditTarget({ documentId: targetId, intent, error: String((err as Error).message ?? err) });
+          setEditorOpen(true);
         });
     });
-    return () => setEditChartRequester(null);
-  }, [setEditChartRequester, activeDoc, documents]);
+    return () => setChartEditorRequester(null);
+  }, [setChartEditorRequester, documents, t]);
 
   // Canonical arrow-key time stepping. The frontend forwards the raw keypress +
   // modifiers; canonical Python (ChartSession._navigate_intrinsically, or the
@@ -3137,16 +3275,19 @@ export function HomeClient() {
   // unit ladder in JS.
   //
   // Active doc must either be a live chart-session document or a view-only
-  // child that explicitly borrows selected keys from its parent chart session.
-  // Square/Mundane borrow the chart stepper; Graphic Ephemeris owns both its
-  // arrow navigation and Space reset locally.
+  // child. Square and a chart-time Astrolabe step a cursor of their
+  // own, by their source chart's grammar, never the parent's; Graphic
+  // Ephemeris owns both its arrow navigation and Space reset locally.
   const navigateKeyWithModifiers = useCallback(
     (
       key: string,
       modifiers: { shift?: boolean; alt?: boolean } = {},
+      stride = 1,
     ) => {
       const activeDoc = activeDocRef.current;
       if (!activeDoc) return;
+      // A custom step (3 days) is one move of repeat × stride, never three moves.
+      const pressStride = Math.max(1, Math.min(NAVIGATE_MAX_REPEAT, Math.round(stride)));
       const target = navigateTargetForDocument(activeDoc);
       if (!target) return;
       const docId = target.documentId;
@@ -3189,6 +3330,7 @@ export function HomeClient() {
           latest?.key === key &&
           latest.shift === shift &&
           latest.alt === alt &&
+          latest.stride === pressStride &&
           // Never merge across envelopes: a release and re-press is two
           // presses, and only the closed one may collapse.
           latest.envelopeId === envelopeId
@@ -3208,6 +3350,7 @@ export function HomeClient() {
             intentTimes: [intentAt],
             inputIds,
             repeat: 1,
+            stride: pressStride,
           });
         }
         return;
@@ -3255,10 +3398,15 @@ export function HomeClient() {
         settleRequestRef.current?.abort();
         settleRequestRef.current = null;
         let requestStartAt: number | null = null;
+        // A chart-time Astrolabe on screen: this step answers with its plate
+        // (one trip) instead of the source chart's wheel, which nothing paints.
+        let astrolabeStep: AstrolabeChartStep | null = null;
         const startNavigationRequest = () => {
           requestStartAt = perfNow();
           documentCommandGenerationAtRequest =
             workspaceDocumentSnapshotCommandGeneration(targetDocId);
+          astrolabeStep = mapTarget ? null : chartTimeAstrolabeStep(activeDocRef.current, targetDocId);
+          // With an Astrolabe query the daemon answers its plate, never the wheel.
           return workspaceNavigateKey(
             targetDocId,
             k,
@@ -3266,8 +3414,12 @@ export function HomeClient() {
             alt,
             repeat,
             !mapTarget,
-            mapTarget ? [] : liveSurfaceRequests(targetDocId),
+            // The Astrolabe's step paints no wheel: only the surfaces that read
+            // its unpainted publication (Inspector, hover flag) are asked.
+            mapTarget ? [] : liveSurfaceRequests(targetDocId, { unpainted: astrolabeStep != null }),
             stepDashboardVisible(activeChartRef.current, targetDocId),
+            undefined,
+            astrolabeStep?.query,
           );
         };
         const navigationRequest = hasPendingWorkspaceDocumentSnapshotCommand(targetDocId)
@@ -3287,8 +3439,13 @@ export function HomeClient() {
                 workspaceDocumentSnapshotCommandGeneration(targetDocId)
             ) {
               recordChartStepInputsWithoutBoundary(stepInputIds, "superseded");
+              astrolabeStep?.settle(undefined, null);
               return;
             }
+            astrolabeStep?.settle(
+              res.stepped ? res.astrolabe : undefined,
+              { documentId: res.documentId, displayDatetime: res.displayDatetime ?? null },
+            );
             // PAINT from the POST result — the daemon attached the freshly
             // rendered chart (step_fast overlay mode), so we skip the second
             // snapshot GET entirely. The step_fast frame still repaints live
@@ -3317,6 +3474,9 @@ export function HomeClient() {
                 stepInputIds,
                 paintsSnapshot ? "missing-step-snapshot" : "no-canvas-target",
               );
+              if (!paintsSnapshot && res.stepped) {
+                publishUnpaintedLiveSurfaces(res.snapshot?.liveSurfaces ?? res.liveSurfaces);
+              }
             }
             if (res.stepped) {
               noteStepBurstCursor(targetDocId, res.displayDatetime ?? null);
@@ -3336,6 +3496,7 @@ export function HomeClient() {
           })
           .catch((err) => {
             recordChartStepInputsWithoutBoundary(stepInputIds, "command-error");
+            astrolabeStep?.settle(undefined, null);
             console.error("[ws-navigate-key]", err);
           })
           .finally(() => {
@@ -3373,7 +3534,7 @@ export function HomeClient() {
                 heldStepEnvelopesRef.current.get(pending.key) === pending.envelopeId;
               const take = envelopeStillOpen
                 ? 1
-                : Math.min(pending.repeat, NAVIGATE_MAX_REPEAT);
+                : Math.min(pending.repeat, Math.max(1, Math.floor(NAVIGATE_MAX_REPEAT / pending.stride)));
               const pendingIntentTimes = pending.intentTimes.splice(0, take);
               const pendingIntentAt = pendingIntentTimes[0] ?? pending.intentAt;
               const pendingInputIds = pending.inputIds.splice(0, take);
@@ -3390,7 +3551,7 @@ export function HomeClient() {
                 pending.shift,
                 pending.alt,
                 pendingIntentAt,
-                take,
+                take * pending.stride,
                 pendingInputIds,
                 priorPresentation,
               );
@@ -3533,7 +3694,7 @@ export function HomeClient() {
           });
       };
 
-      fire(docId, paintsSnapshot, key, shift, alt, intentAt, 1, inputIds);
+      fire(docId, paintsSnapshot, key, shift, alt, intentAt, pressStride, inputIds);
     },
     [pushSteppedSnapshot, closeStepBurst, openStepBurst],
   );
@@ -3546,11 +3707,13 @@ export function HomeClient() {
         ctrl?: boolean;
         meta?: boolean;
       } = {},
+      stride = 1,
     ) => {
       const activeDocument = activeDocRef.current;
       if (
         activeDocument?.kind === "ephemeris" &&
-        !modifiers.shift &&
+        // Shift steps a day on left/right (month without it).
+        (!modifiers.shift || key === "left" || key === "right") &&
         !modifiers.alt &&
         !modifiers.ctrl &&
         !modifiers.meta &&
@@ -3559,6 +3722,7 @@ export function HomeClient() {
         const handled = navigateGraphicEphemeris(
           activeDocument.id,
           key as GraphicEphemerisNavigationKey,
+          { shift: modifiers.shift },
         );
         if (!handled) {
           console.warn(
@@ -3569,6 +3733,7 @@ export function HomeClient() {
       }
       if (
         activeDocument?.kind === "astrolabe" &&
+        !astrolabeFollowsChartTime(activeDocument.id) &&
         !modifiers.ctrl &&
         !modifiers.meta &&
         (isStepEnvelopeKey(key) || key === "space")
@@ -3579,21 +3744,91 @@ export function HomeClient() {
         });
         return;
       }
+      if (
+        activeDocument &&
+        !modifiers.ctrl &&
+        !modifiers.meta &&
+        navigatePdList(activeDocument.id, key, {
+          shift: modifiers.shift,
+          alt: modifiers.alt,
+        })
+      ) {
+        return;
+      }
       navigateKeyWithModifiers(key, {
         shift: modifiers.shift,
         alt: modifiers.alt,
-      });
+      }, stride);
     },
     [navigateKeyWithModifiers],
   );
+  // The bar's options from its right-click menu (step sizes, shown units,
+  // date and time) are daemon display options. A change shows at once from
+  // `pendingNavbar` and gives way to the daemon's copy when the newest patch
+  // has landed, so the bar never waits on a round trip.
+  const daemonDisplay = nativeQuickOptions?.display;
+  const [pendingNavbar, setPendingNavbar] = useState<{ options: NavbarOptions; seq: number } | null>(null);
+  const navbarOptions = useMemo<NavbarOptions>(
+    () => pendingNavbar?.options ?? {
+      counts: daemonDisplay?.navbar_step_counts ?? {},
+      units: daemonDisplay?.navbar_units ?? {},
+      showDate: daemonDisplay?.navbar_show_date === true,
+    },
+    [daemonDisplay?.navbar_show_date, daemonDisplay?.navbar_step_counts, daemonDisplay?.navbar_units, pendingNavbar],
+  );
+  const navbarOptionsRef = useRef<NavbarOptions>(navbarOptions);
+  const navbarSeqRef = useRef(0);
+  useEffect(() => {
+    navbarOptionsRef.current = navbarOptions;
+  }, [navbarOptions]);
+  const changeNavbarOptions = useCallback((patch: NavbarOptionsPatch) => {
+    const current = navbarOptionsRef.current;
+    const next: NavbarOptions = {
+      counts: patch.counts ?? current.counts,
+      units: patch.units ?? current.units,
+      showDate: patch.showDate ?? current.showDate,
+    };
+    const display: Record<string, unknown> = {};
+    if (JSON.stringify(next.counts) !== JSON.stringify(current.counts)) display.navbar_step_counts = next.counts;
+    if (JSON.stringify(next.units) !== JSON.stringify(current.units)) display.navbar_units = next.units;
+    if (next.showDate !== current.showDate) display.navbar_show_date = next.showDate;
+    if (Object.keys(display).length === 0) return;
+    navbarOptionsRef.current = next;
+    const seq = ++navbarSeqRef.current;
+    setPendingNavbar({ options: next, seq });
+    const origin = `${NATIVE_OPTIONS_ORIGIN_PREFIX}${++nativeOptionOriginSeqRef.current}`;
+    ownOptionOriginsRef.current.add(origin);
+    void patchOptions({ display }, undefined, origin)
+      .then((result) => handleOptionsPatched(result))
+      .catch((err: unknown) => {
+        ownOptionOriginsRef.current.delete(origin);
+        console.error("[navbar-options]", err);
+      })
+      .finally(() => {
+        // Only the newest patch hands the bar back to the daemon's copy.
+        setPendingNavbar((pending) => (pending?.seq === seq ? null : pending));
+      });
+  }, [handleOptionsPatched]);
+  // A unit's key steps by that unit's custom size too, so the key and the
+  // bar's arrows always agree (one move of the whole size).
   const navigateKey = useCallback(
     (key: string, event: KeyboardEvent) => {
+      const activeDocument = navigationDocRef.current;
+      const unit = activeDocument && !event.ctrlKey && !event.metaKey
+        ? navigationStepUnitForKey({
+          chartVisualMode: activeDocument.chartVisualMode,
+          launcherKind: activeDocument.launcherKind,
+          compoundKind: activeDocument.compoundKind,
+          kind: activeDocument.kind,
+          supplementaryFeatureKind: activeDocument.supplementaryFeatureKind,
+        }, key, { shift: event.shiftKey, alt: event.altKey })
+        : null;
       routeNavigationKey(key, {
         shift: event.shiftKey,
         alt: event.altKey,
         ctrl: event.ctrlKey,
         meta: event.metaKey,
-      });
+      }, unit ? navbarOptionsRef.current.counts[unit] ?? 1 : 1);
     },
     [routeNavigationKey],
   );
@@ -3664,9 +3899,13 @@ export function HomeClient() {
   // docs have no ChartSession, so skip them — same guard as navigateKey.
   // Singleton (radix-only) charts have no comparison to toggle: there Tab
   // switches the local dashboard layout over the same daemon-owned data.
-  // The snapshot says which applies (chart_dashboard.py).
+  // Shift+Tab switches the dashboard on every chart that has one (biwheels,
+  // composite and Davison too); there plain Tab keeps toggling the comparison.
+  // The snapshot says which applies (chart_dashboard.dashboard_kind). Those
+  // charts keep their own choice (pair_dashboard, off until switched on once),
+  // so the radix dashboard never opens them in the dashboard.
   const dashboardPreparationRef = useRef<Promise<void> | null>(null);
-  const toggleTabView = useCallback(() => {
+  const toggleTabView = useCallback((event?: KeyboardEvent) => {
     // On the Graphic Ephemeris, Tab shows or hides the radix layer.
     const activeDoc = activeDocRef.current;
     if (activeDoc?.kind === "ephemeris") {
@@ -3674,15 +3913,18 @@ export function HomeClient() {
       return;
     }
     const dashboard = activeChartRef.current?.dashboard;
-    if (!dashboard?.eligible) {
-      toggleComparisonView();
+    const kind = dashboard?.eligible ? dashboard.kind ?? "radix" : null;
+    if (event?.shiftKey ? !kind : kind !== "radix") {
+      if (!event?.shiftKey) toggleComparisonView();
       return;
     }
-    useFrameLayoutStore.getState().toggleDashboardView(dashboard.enabled);
-    if (!useFrameLayoutStore.getState().dashboardView || dashboardPreparationRef.current) return;
+    if (!dashboard) return;
+    const pair = kind !== "radix";
+    useFrameLayoutStore.getState().toggleDashboardView(dashboard.enabled, pair);
+    if (!frameDashboardView(useFrameLayoutStore.getState(), dashboard) || dashboardPreparationRef.current) return;
     // Prepare daemon-owned module data once. Subsequent view changes only redraw.
     if (!dashboard.enabled) {
-      dashboardPreparationRef.current = patchOptions({ display: { chart_dashboard: true } })
+      dashboardPreparationRef.current = patchOptions({ display: pair ? { pair_dashboard: true } : { chart_dashboard: true } })
         .then((next) => handleOptionsPatched(next))
         .catch((err) => console.error("[ws-toggle-dashboard]", err))
         .finally(() => { dashboardPreparationRef.current = null; });
@@ -3703,6 +3945,34 @@ export function HomeClient() {
     }
   }, [handleOptionsPatched, pushSteppedSnapshot, toggleComparisonView]);
   useShortcut("tab", "chart", toggleTabView);
+
+  // View menu: name what Tab does here, grey what it cannot (lib/view-menu-keys).
+  const activeDashboardView = useFrameLayoutStore((state) => frameDashboardView(state, activeChart?.dashboard));
+  const viewKeys = viewKeyState({
+    documentKind: activeDoc?.kind,
+    dashboard: activeChart?.dashboard,
+    tabAction: activeChart?.tabAction,
+    dashboardView: activeDashboardView,
+  });
+  const viewTabLabel = tfMenu(viewKeys.tab.labelKey, viewKeys.tab.labelKey);
+  const viewDashboardLabel = tfMenu("view.dashboard", "Dashboard");
+  useEffect(() => {
+    // Put the Tab row back (or take it out) first, then name and gate it: a
+    // hidden row would miss its new label.
+    void (async () => {
+      await resolveShellHost().syncViewTabVisible(viewKeys.tab.visible).catch(() => undefined);
+      await resolveShellHost().syncViewDashboardAccelerator(viewKeys.dashboard.accelerator).catch(() => undefined);
+      await syncShellMenuLabels([
+        { id: VIEW_TAB_COMMAND, label: viewTabLabel },
+        { id: VIEW_DASHBOARD_COMMAND, label: viewDashboardLabel },
+      ]);
+      await syncShellMenuEnablement([
+        { id: VIEW_TAB_COMMAND, enabled: viewKeys.tab.enabled },
+        { id: VIEW_DASHBOARD_COMMAND, enabled: viewKeys.dashboard.enabled },
+      ]);
+      await syncShellMenuChecked([{ id: VIEW_DASHBOARD_COMMAND, checked: viewKeys.dashboard.checked }]);
+    })();
+  }, [viewTabLabel, viewDashboardLabel, viewKeys.tab.visible, viewKeys.tab.enabled, viewKeys.dashboard.enabled, viewKeys.dashboard.checked, viewKeys.dashboard.accelerator, locale]);
 
   // File > Exit (desktop without a native menu bar) runs the same quit
   // preflight as closing the window; the handler is declared further down.
@@ -3778,6 +4048,9 @@ export function HomeClient() {
         return;
       }
       if (command.startsWith(QUICK_OPTIONS_PREFIX)) {
+        // A chart-scoped option greyed by the daemon gate (birth time
+        // unknown) never writes the global option, from a menu or a key.
+        if (launcherEnabledActions[command] === false) return;
         runNativeQuickOptionCommand(command);
         return;
       }
@@ -3786,6 +4059,10 @@ export function HomeClient() {
         return;
       }
       if (!commandIsRuntimeEnabled(command)) return;
+      if (command === "toggle-speculum-pane") {
+        if (bottomPaneShows(activeLaunchParent, "positions")) toggleBottomPane(activeLaunchParent);
+        return;
+      }
       if (command === "toggle-notes") {
         const documentId = activeDocRef.current?.id;
         toggleWorkspaceNotes(documentId ? { opener: document.activeElement, documentId } : undefined);
@@ -3818,11 +4095,24 @@ export function HomeClient() {
         return;
       }
       if (command === "menu.data") {
-        if (activeRadix) requestEditChart(activeRadix);
+        if (activeRadix && activeDoc) requestChartEditor({ documentId: activeDoc.id });
         return;
       }
       if (command === "menu.import.charts") {
         setImportDrawerOpen(true);
+        return;
+      }
+      // View > Tab / Dashboard: the same handlers as the keys (lib/view-menu-keys).
+      if (command === VIEW_TAB_COMMAND) {
+        const doc = activeDocRef.current;
+        if (doc?.kind === "astrolabe") {
+          window.dispatchEvent(new CustomEvent(ASTROLABE_NEXT_PROJECTION_EVENT, { detail: { documentId: doc.id } }));
+        }
+        else toggleTabView();
+        return;
+      }
+      if (command === VIEW_DASHBOARD_COMMAND) {
+        toggleTabView({ shiftKey: true } as KeyboardEvent);
         return;
       }
       if (command === "menu.view.edit-sidebar") {
@@ -3937,7 +4227,7 @@ export function HomeClient() {
           }
           const aspectState = aspectViewState(useWorkspaceStore.getState(), activeDoc?.id);
           return renderChartSurfaceExport(
-            withDashboardView(currentActiveChart, useFrameLayoutStore.getState().dashboardView),
+            withDashboardView(currentActiveChart, frameDashboardView(useFrameLayoutStore.getState(), currentActiveChart.dashboard)),
             useThemeStore.getState().theme,
             {
               width: Math.max(1, document.documentElement.clientWidth),
@@ -3963,6 +4253,7 @@ export function HomeClient() {
                 watermarkLabel: nativeQuickOptions?.export.pngWatermarkText || tf("chartExport.watermark", "aries.sh"),
                 watermarkStyle: nativeQuickOptions?.export.pngWatermarkStyle ?? "kosugi",
                 output,
+                clipboard: command === "menu.copy-chart-png",
                 colorMode: nativeQuickOptions?.export.pngChartAppearance ?? "screen",
                 rasterPreset: "clean",
                 pageFormat: nativeQuickOptions?.export.pngPageFormat ?? "A4",
@@ -4004,6 +4295,7 @@ export function HomeClient() {
             width: rendered.width,
             height: rendered.height,
             pageFormat: rendered.pageFormat,
+            pageOrientation: rendered.pageOrientation,
           };
         };
         if (command === "menu.copy-chart-png") {
@@ -4092,8 +4384,9 @@ export function HomeClient() {
         }
         return;
       }
-      if (command === "ascensional-view") {
-        // Option+A flips the active chart's Ascensional coordinate view in
+      if (command === "ascensional-view" || command === "menu.chart.mundane" || command === "menu.view.mundane") {
+        // Option+A and Charts > Alternative Charts > Terrestrial chart flip
+        // the active chart's terrestrial (ascensional) coordinate view in
         // place — the chart context-menu checkbox, not a new sub-chart.
         const snapshot = activeChartRef.current;
         const documentId = snapshot?.document?.documentId;
@@ -4219,6 +4512,10 @@ export function HomeClient() {
           return;
         }
         const launchParent = findChartLaunchParent(documents, activeDoc?.id ?? null);
+        if (bottomPaneTableIds.has(tableId) && bottomPaneShows(launchParent, tableId)) {
+          openBottomPane(launchParent, tableId);
+          return;
+        }
         if (launchParent) openTableChild(launchParent.id, tableId);
         return;
       }
@@ -4286,19 +4583,20 @@ export function HomeClient() {
       // Alternative-chart check items (Charts > Alternative Charts) are
       // native-menu-only commands — NOT sidebar launchers — so handleSelect's
       // enabledIds guard would reject them. Dispatch directly (commandIsRuntime-
-      // Enabled above already gated on an active chart). wx onSquareChart /
-      // onMundaneChart (morin.py:14298-14299) open the derived chart child.
-      if (command === "menu.chart.square" || command === "menu.chart.mundane") {
-        const launchParent = findChartLaunchParent(documents, activeDoc?.id ?? null);
-        if (!launchParent) return;
-        if (command === "menu.chart.square") openSquareChartChild(launchParent.id);
-        else openMundaneChartChild(launchParent.id);
+      // Enabled above already gated on an active chart). Square flips the
+      // active chart's drawing in place.
+      if (command === "menu.chart.square" || command === "menu.view.square") {
+        toggleSquareDrawing();
         return;
       }
       handleSelect(command);
     },
     [
       activeDoc,
+      activeLaunchParent,
+      bottomPaneTableIds,
+      openBottomPane,
+      toggleBottomPane,
       activeRadix,
       clearAspectSelection,
       closeDocument,
@@ -4306,6 +4604,7 @@ export function HomeClient() {
       documents,
       handleSelect,
       hasActiveRadix,
+      launcherEnabledActions,
       manifest,
       nativeQuickOptions,
       openAboutDialog,
@@ -4313,21 +4612,21 @@ export function HomeClient() {
       openHelpPane,
       openLicenseDialog,
       openLensHereNow,
-      openMundaneChartChild,
-      openReturnWithSavedLocationMode,
+        openReturnWithSavedLocationMode,
       openSettings,
       openStyleLab,
-      openSquareChartChild,
+      toggleSquareDrawing,
       openSurveilStudiesDialog,
       openTableChild,
       refreshRecentChartsMenu,
-      requestEditChart,
+      requestChartEditor,
       runImportKind,
       runNativeQuickOptionCommand,
       t,
       tf,
       toggleHideAllAspects,
       toggleMinorOnlyAspects,
+      toggleTabView,
       supersedePendingStepSettle,
     ],
   );
@@ -4514,6 +4813,7 @@ export function HomeClient() {
   const activeHarmonicProjectionMode = activeDoc?.supplementaryFeatureKind === "harmonic"
     ? harmonicProjectionModeFromBinding(activeChart?.document?.binding)
     : null;
+  const activeDocPdListNavigation = usePdListOwnsNavigation(activeDoc?.id);
   const activeHarmonicNumber = activeHarmonicProjectionMode === "varga"
     ? vargaNumberFromBinding(activeChart?.document?.binding) ?? 9
     : activeHarmonicProjectionMode === "harmonic"
@@ -4565,6 +4865,41 @@ export function HomeClient() {
       .catch((err) => console.error("[relationship-navbar]", err))
       .finally(finishSnapshotCommand);
   }, [activeRelationshipDocumentId, pushCommandSnapshot]);
+  const activeMapCursorDatetime =
+    activeDoc?.displayDatetime ??
+    activeChart?.document?.symbolicTime?.signifiedDatetime ??
+    activeChart?.document?.displayDatetime ??
+    activeChart?.displayDatetime ??
+    activeDoc?.symbolicTime?.signifiedDatetime;
+  // The navbar date reads the stepped snapshot first, so it follows a burst.
+  // (An Astrolabe's tab carries no moment: its navbar reads its own cursor
+  // from its step answers, workspace-content useAstrolabeChartInputs.)
+  const activeChartCursorDatetime =
+    activeChart?.document?.displayDatetime ??
+    activeChart?.displayDatetime ??
+    (activeDoc?.kind === "astrolabe" ? undefined : activeDoc?.displayDatetime);
+  const titleDateConvention = nativeQuickOptions?.display.dateconvention ?? "current";
+  // Double-clicking the title's date retypes the chart's moment: the same
+  // field, parser and step path as the chevron bar. The title always shows the
+  // real time cursor; for a progression, Solar Arc or PD chart that is the
+  // signified date, which Spotlight current sets directly.
+  const titleCursorDatetime =
+    activeChart?.document?.symbolicTime?.signifiedDatetime ?? activeChartCursorDatetime;
+  // A Graphic Ephemeris has no chart cursor: the title bar supplies its
+  // reading-line date, typed text goes to Spotlight current (its camera).
+  const titleMomentIsEphemeris = activeDoc?.kind === "ephemeris";
+  const titleChartMoment = useMemo<ChartMomentControls | null>(
+    () => titleCursorDatetime || titleMomentIsEphemeris
+      ? {
+        cursorIso: titleCursorDatetime,
+        dateConvention: titleDateConvention,
+        onSetMoment: setChartMomentTyped,
+        onStep: routeNavigationKey,
+        onStepEnd: releaseNavigationHint,
+      }
+      : null,
+    [titleCursorDatetime, titleMomentIsEphemeris, releaseNavigationHint, routeNavigationKey, setChartMomentTyped, titleDateConvention],
+  );
   const chartNavbar: ModeHintRailProps = {
     visible:
       harmonicNavbarVisible ||
@@ -4586,22 +4921,23 @@ export function HomeClient() {
     parentDocumentId: activeDoc?.parentDocumentId,
     comparisonSourceName: activeChartComparisonName,
     viewMode: activeChartViewMode,
-    chartVisualMode: activeDoc?.chartVisualMode,
-    launcherKind: activeDoc?.launcherKind,
-    compoundKind: activeDoc?.compoundKind,
-    compositeVariant: activeDoc?.compositeVariant,
-    kind: activeDoc?.kind,
-    supplementaryFeatureKind: activeDoc?.supplementaryFeatureKind,
+    chartVisualMode: navigationDoc?.chartVisualMode,
+    // A radix whose PD list owns the arrows steps PD time: show those keys.
+    launcherKind: activeDocPdListNavigation ? "pd_in_chart" : navigationDoc?.launcherKind,
+    compoundKind: navigationDoc?.compoundKind,
+    compositeVariant: navigationDoc?.compositeVariant,
+    kind: navigationDoc?.kind,
+    supplementaryFeatureKind: navigationDoc?.supplementaryFeatureKind,
     harmonicNumber: activeHarmonicNumber,
     harmonicProjectionMode: activeHarmonicProjectionMode,
+    chartCursorDatetime: activeChartCursorDatetime,
+    navbarStepCounts: navbarOptions.counts,
+    navbarUnits: navbarOptions.units,
+    navbarShowDate: navbarOptions.showDate,
+    onNavbarChange: changeNavbarOptions,
+    dateConvention: nativeQuickOptions?.display.dateconvention ?? "current",
     ...(activeMapLayer ? {
-      cursorDatetime:
-        activeDoc?.displayDatetime ??
-        activeChart?.document?.symbolicTime?.signifiedDatetime ??
-        activeChart?.document?.displayDatetime ??
-        activeChart?.displayDatetime ??
-        activeDoc?.symbolicTime?.signifiedDatetime,
-      dateConvention: nativeQuickOptions?.display.dateconvention ?? "current",
+      cursorDatetime: activeMapCursorDatetime,
       onSetCursorMoment: setAstrocartCursorMoment,
       onSetCursorNow: setAstrocartCursorNow,
       onResetCursor: () => routeNavigationKey("space"),
@@ -4611,7 +4947,7 @@ export function HomeClient() {
     onHintInteraction: renewKeyHints,
     onNavigateHint: routeNavigationKey,
     onNavigateHintEnd: releaseNavigationHint,
-    onSetChartMoment: setAstrocartCursorMoment,
+    onSetChartMoment: setChartMomentTyped,
     onResetNavigation: () => routeNavigationKey("space"),
     onHarmonicNumberChange: handleHarmonicNumberChange,
   };
@@ -4621,11 +4957,12 @@ export function HomeClient() {
       <>
         <LicenseStartupController />
         <VanillaModeController />
+        <TypefaceTunerHost />
         <ShellMenuListener onCommand={dispatchManifestCommand} />
         <WorkspaceFrame
           chart={activeChart}
           activeDocument={activeDoc}
-          manifest={manifest}
+          manifest={sidebarManifest}
           documents={documents}
           onSelect={handleSelect}
           onCloseDocument={closeDocument}
@@ -4640,6 +4977,7 @@ export function HomeClient() {
             keyHintsAllowed && keyHintsAutoAllowed ? revealKeyHintsAtEdge : undefined
           }
           dateConvention={coerceDateConvention(nativeQuickOptions?.display.dateconvention)}
+          chartMoment={titleChartMoment}
         >
           <ActiveDocumentSurface
             dateConvention={coerceDateConvention(nativeQuickOptions?.display.dateconvention)}
@@ -5479,9 +5817,10 @@ type ActiveDocumentChart = {
   chart: ChartRenderSnapshot | null;
 };
 
-// Mirrors the daemon's `repeat` bound (WorkspaceNavigateKeyPayload, ge=1 le=64).
-// A close-edge collapse must never exceed it or the request is rejected.
-const NAVIGATE_MAX_REPEAT = 64;
+// Mirrors the daemon's `repeat` bound (WorkspaceNavigateKeyPayload, ge=1
+// le=999: the navigation bar's largest step size, e.g. 100 years). A
+// close-edge collapse must never exceed it or the request is rejected.
+const NAVIGATE_MAX_REPEAT = 999;
 
 // Safety net for a LOST keyup only (see T1). Not a burst detector: it is an
 // order of magnitude longer than any real key-repeat interval (macOS repeat is
@@ -5566,12 +5905,22 @@ function isChartBearingDocumentKind(kind: WorkspaceDocument["kind"] | undefined)
     kind !== "directions" &&
     kind !== "astrolabe" &&
     kind !== "astrolog-sphere" &&
-    kind !== "square-chart" &&
-    kind !== "mundane-chart" &&
     kind !== "ephemeris" &&
     kind !== "transit-search" &&
     kind !== "table"
   );
+}
+
+/** The step of the chart-time Astrolabe on screen when it steps `targetDocId`,
+ * its source chart; null for every other step. */
+function chartTimeAstrolabeStep(
+  doc: WorkspaceDocument | null,
+  targetDocId: string,
+): AstrolabeChartStep | null {
+  if (doc?.kind !== "astrolabe" || doc.id !== targetDocId || !astrolabeFollowsChartTime(doc.id)) {
+    return null;
+  }
+  return beginAstrolabeChartStep(doc.id);
 }
 
 function navigateTargetForDocument(
@@ -5580,11 +5929,10 @@ function navigateTargetForDocument(
   if (isChartBearingDocumentKind(doc.kind)) {
     return { documentId: doc.id, paintsSnapshot: true };
   }
-  if (
-    (doc.kind === "square-chart" || doc.kind === "mundane-chart") &&
-    doc.parentDocumentId
-  ) {
-    return { documentId: doc.parentDocumentId, paintsSnapshot: false };
+  if (doc.kind === "astrolabe" && astrolabeFollowsChartTime(doc.id)) {
+    // A chart-time Astrolabe owns its cursor, like any sub-chart; its step
+    // answers its plate (chartTimeAstrolabeStep), never a wheel.
+    return { documentId: doc.id, paintsSnapshot: false };
   }
   return null;
 }
@@ -5598,14 +5946,13 @@ function useActiveDocumentChart(
   const lastSessionChange = useDaemonWorkspaceStore((state) => {
     const change = state.lastSessionChange;
     if (
-      selectedDocId &&
       change?.changeReason === "step" &&
-      change.docId === selectedDocId &&
-      change.rebuiltChildIds.length === 0
+      !(selectedDocId && change.rebuiltChildIds.includes(selectedDocId))
     ) {
-      // The navigate POST's steppedSnapshot is the sole paint source for a
-      // pure self-step. Returning one stable value here prevents the websocket
-      // notification from re-rendering HomeClient while that POST is in flight.
+      // A step that did not rebuild the selected document needs nothing here:
+      // the navigate POST's steppedSnapshot paints a pure self-step, and another
+      // document's step (a chart-time Astrolabe's own cursor) is not this chart.
+      // One stable value keeps the echo from re-rendering HomeClient per step.
       return null;
     }
     return change;

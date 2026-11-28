@@ -37,7 +37,7 @@ export function writeSkyTune(tune: AstrolabeSkyTune) {
 
 const signed = (value: number) => `${value < 0 ? "−" : "+"}${Math.abs(value).toFixed(1)}`;
 
-type SliderKey = Exclude<keyof AstrolabeSkyTune, "finerZoom">;
+type SliderKey = Exclude<keyof AstrolabeSkyTune, "finerZoom" | "tiledDither" | "gpuPalette">;
 
 /** The tune with the finer-zoom switch on (the default) or explicitly off, so off persists. */
 function withFinerZoom(tune: AstrolabeSkyTune, on: boolean): AstrolabeSkyTune {
@@ -84,6 +84,22 @@ export function AstrolabeSkyTuner({
           type="checkbox"
           checked={(tune.finerZoom ?? 0) > 0}
           onChange={(e) => onChange(withFinerZoom(tune, e.target.checked))}
+        />
+      </label>
+      <label className="flex items-center justify-between">
+        <span>{t("astrolabe.skyTuner.gpuPalette")}</span>
+        <input
+          type="checkbox"
+          checked={(tune.gpuPalette ?? 1) > 0}
+          onChange={(e) => onChange({ ...tune, gpuPalette: e.target.checked ? 1 : 0 })}
+        />
+      </label>
+      <label className="flex items-center justify-between">
+        <span>{t("astrolabe.skyTuner.tiledDither")}</span>
+        <input
+          type="checkbox"
+          checked={(tune.tiledDither ?? 0) > 0}
+          onChange={(e) => onChange({ ...tune, tiledDither: e.target.checked ? 1 : 0 })}
         />
       </label>
       <button

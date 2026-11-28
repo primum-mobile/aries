@@ -1,0 +1,77 @@
+{
+  "source": "https://science.nasa.gov/resource/solar-system-symbols/",
+  "sourcePngSha256": {
+    "sun": "efb7717fdb35e494635e6418987ad50c44ec33459d14557f1fd1f845153ec17f",
+    "moon": "1277e7b1895c30899052eaa4aa81cec6688a64870c624cd791aa338bfddce9e8",
+    "mercury": "05bc8f71c5b649ff5c7779d0d49915ec1e1faa26be200f4d02d5bb63726fb257",
+    "venus": "5f9a32d3e58a89b3f18b7b4b237601ac451afee5ef7e8560096ec0884ab78f8c",
+    "earth": "7b810aa6bff987a7395094eee31a6948a3fe57f3494e0ac340dd3dfd26581726",
+    "mars": "5d9b4e768130a2d1b634496ff955d469ff81655869735b5653b1c9da6d0ac44f",
+    "jupiter": "996fa1ddb2bf7587d82f5f3130ef39b79333b6879c562da3b0045f54f74242e0",
+    "saturn": "485a13b9e9fc409d3fb86e873be8d784c751b77a4ba50b4313e286bbe62e5322",
+    "uranus": "54d0570673044129ea047c307127cea7a3c1c72b598e5040c5f29fd0fc0401b6",
+    "neptune": "a4144024ca052f4416a21c14a8f2cbcc15c70217b1dd5a0aa51938e479fe1908",
+    "pluto": "000186f12356baad229c01ca7f7197c18410d741609f52bce1635d67e1a2fb58"
+  },
+  "morinusSha256": "41d2c01f634621994a0a0599ec9d1ed14a34bef4554ca7f2c9c4d9d7b1f2ebe5",
+  "unicode": {
+    "sun": [
+      "U+2609"
+    ],
+    "moon": [
+      "U+263E",
+      "U+263D"
+    ],
+    "mercury": [
+      "U+263F"
+    ],
+    "venus": [
+      "U+2640"
+    ],
+    "earth": [
+      "U+2295",
+      "U+2641"
+    ],
+    "mars": [
+      "U+2642"
+    ],
+    "jupiter": [
+      "U+2643"
+    ],
+    "saturn": [
+      "U+2644"
+    ],
+    "uranus": [
+      "U+26E2",
+      "U+2645"
+    ],
+    "neptune": [
+      "U+2646"
+    ],
+    "pluto": [
+      "U+2647"
+    ]
+  },
+  "ariesSlots": {
+    "A": "sun",
+    "B": "moon",
+    "C": "mercury",
+    "D": "venus",
+    "E": "mars",
+    "F": "jupiter",
+    "G": "saturn",
+    "H": "uranus",
+    "6": "uranus",
+    "I": "neptune",
+    "J": "pluto",
+    "7": "pluto",
+    "8": "pluto",
+    "9": "pluto"
+  },
+  "ariesScale": 1.4147,
+  "ariesFamily": "AriesGlyphs NASA Planets",
+  "outputs": {
+    "NASASolarSystemSymbols-Regular.otf": "a6c6e3657c04e7b327321ea9b4e344ad75c48b6b5329255cc5ffffa4b2d2e44e",
+    "NASAPlanets.ttf": "6811257f8c7ce50c1881644afe10c5c77677c56b892fc2804ca10507fa97f6d6"
+  }
+}

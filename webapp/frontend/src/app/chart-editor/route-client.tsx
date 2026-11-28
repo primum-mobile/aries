@@ -7,7 +7,6 @@ import {ThemeProvider} from '@/components/workshell/theme-provider';
 import {EDITOR_CONTEXT, requestEditorWindowAction, type EditorWindowContext} from '@/lib/shell/chart-editor-window';
 import {useToolWindowIntent, useRevealToolWindow} from '@/lib/shell/tool-window-lifecycle';
 const host = {
-  beforeLoad: () => requestEditorWindowAction({kind: 'flush-notes'}),
   notesChanged: () => requestEditorWindowAction({kind: 'notes-changed'}),
 };
 const report = (error: unknown) => console.error('[chart-editor-window]', error);

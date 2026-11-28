@@ -24,6 +24,7 @@ import {
   getShellMenuStateSnapshot,
   resolveShellHost,
   subscribeShellMenuState,
+  shellMenuItemEnabled,
   type ShellMenuStateSnapshot,
 } from "@/lib/shell-host";
 import {
@@ -35,7 +36,7 @@ import {
 import {
   SUPPORT_DIAGNOSTICS_COMMAND,
   SUPPORT_OPEN_LOGS_COMMAND,
-  supportDiagnosticsAvailable,
+  supportMenuDrawnInPage,
 } from "@/lib/shell/support-diagnostics";
 import { cn } from "@/lib/utils";
 import { useMenuKeyActivation } from "@/shortcuts/menu-key-activation";
@@ -204,7 +205,7 @@ function withDesktopExit(menus: SubmenuNode[]): SubmenuNode[] {
 /** The Windows desktop app: Help > Diagnostics… and Open logs folder, so a
  * tester can send what cannot be reproduced without a Windows machine. */
 export function withDesktopSupport(menus: SubmenuNode[]): SubmenuNode[] {
-  if (!supportDiagnosticsAvailable()) return menus;
+  if (!supportMenuDrawnInPage()) return menus;
   return menus.map((node) => node.id !== "menu.help" ? node : {
     ...node,
     children: [
@@ -277,7 +278,8 @@ function MenuNode({
 }) {
   const tf = useTFallback();
   if (item.type === "separator") return <DropdownMenuSeparator />;
-  const label = item.labelKey ? tf(item.labelKey, item.label) : item.label;
+  if (menuState.hidden?.[item.id]) return null;
+  const label = menuState.labels?.[item.id] ?? (item.labelKey ? tf(item.labelKey, item.label) : item.label);
   if (item.type === "submenu") {
     const disabled = !manifestSubmenuHasEnabledItem(item, recentCharts, isCommandEnabled, menuState);
     return (
@@ -299,11 +301,13 @@ function MenuNode({
 
   const enabled = item.id.startsWith("menu.recent-charts.entry:")
     ? true
-    : (menuState.enabled[item.id] ?? isCommandEnabled(item.id));
+    : shellMenuItemEnabled(item, menuState, isCommandEnabled);
   const run = () => {
     if (enabled) onCommand(item.id);
   };
-  const shortcut = item.accelerator ? acceleratorLabel(item.accelerator) : "";
+  const accelerator = menuState.accelerators?.[item.id] ?? item.accelerator;
+  const shortcut = accelerator ? acceleratorLabel(accelerator)
+    : item.shortcutHint ? acceleratorLabel(item.shortcutHint) : "";
   if (item.type === "check") {
     const checked = menuState.checked[item.id] ?? Boolean(item.checked);
     return (
@@ -348,7 +352,7 @@ export function manifestSubmenuHasEnabledItem(
       return manifestSubmenuHasEnabledItem(child, recentCharts, isCommandEnabled, menuState);
     }
     if (child.id.startsWith("menu.recent-charts.entry:")) return true;
-    return menuState.enabled[child.id] ?? isCommandEnabled(child.id);
+    return shellMenuItemEnabled(child, menuState, isCommandEnabled);
   });
 }
 

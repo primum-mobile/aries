@@ -25,7 +25,7 @@ type SessionState = {
 
 const defaults: ChartPickerWorkbenchState = {
   view: "list", listSort: { column: "lastOpened", ascending: false },
-  collectionPaths: null, collectionDrawerOpen: false,
+  collectionPaths: null, expandedCollectionPaths: [], collectionDrawerOpen: false, tagDrawerOpen: false,
   stationWindowDays: "2", includeAsteroids: false,
   placements: [{ objectIds: [], signIndices: [], degree: "", degreeOrb: "1", houseNumbers: [], motion: "" }],
   aspects: [{ objectAIds: [], aspectType: "-1", objectBIds: [], orb: "1" }],

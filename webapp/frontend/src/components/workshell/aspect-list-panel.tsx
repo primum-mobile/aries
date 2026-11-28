@@ -104,6 +104,7 @@ import {
   SidebarListTable,
   SidebarListTimeCell,
 } from "./sidebar-list-table";
+import { SYMBOL_FONT_CSS } from "@/lib/chart/symbol-font";
 
 const CACHE_NAMESPACE = "aspect-list";
 const DEFAULT_MAX_ORB = 10;
@@ -417,7 +418,7 @@ function AspectGlyph({
       )}
       style={{
         color: semanticChartColor(item.colorRole, item.color),
-        fontFamily: item.glyphFont === "morinus" ? "'AriesMorinus'" : undefined,
+        fontFamily: item.glyphFont === "morinus" ? SYMBOL_FONT_CSS : undefined,
       }}
       title={title}
       aria-label={title}

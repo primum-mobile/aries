@@ -38,6 +38,13 @@ type UseDraggableOverlayOptions = Readonly<{
   anchored?: boolean;
   inset?: number;
   resetKey?: string;
+  /** Offset applied on mount instead of zero (a remembered position); clamped like any other. */
+  initialOffset?: OverlayOffset;
+  /**
+   * Where the overlay may go: inside its parent (default), inside both its
+   * parent and the window, or anywhere in the window (a fixed overlay).
+   */
+  bounds?: OverlayBoundsMode;
   isBlockedTarget?: (target: EventTarget | null) => boolean;
   onInteraction?: () => void;
   onPositionSettled?: (
@@ -67,6 +74,27 @@ export function overlayDragBounds(
   };
 }
 
+/** The part of `rect` inside `limit`; an empty overlap collapses onto `limit`'s edge. */
+export function intersectOverlayRects(rect: OverlayRect, limit: OverlayRect): OverlayRect {
+  const left = Math.min(Math.max(rect.left, limit.left), limit.right);
+  const top = Math.min(Math.max(rect.top, limit.top), limit.bottom);
+  return {
+    left,
+    top,
+    right: Math.max(left, Math.min(rect.right, limit.right)),
+    bottom: Math.max(top, Math.min(rect.bottom, limit.bottom)),
+  };
+}
+
+export type OverlayBoundsMode = "parent" | "parent-and-viewport" | "viewport";
+
+function containerBounds(container: HTMLElement, mode: OverlayBoundsMode): OverlayRect {
+  const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  if (mode === "viewport") return viewport;
+  const rect = container.getBoundingClientRect();
+  return mode === "parent" ? rect : intersectOverlayRects(rect, viewport);
+}
+
 export function clampOverlayOffset(
   offset: OverlayOffset,
   bounds: OverlayDragBounds,
@@ -88,6 +116,8 @@ export function useDraggableOverlay({
   anchored = false,
   inset = 8,
   resetKey = "",
+  initialOffset,
+  bounds: boundsMode = "parent",
   isBlockedTarget,
   onInteraction,
   onPositionSettled,
@@ -97,6 +127,7 @@ export function useDraggableOverlay({
   const pendingOffsetRef = React.useRef<OverlayOffset | null>(null);
   const activeDragRef = React.useRef<ActiveOverlayDrag | null>(null);
   const animationFrameRef = React.useRef<number | null>(null);
+  const initialOffsetRef = React.useRef<OverlayOffset | undefined>(initialOffset);
 
   const applyOffset = React.useCallback((offset: OverlayOffset) => {
     offsetRef.current = offset;
@@ -182,7 +213,7 @@ export function useDraggableOverlay({
       bounds: overlayDragBounds(
         startOffset,
         element.getBoundingClientRect(),
-        container.getBoundingClientRect(),
+        containerBounds(container, boundsMode),
         inset,
       ),
     };
@@ -194,7 +225,7 @@ export function useDraggableOverlay({
     } catch {
       // Synthetic test events may not represent a capturable pointer.
     }
-  }, [anchored, disabled, flushPendingOffset, inset, isBlockedTarget, onInteraction]);
+  }, [anchored, boundsMode, disabled, flushPendingOffset, inset, isBlockedTarget, onInteraction]);
 
   const handlePointerMove = React.useCallback((
     event: React.PointerEvent<HTMLDivElement>,
@@ -235,9 +266,27 @@ export function useDraggableOverlay({
     resetPosition();
   }, [disabled, isBlockedTarget, onInteraction, resetPosition]);
 
+  /** Moves to `offset` at once, clamped inside the container, and settles it. */
+  const moveTo = React.useCallback((offset: OverlayOffset) => {
+    flushPendingOffset();
+    const element = overlayRef.current;
+    const container = element?.parentElement;
+    if (!element || !container) {
+      applyOffset(offset);
+      return;
+    }
+    const current = offsetRef.current;
+    const bounds = overlayDragBounds(current, element.getBoundingClientRect(), containerBounds(container, boundsMode), inset);
+    applyOffset(clampOverlayOffset(offset, bounds));
+    onPositionSettled?.(element, offsetRef.current);
+  }, [applyOffset, boundsMode, flushPendingOffset, inset, onPositionSettled]);
+
   React.useEffect(() => {
-    resetPosition();
-  }, [anchored, resetKey, resetPosition]);
+    const initial = initialOffsetRef.current;
+    initialOffsetRef.current = undefined;
+    if (initial && !anchored) moveTo(initial);
+    else resetPosition();
+  }, [anchored, moveTo, resetKey, resetPosition]);
 
   React.useEffect(() => {
     const element = overlayRef.current;
@@ -254,7 +303,7 @@ export function useDraggableOverlay({
         overlayDragBounds(
           current,
           element.getBoundingClientRect(),
-          container.getBoundingClientRect(),
+          containerBounds(container, boundsMode),
           inset,
         ),
       );
@@ -272,7 +321,7 @@ export function useDraggableOverlay({
       observer?.disconnect();
       window.removeEventListener("resize", keepInsideContainer);
     };
-  }, [anchored, applyOffset, inset, onPositionSettled]);
+  }, [anchored, applyOffset, boundsMode, inset, onPositionSettled]);
 
   React.useEffect(() => () => {
     if (animationFrameRef.current !== null) {
@@ -283,6 +332,7 @@ export function useDraggableOverlay({
   return {
     overlayRef,
     resetPosition,
+    moveTo,
     handlePointerDown,
     handlePointerMove,
     handlePointerUp,

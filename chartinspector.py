@@ -16,6 +16,7 @@ import moonphasejump
 import planets
 import houses
 import radixsignals
+import untimed_chart
 import util
 from engine import harmonic_chart, planetary_state, solar_proximity, void_of_course
 
@@ -273,6 +274,9 @@ def _trigon_lord_ids(chrt, options, sign_index):
 	"""Return configured triplicity lords in the chart's active sect order."""
 	if chrt is None:
 		return []
+	# Birth time unknown: the sect order is unknown, so no sect-ordered row.
+	if not untimed_chart.sect_supported(chrt):
+		return []
 	chart_options = getattr(chrt, 'options', options)
 	try:
 		group = _TRIPLICITY_GROUPS[int(sign_index) % chart.Chart.SIGN_NUM]
@@ -360,7 +364,8 @@ def _position_house_item(display_lon, house_text, options):
 
 	Without the glyph tables (bare test fakes) the line stays plain text."""
 	sign_index, pos_text = _format_position(display_lon)
-	text = '%s · %s' % (pos_text, house_text)
+	# No house (birth time unknown): the line is the position alone.
+	text = '%s · %s' % (pos_text, house_text) if house_text else pos_text
 	degrees = pos_text[len(_sign_name(sign_index)):].strip()
 	from webapp.daemon.display_palette import sign_color_role
 	try:
@@ -373,7 +378,7 @@ def _position_house_item(display_lon, house_text, options):
 		'text': text,
 		'spans': [
 			{'text': glyph, 'glyph': True, 'colour': colour, 'colourRole': colour_role},
-			{'text': '\u00a0%s · %s' % (degrees, house_text)},
+			{'text': '\u00a0%s · %s' % (degrees, house_text) if house_text else '\u00a0%s' % degrees},
 		],
 	}
 
@@ -382,6 +387,49 @@ def _house_text(house_index):
 	if house_index is None:
 		return _safe_text('Unknown', 'Unknown')
 	return '%s %d' % (_safe_text('House', 'House'), int(house_index))
+
+
+def _houses_supported(chrt):
+	"""House positions of *chrt*'s points (False for birth time unknown)."""
+	return chrt is None or untimed_chart.houses_supported(chrt)
+
+
+def _chart_house_text(chrt, house_index):
+	"""House line of a point of *chrt*, or None (omitted) when the chart has
+	no houses (birth time unknown, untimed_chart family 'house')."""
+	if not _houses_supported(chrt):
+		return None
+	return _house_text(house_index)
+
+
+def region_unsupported_reason(region):
+	"""``untimed_chart.UNSUPPORTED_REASON`` when *region* is a point of an
+	untimed chart that is unsupported (angle, Vertex, Fortune, Lot, house
+	cusp), else None. The region's own chart answers: a transit ring's angles
+	stay supported over an untimed radix."""
+	if not isinstance(region, dict):
+		return None
+	data = region.get('data') or {}
+	kind = region.get('kind')
+	family = None
+	if kind == 'angle':
+		family = _normalise_angle_key(region.get('object_id')) or 'asc'
+		family = 'dsc' if family == 'desc' else family
+	elif kind == 'fortune':
+		family = 'fortune'
+	elif kind == 'house':
+		family = 'cusp'
+	elif kind == 'planet':
+		try:
+			if int(region.get('object_id')) == common.CHART_OBJECT_VERTEX:
+				family = 'vertex'
+		except (TypeError, ValueError):
+			family = None
+	elif kind == 'secondary_ring' and data.get('family') == 'lot':
+		family = 'lot'
+	if family is None:
+		return None
+	return untimed_chart.point_unsupported_reason(_chart_ref(data), family)
 
 
 def _motion_text(data):
@@ -1215,7 +1263,7 @@ def _is_varga_chart(chrt):
 
 
 def _varga_house_number(chrt, longitude):
-	if not _is_varga_chart(chrt):
+	if not _is_varga_chart(chrt) or not _houses_supported(chrt):
 		return None
 	try:
 		asc = float(chart.semantic_angle_longitude(chrt, 'asc'))
@@ -1227,6 +1275,8 @@ def _varga_house_number(chrt, longitude):
 
 
 def _varga_house_text(chrt, longitude, fallback=None):
+	if not _houses_supported(chrt):
+		return None
 	house = _varga_house_number(chrt, longitude)
 	return _house_text(house if house is not None else fallback)
 
@@ -1468,7 +1518,8 @@ def _other_essential_dignity_labels(chrt, planet_index, lon=None):
 		if headline in ('Domicile', 'Exaltation') and label == headline:
 			continue
 		if label == 'Triplicity':
-			if item.get('present'):
+			# Trigon lord rank follows the sect (unknown without a birth time).
+			if item.get('present') and untimed_chart.sect_supported(chrt):
 				status = item.get('status_label') or 'Triplicity'
 				labels.append(_safe_text(status, status))
 		elif item.get('active'):
@@ -1521,7 +1572,7 @@ def _dignity_display_items(chrt, options, planet_index, lon=None):
 			'colour_role': '--morinus-dignity-domicil',
 		})
 	triplicity_item = None
-	if triplicity is not None and triplicity.get('rulers'):
+	if triplicity is not None and triplicity.get('rulers') and untimed_chart.sect_supported(chrt):
 		lord_items = []
 		for ruler_id in triplicity['rulers']:
 			if ruler_id is None or ruler_id == -1:
@@ -1542,7 +1593,8 @@ def _dignity_display_items(chrt, options, planet_index, lon=None):
 				'lords': lord_items,
 				'value_text': ', '.join(item['name'] for item in lord_items),
 			}
-	joy_info = _planetary_joy_info(chrt, planet_index, lon=lon)
+	# The house of joy needs houses (omitted for birth time unknown).
+	joy_info = _planetary_joy_info(chrt, planet_index, lon=lon) if _houses_supported(chrt) else None
 	if joy_info is not None and joy_info.get('active'):
 		joy_label = joy_info.get('short_label') or 'Joy'
 		items.append({
@@ -2563,6 +2615,8 @@ def _with_point_declination(payload, region, *, compact):
 
 
 def build_payload(region, options, defer_signals=False):
+	if region_unsupported_reason(region) is not None:
+		return None
 	return _without_empty_rows(_with_point_declination(
 		_build_payload(region, options, defer_signals), region, compact=False,
 	))
@@ -2601,7 +2655,7 @@ def _without_empty_rows(payload):
 				spans = row[3] if len(row) > 3 else None
 				if len(row) > 1 and _is_empty_value(row[1]) and not spans:
 					continue
-			elif isinstance(row, str) and _is_empty_text_row(row):
+			elif row is None or (isinstance(row, str) and _is_empty_text_row(row)):
 				continue
 			kept.append(row)
 		payload[key] = kept
@@ -2650,7 +2704,7 @@ def _build_payload(region, options, defer_signals=False):
 		# Motion needs no row: the title carries the retrograde/station marker.
 		position_item = _position_house_item(
 			data.get('display_lon', data.get('longitude', 0.0)),
-			_house_text(data.get('house_index')),
+			_chart_house_text(chrt, data.get('house_index')),
 			options,
 		)
 		smart_rows = [position_item['text']]
@@ -2795,7 +2849,7 @@ def _build_payload(region, options, defer_signals=False):
 		position_item = _position_house_item(
 			point_lon,
 			_varga_house_text(chrt, point_lon, data.get('house_index'))
-				if _is_varga_chart(chrt) else _house_text(data.get('house_index')),
+				if _is_varga_chart(chrt) else _chart_house_text(chrt, data.get('house_index')),
 			options,
 		)
 		smart_rows = [position_item['text']]
@@ -2842,7 +2896,7 @@ def _build_payload(region, options, defer_signals=False):
 		position_item = _position_house_item(
 			point_lon,
 			_varga_house_text(chrt, point_lon, data.get('house_index'))
-				if _is_varga_chart(chrt) else _house_text(data.get('house_index')),
+				if _is_varga_chart(chrt) else _chart_house_text(chrt, data.get('house_index')),
 			options,
 		)
 		smart_rows = [position_item['text']]
@@ -2886,7 +2940,7 @@ def _build_payload(region, options, defer_signals=False):
 		point_label = data.get('title') or _safe_text('Eclipses', 'Eclipses')
 		house_text = (
 			_varga_house_text(chrt, data.get('display_lon', data.get('longitude', 0.0)), data.get('house_index'))
-			if _is_varga_chart(chrt) else _house_text(data.get('house_index'))
+			if _is_varga_chart(chrt) else _chart_house_text(chrt, data.get('house_index'))
 		)
 		smart_rows = [
 			pos_text,
@@ -2939,7 +2993,7 @@ def _build_payload(region, options, defer_signals=False):
 		smart_rows = [
 			pos_text,
 			_varga_house_text(chrt, data.get('display_lon', data.get('longitude', 0.0)), data.get('house_index'))
-				if _is_varga_chart(chrt) else _house_text(data.get('house_index')),
+				if _is_varga_chart(chrt) else _chart_house_text(chrt, data.get('house_index')),
 		]
 		if _is_varga_chart(chrt):
 			smart_rows.append(quality_row)
@@ -3142,6 +3196,8 @@ def _build_payload(region, options, defer_signals=False):
 
 def build_flag_payload(region, options, defer_signals=False):
 	"""Compact on-chart hover payload used by the chart flag overlay."""
+	if region_unsupported_reason(region) is not None:
+		return None
 	return _without_empty_rows(_with_point_declination(
 		_build_flag_payload(region, options, defer_signals), region, compact=True,
 	))
@@ -3367,7 +3423,7 @@ def _build_flag_payload(region, options, defer_signals=False):
 		payload['title'] = point_label
 		payload['rows'] = [
 			(_safe_text('Long', 'Long'), pos_text),
-			(_safe_text('House', 'House'), _house_text(data.get('house_index'))),
+			(_safe_text('House', 'House'), _chart_house_text(_chart_ref(data), data.get('house_index'))),
 			(_safe_text('Saros', 'Saros'), data.get('saros', '—')),
 		]
 		_append_point_trigon_flag_row(payload, _chart_ref(data), options, point_lon)

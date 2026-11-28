@@ -82,6 +82,14 @@ export function shiftJdByMonths(jd: number, months: number): number {
   return atMonthPosition(position.index + months, position.fraction);
 }
 
+/** The camera's zoom level, as on a web map: 0 fully zoomed out (ten
+ * years), one level more per halving of the span (1 five years, 2 thirty
+ * months, … about 7 at four weeks). A layer's zoom range is read on it, so
+ * what shows at a zoom is the same in every window size. */
+export function ephemerisZoomLevel(spanDays: number): number {
+  return Math.log2(EPHEMERIS_MAX_SPAN_DAYS / clampSpanDays(spanDays));
+}
+
 export function clampSpanDays(spanDays: number): number {
   if (!Number.isFinite(spanDays)) return 365;
   return Math.min(EPHEMERIS_MAX_SPAN_DAYS, Math.max(EPHEMERIS_MIN_SPAN_DAYS, spanDays));
@@ -196,6 +204,14 @@ export function shiftJdByCalendarMonths(jd: number, months: number): number {
 export function stepCameraCenter(camera: EphemerisCamera, key: EphemerisStepKey, repeat = 1): EphemerisCamera {
   const months = EPHEMERIS_STEP_MONTHS[key] * repeat;
   return cameraCenteredOn(shiftJdByCalendarMonths(cameraCenterJd(camera), months), camera.spanDays);
+}
+
+/** Shift+arrow: the camera moves by whole days (±1 per press), span kept, so
+ * with the reading line the current moment steps a day under the fixed line. */
+export const EPHEMERIS_DAY_STEP = { left: -1, right: 1 } as const;
+export type EphemerisDayStepKey = keyof typeof EPHEMERIS_DAY_STEP;
+export function stepCameraDays(camera: EphemerisCamera, key: EphemerisDayStepKey, repeat = 1): EphemerisCamera {
+  return clampCamera({ startJd: camera.startJd + EPHEMERIS_DAY_STEP[key] * repeat, spanDays: camera.spanDays });
 }
 
 /** The standard camera with `jd` on the reading line: the standard span of

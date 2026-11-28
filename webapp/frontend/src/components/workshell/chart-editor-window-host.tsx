@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 'use client';
 import {useEffect, useMemo, useRef} from 'react';
-import type {ChartEditorProps} from './chart-editor-dialog';
+import {editorTitle, type ChartEditorProps} from './chart-editor-dialog';
 import {useT} from '@/lib/i18n/i18n';
-import {EDITOR_REQUEST, EDITOR_REPLY, EDITOR_CLOSED, flushEditorNotes, notifyEditorNotesChanged,
+import {EDITOR_REQUEST, EDITOR_REPLY, EDITOR_CLOSED, notifyEditorNotesChanged,
   EDITOR_WINDOW_WIDTH, EDITOR_WINDOW_MAX_HEIGHT, type EditorWindowRequest, type EditorWindowContext} from '@/lib/shell/chart-editor-window';
 
 /** Keep workspace callbacks here; the native form calls the same daemon editor APIs. */
@@ -12,7 +12,7 @@ export function ChartEditorWindowHost(props: ChartEditorProps) {
   const latest = useRef(props);
   useEffect(() => { latest.current = props; });
   const t = useT();
-  const title = t(props.editTarget?.eventOwnerDocumentId ? 'chartEvents.save' : props.editTarget?.cursorDocId ? 'editor.titleCursor' : props.editTarget ? 'editor.titleEdit' : 'editor.titleNew');
+  const title = editorTitle(props.editTarget, t);
   const context = useMemo<EditorWindowContext>(() => ({id: crypto.randomUUID(), editTarget: props.editTarget ?? null}), [props.editTarget, props.open]);
   const contextRef = useRef(context);
   useEffect(() => { contextRef.current = context; }, [context]);
@@ -25,7 +25,6 @@ export function ChartEditorWindowHost(props: ChartEditorProps) {
       const stopRequest = await listen<EditorWindowRequest>(EDITOR_REQUEST, async ({payload: {id, action}}) => {
         try {
           switch (action.kind) {
-            case 'flush-notes': await flushEditorNotes(); break;
             case 'notes-changed': notifyEditorNotesChanged(); break;
             case 'saved': await latest.current.onSaved(action.name, action.collection, action.recordIndex); break;
           }

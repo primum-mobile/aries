@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Max Lange
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import { DEFAULT_SYMBOL_FONT } from "./symbol-font";
+
 export const MUNDANE_RENDER_STYLE_SCHEMA_VERSION = 1 as const;
 
 export type MundaneStyleRevision = string | number;
@@ -322,7 +324,6 @@ function readMundaneRenderTokens(host: HTMLElement | null): Readonly<MundaneRend
 }
 
 const DEFAULT_UI_FONT = "'FreeSans', ui-sans-serif, system-ui, sans-serif";
-const DEFAULT_SYMBOL_FONT = '"AriesMorinus"';
 const DEFAULT_REVISION = "mundane-render-style-v1";
 
 export function createMundaneRenderStyle({

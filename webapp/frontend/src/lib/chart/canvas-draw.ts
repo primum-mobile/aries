@@ -66,6 +66,9 @@ export interface TextOpts {
   align?: CanvasTextAlign;
   baseline?: CanvasTextBaseline;
   markers?: readonly TextMarker[];
+  /** false: paint at the exact sub-pixel origin (text that moves with time),
+   * so it glides with its marker instead of stepping a whole pixel. */
+  pixelSnap?: boolean;
 }
 
 export interface LineOpts {
@@ -115,6 +118,23 @@ const deviceFrames = new WeakMap<HTMLCanvasElement, CanvasDeviceFrame>();
 export function setCanvasDeviceFrame(canvas: HTMLCanvasElement, frame: CanvasDeviceFrame | null) {
   if (frame) deviceFrames.set(canvas, frame);
   else deviceFrames.delete(canvas);
+}
+
+const canvasDraws = new WeakMap<HTMLCanvasElement, CanvasDraw>();
+
+/** The CanvasDraw of `canvas`, made on first use and kept with the canvas
+ * (a retained overlay or under-layer); null when it has no 2D context. */
+export function canvasDrawOf(canvas: HTMLCanvasElement): CanvasDraw | null {
+  let draw = canvasDraws.get(canvas);
+  if (!draw) {
+    try {
+      draw = new CanvasDraw(canvas);
+    } catch {
+      return null;
+    }
+    canvasDraws.set(canvas, draw);
+  }
+  return draw;
 }
 
 export class CanvasDraw {
@@ -248,12 +268,13 @@ export class CanvasDraw {
       }
       ctx.fillText(value, x, y);
     };
+    const at = opts?.pixelSnap === false ? (value: number) => value : (value: number) => this.snap(value);
     if (tracking === 0) {
-      paintText(text, this.snap(xy[0]), this.snap(xy[1]));
+      paintText(text, at(xy[0]), at(xy[1]));
     } else {
       const glyphs = Array.from(text);
       if (glyphs.length < 2) {
-        paintText(text, this.snap(xy[0]), this.snap(xy[1]));
+        paintText(text, at(xy[0]), at(xy[1]));
       } else {
         const widths = glyphs.map((glyph) => ctx.measureText(glyph).width);
         const totalWidth = widths.reduce((sum, width) => sum + width, 0)
@@ -265,7 +286,7 @@ export class CanvasDraw {
         }
         ctx.textAlign = "left";
         for (let index = 0; index < glyphs.length; index += 1) {
-          paintText(glyphs[index], this.snap(cursor), this.snap(xy[1]));
+          paintText(glyphs[index], at(cursor), at(xy[1]));
           cursor += widths[index] + tracking;
         }
       }
@@ -459,7 +480,8 @@ export class CanvasDraw {
     ctx.save();
     if (opts?.opacity != null) ctx.globalAlpha = opts.opacity;
     ctx.beginPath();
-    ctx.arc(this.snap(center[0]), this.snap(center[1]), this.snap(radius), 0, Math.PI * 2);
+    if (opts?.pixelSnap === false) ctx.arc(center[0], center[1], radius, 0, Math.PI * 2);
+    else ctx.arc(this.snap(center[0]), this.snap(center[1]), this.snap(radius), 0, Math.PI * 2);
     if (opts?.fill) {
       ctx.fillStyle = opts.fill;
       ctx.fill();

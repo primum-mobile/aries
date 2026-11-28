@@ -18,7 +18,6 @@ import { Dialog, NativeDialogContent, DialogHeader, DialogTitle } from "@/compon
 const logFailure = (error: unknown) => console.error("[settings-window]", error);
 const publishOptions = (options?: OptionsPayload) => { void requestSettingsAction({ kind: "options", options }).catch(logFailure); };
 const publishProfiles = (payload: CorpusSemanticProfilesPayload) => { void requestSettingsAction({ kind: "profiles-committed", payload }).catch(logFailure); };
-const flushSourceWheel = () => requestSettingsAction({ kind: "flush-wheel" });
 const endThemePreview = () => requestSettingsAction({ kind: "end-theme-preview" });
 
 export function SettingsRouteClient() {
@@ -105,7 +104,7 @@ export function SettingsRouteClient() {
   </Dialog> : contextReady && <SettingsDialog nativeWindow open={open} initialTab={tab}
     tabRequestGeneration={intent?.generation}
     focusSearch={intent?.context?.focusSearch}
-    onOpenChange={onOpenChange} onReady={onReady} onEndThemePreview={endThemePreview} onBeforeWheelAction={flushSourceWheel}
+    onOpenChange={onOpenChange} onReady={onReady} onEndThemePreview={endThemePreview}
     onOptionsPatched={publishOptions} onSemanticProfileSelect={selectProfile}
     onSemanticProfilesCommitted={publishProfiles} getSemanticProfileRevision={getProfileRevision} />}</ThemeProvider>;
 }

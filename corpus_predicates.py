@@ -42,12 +42,16 @@ def semantic_scope(args=None, context=None, *, root=False):
     # At the top level the ContextVar already contains ENGINE_DEFAULT.
     policy = dict(_SEMANTIC_POLICY.get() or corpus_semantics.ENGINE_DEFAULT)
     explicit_root = {}
+    scoped_fields = (
+        *corpus_semantics.SEMANTIC_FIELDS,
+        *corpus_semantics.SOURCE_DOCTRINE_FIELDS,
+    )
     if isinstance(context, dict):
         for field, value in dict(context.get('_corpus_semantics') or {}).items():
-            if field in corpus_semantics.SEMANTIC_FIELDS and _concrete_policy(value):
+            if field in scoped_fields and _concrete_policy(value):
                 policy[field] = value
                 explicit_root[field] = value
-    for field in corpus_semantics.SEMANTIC_FIELDS:
+    for field in scoped_fields:
         value = (args or {}).get(field)
         if _concrete_policy(value):
             policy[field] = value
@@ -135,6 +139,53 @@ _EXALTATION_RULERS = {
     11: astrology.SE_VENUS,
 }
 
+# Lilly's own bounds, CA I p.104 "A Table of the Essentiall Dignities of the
+# Planets according to Ptolomy" (cross-checked against the per-planet term
+# lists in CA I chapters on Saturn..Mercury).  It differs from Aries'
+# canonical Ptolemaic table (``options.def_terms[1]``) in Taurus, Gemini, Leo,
+# Libra, Scorpio, Capricorn and Pisces, so the Lilly frame pins it here.
+# Rows are signs Aries..Pisces; entries are (planet, span in degrees).
+_LILLY_TERMS = tuple(
+    tuple((pid, span) for pid, span in row) for row in (
+        ((astrology.SE_JUPITER, 6), (astrology.SE_VENUS, 8),
+         (astrology.SE_MERCURY, 7), (astrology.SE_MARS, 5),
+         (astrology.SE_SATURN, 4)),
+        ((astrology.SE_VENUS, 8), (astrology.SE_MERCURY, 7),
+         (astrology.SE_JUPITER, 7), (astrology.SE_SATURN, 4),
+         (astrology.SE_MARS, 4)),
+        ((astrology.SE_MERCURY, 7), (astrology.SE_JUPITER, 7),
+         (astrology.SE_VENUS, 7), (astrology.SE_SATURN, 4),
+         (astrology.SE_MARS, 5)),
+        ((astrology.SE_MARS, 6), (astrology.SE_JUPITER, 7),
+         (astrology.SE_MERCURY, 7), (astrology.SE_VENUS, 7),
+         (astrology.SE_SATURN, 3)),
+        ((astrology.SE_SATURN, 6), (astrology.SE_MERCURY, 7),
+         (astrology.SE_VENUS, 6), (astrology.SE_JUPITER, 6),
+         (astrology.SE_MARS, 5)),
+        ((astrology.SE_MERCURY, 7), (astrology.SE_VENUS, 6),
+         (astrology.SE_JUPITER, 5), (astrology.SE_SATURN, 6),
+         (astrology.SE_MARS, 6)),
+        ((astrology.SE_SATURN, 6), (astrology.SE_VENUS, 5),
+         (astrology.SE_JUPITER, 8), (astrology.SE_MERCURY, 5),
+         (astrology.SE_MARS, 6)),
+        ((astrology.SE_MARS, 6), (astrology.SE_JUPITER, 8),
+         (astrology.SE_VENUS, 7), (astrology.SE_MERCURY, 6),
+         (astrology.SE_SATURN, 3)),
+        ((astrology.SE_JUPITER, 8), (astrology.SE_VENUS, 6),
+         (astrology.SE_MERCURY, 5), (astrology.SE_SATURN, 6),
+         (astrology.SE_MARS, 5)),
+        ((astrology.SE_VENUS, 6), (astrology.SE_MERCURY, 6),
+         (astrology.SE_JUPITER, 7), (astrology.SE_MARS, 6),
+         (astrology.SE_SATURN, 5)),
+        ((astrology.SE_SATURN, 6), (astrology.SE_MERCURY, 6),
+         (astrology.SE_VENUS, 8), (astrology.SE_JUPITER, 5),
+         (astrology.SE_MARS, 5)),
+        ((astrology.SE_VENUS, 8), (astrology.SE_JUPITER, 6),
+         (astrology.SE_MERCURY, 6), (astrology.SE_MARS, 6),
+         (astrology.SE_SATURN, 4)),
+    )
+)
+
 
 def _effective_dignity_frame(dignity_frame='profile'):
     """Resolve the table doctrine used by dignity/reception predicates."""
@@ -158,7 +209,8 @@ def _selected_dignity_tables(chrt, dignity_frame='profile'):
     shipped tables.  Source frames deliberately read those copies instead of
     the user's selected/customised tables: Dorothean triplicities + Egyptian
     bounds + Chaldean faces for the Hellenistic frame, and Lilly's stated
-    Ptolemaic triplicities + Ptolemaic bounds + Chaldean faces for Lilly.
+    Ptolemaic triplicities + his printed bounds (``_LILLY_TERMS``) +
+    Chaldean faces for Lilly.
     """
     frame = _effective_dignity_frame(dignity_frame)
     opts = getattr(chrt, 'options', None)
@@ -202,7 +254,10 @@ def _selected_dignity_tables(chrt, dignity_frame='profile'):
             opts, 'def_dignities', getattr(opts, 'dignities', None),
         )
         trips = _table('def_trips', 'trips', trip_idx)
-        terms = _table('def_terms', 'terms', term_idx)
+        terms = (
+            _table('def_terms', 'terms', term_idx)
+            if frame == 'hellenistic' else _LILLY_TERMS
+        )
         faces = _table('def_decans', 'decans', 0)
         # Hellenistic membership recognises every Dorothean triangle lord;
         # Lilly explicitly restricts dignity to the day/night lord.
@@ -219,7 +274,7 @@ def _selected_dignity_tables(chrt, dignity_frame='profile'):
         'trips': trips,
         'terms': terms,
         'term_table': term_table,
-        'term_table_index': term_idx,
+        'term_table_index': term_idx if frame != 'lilly' else None,
         'faces': faces,
         'one_ruler': one_ruler,
         'mercury_exaltation': mercury_exaltation,
@@ -2424,6 +2479,117 @@ def _future_event_horizon(chrt, actor_pid, target_pids, aspects, orb,
     return 45.0
 
 
+def _perfection_policy():
+    """The source frame's perfection doctrine (``authored_boundary`` default).
+
+    ``lilly_across_sign`` is declared by the Lilly pack's ``[semantics]``
+    table and travels through rule scopes like the other source fields.  A
+    comparative user lens removes it, so only the Lilly source frame uses it.
+    """
+    value = _semantic_value('perfection_policy', 'profile', 'authored_boundary')
+    return str(value or 'authored_boundary').strip().lower().replace('-', '_')
+
+
+def _body_sign_at(chrt, pid, jd):
+    """Zodiacal sign of one body at ``jd`` (ephemeris, else bounded-linear)."""
+    evaluator = _corpus_motion_evaluator(chrt)
+    if evaluator is not None:
+        try:
+            state = evaluator.planet(int(pid), float(jd))
+            if state is not None:
+                return int(float(state['longitude']) // 30.0) % 12
+        except Exception:
+            pass
+    body = _planet(chrt, pid)
+    if body is None:
+        return None
+    try:
+        anchor = float(chrt.time.jd)
+    except Exception:
+        anchor = 0.0
+    lon = (float(_lon(body)) + float(_speed(body)) * (float(jd) - anchor))
+    return int((lon % 360.0) // 30.0) % 12
+
+
+def _sign_crossing_rows(chrt, ingress_rows, exact_jd):
+    """Typed ``crosses_sign`` witness: which body entered which sign."""
+    rows = []
+    for row in sorted(ingress_rows, key=lambda item: (
+            float(item['jd']), int(item.get('pid', -1)))):
+        pid = int(row['pid'])
+        if any(existing['pid'] == pid for existing in rows):
+            continue
+        body = _planet(chrt, pid)
+        from_sign = _sign(_lon(body)) if body is not None else None
+        to_sign = _body_sign_at(chrt, pid, exact_jd)
+        rows.append({
+            'pid': pid, 'from_sign': from_sign, 'to_sign': to_sign,
+            'ingress_jd': float(row['jd']),
+        })
+    return tuple(rows)
+
+
+_CROSSING_PERFECTIONS = ContextVar(
+    'corpus_crossing_perfections', default=None,
+)
+
+
+@contextmanager
+def crossing_perfection_collector():
+    """Collect every sign-crossing perfection reported inside one card."""
+    rows = []
+    token = _CROSSING_PERFECTIONS.set(rows)
+    try:
+        yield rows
+    finally:
+        _CROSSING_PERFECTIONS.reset(token)
+
+
+def _note_crossing_perfection(event):
+    sink = _CROSSING_PERFECTIONS.get()
+    if (sink is not None and isinstance(event, dict)
+            and event.get('status') == 'perfects'):
+        for row in tuple(event.get('tied_events') or (event,)):
+            if isinstance(row, dict) and row.get('crosses_sign'):
+                sink.append(row)
+    return event
+
+
+def perfection_crossing_token(perfection):
+    """``[perfection:crosses-sign:Moon+Saturn:60:Moon>Aries]`` or ``''``."""
+    if not isinstance(perfection, dict):
+        return ''
+    crossings = []
+    for row in tuple(perfection.get('crosses_sign') or ()):
+        try:
+            name = planet_name_from_id(int(row['pid'])).title()
+            sign = _SIGN_LONG[int(row['to_sign']) % 12]
+        except (KeyError, TypeError, ValueError):
+            continue
+        crossings.append(f'{name}>{sign}')
+    if not crossings:
+        return ''
+    try:
+        pair = '+'.join(
+            planet_name_from_id(int(perfection[key])).title()
+            for key in ('actor_pid', 'target_pid')
+        )
+        angle = f"{float(perfection['angle']):g}"
+    except (KeyError, TypeError, ValueError):
+        return ''
+    return f"[perfection:crosses-sign:{pair}:{angle}:{','.join(crossings)}]"
+
+
+def crossing_perfection_evidence(rows):
+    """Deduplicated crossing tokens for the perfections one card reported."""
+    tokens = []
+    for row in tuple(rows or ()):
+        token = perfection_crossing_token(row)
+        if token and token not in tokens:
+            tokens.append(token)
+    return ' · '.join(tokens)
+
+
 def _next_perfected_aspect_event(
         chrt, actor_pid, target_pids=None, aspects=_PTOLEMAIC_ASPECTS,
         *, boundary='actor_sign', require_current_application=False,
@@ -2485,6 +2651,25 @@ def _next_perfected_aspect_event(
     selected_policy = _semantic_value(
         'orb_policy', orb_policy, 'configured',
     )
+    # Lilly frame: a present application within the moieties still perfects
+    # after either body changes sign.  Only the very aspect being applied to
+    # now may perfect that way, and a station before exactness still refrains
+    # it.  The horizon is unchanged: it is derived from the present
+    # application's projected closing time, never from an ingress.
+    across_sign = (
+        selected_boundary == 'pair_signs' and require_current_application
+        and _perfection_policy() == 'lilly_across_sign'
+    )
+    applying_pairs = frozenset()
+    if across_sign:
+        applying_pairs = frozenset(
+            (int(target_pid), float(angle))
+            for target_pid in eligible_targets
+            for angle in aspect_values
+            if _aspect_direction(
+                chrt, actor_pid, target_pid, angle, orb, orb_policy,
+            ) == 'applying'
+        )
     state = []
     for pid in (int(actor_pid), *eligible_targets):
         body = _planet(chrt, pid)
@@ -2501,6 +2686,7 @@ def _next_perfected_aspect_event(
         ),
         round(float(horizon_days), 9),
         round(float(tie_tolerance_days), 12),
+        bool(across_sign),
     )
     cache = getattr(chrt, '_corpus_future_event_cache', None)
     if cache is None:
@@ -2510,7 +2696,7 @@ def _next_perfected_aspect_event(
         except Exception:
             cache = None
     if cache is not None and cache_key in cache:
-        return cache[cache_key]
+        return _note_crossing_perfection(cache[cache_key])
     raw_events = tuple(_search_ordered_future_events(
         chrt, actor_pid, eligible_targets, aspect_values,
         horizon_days=horizon_days,
@@ -2553,7 +2739,13 @@ def _next_perfected_aspect_event(
             float(row['jd']), int(row['target_pid']), float(row['angle']))):
         exact_jd = float(exact['jd'])
         target_pid = int(exact['target_pid'])
+        crosses_sign = across_sign and any(
+            pair_pid == target_pid
+            and abs(pair_angle - float(exact['angle'])) <= 1.0e-7
+            for pair_pid, pair_angle in applying_pairs
+        )
         blockers = []
+        crossed = []
         for row in raw_events:
             kind = row.get('kind')
             pid = int(row.get('pid', -999))
@@ -2573,7 +2765,10 @@ def _next_perfected_aspect_event(
                   and kind == 'sign_ingress'
                   and pid in (int(actor_pid), target_pid)
                   and row_jd <= exact_jd + epsilon):
-                blockers.append(row)
+                if crosses_sign:
+                    crossed.append(row)
+                else:
+                    blockers.append(row)
         if blockers:
             blocker = min(blockers, key=lambda row: (
                 float(row['jd']), str(row.get('kind', '')),
@@ -2600,7 +2795,7 @@ def _next_perfected_aspect_event(
         limit, doctrine = _body_orb_limit(
             chrt, actor_pid, target_pid, angle, orb, selected_policy,
         )
-        successful.append({
+        perfected = {
             **dict(exact),
             'status': 'perfects',
             'days': max(0.0, exact_jd - anchor),
@@ -2609,7 +2804,13 @@ def _next_perfected_aspect_event(
             'max_orb': limit,
             'orb_policy': doctrine,
             'boundary': selected_boundary,
-        })
+        }
+        if crossed:
+            perfected['crosses_sign'] = _sign_crossing_rows(
+                chrt, crossed, exact_jd,
+            )
+            perfected['perfection_policy'] = 'lilly_across_sign'
+        successful.append(perfected)
 
     if successful:
         earliest_jd = min(float(row['exact_jd']) for row in successful)
@@ -2653,7 +2854,7 @@ def _next_perfected_aspect_event(
         }
     if cache is not None:
         cache[cache_key] = event
-    return event
+    return _note_crossing_perfection(event)
 
 
 def _point_application_phase(chrt, actor_pid, point_longitude, angle,
@@ -8676,11 +8877,11 @@ def lilly_goods_restored_strong_reception(
         levels=('domicile', 'exaltation'), **_):
     """Typed readings of Lilly's compact three-lord reception phrase.
 
-    The 1647 sentence first requires L1 *and* L2 to be conjunct L8, then gives
-    ``or in any strong Reception`` as an alternative without naming the exact
-    reception pairs.  Preserve the reception readings explicitly; an
-    unresolved token fails closed.  This ambiguity never turns the preceding
-    two-conjunction limb into an either/or test.
+    CA II p.366 (1647): "If the Lord of the first or second are in [conj.]
+    with the Lord of the eighth, or in any strong Reception".  The pack uses
+    ``either_mutual_with_l8`` (Lord 1 or Lord 2 in mutual reception with
+    Lord 8); the stricter and broader readings stay selectable.  An
+    unresolved token fails closed.
     """
     try:
         house_values = tuple(int(house) for house in tuple(houses))
@@ -16631,6 +16832,16 @@ def lilly_body_swift(chrt, body='moon', require_direct=False, **_):
     )
 
 
+def lilly_body_slow(chrt, body='saturn', **_):
+    """Body moves slower than Lilly's mean daily motion (absolute speed).
+
+    Equality and missing speed are neither swift nor slow, so this is not the
+    negation of ``lilly_body_swift``.
+    """
+    event = _lilly_motion_event(chrt, _pid(body))
+    return bool(event.get('complete') and event.get('slow'))
+
+
 def lilly_body_direct(chrt, body='moon', **_):
     event = _lilly_motion_event(chrt, _pid(body))
     return bool(event.get('complete') and event.get('direct'))
@@ -18228,7 +18439,7 @@ def _lilly_pregnancy_future_children_event(
 def _lilly_pregnancy_issue_event(
         chrt, context=None, question_type='unassessed',
         question_context_key='pregnancy_question_type',
-        minimum_testimonies=2, house_frame='regiomontanus_5deg'):
+        minimum_testimonies=2, house_frame='regiomontanus_5deg', **_):
     question = _lilly_pregnancy_question(
         question_type, context=context, context_key=question_context_key,
     )
@@ -18560,7 +18771,7 @@ def _lilly_pregnancy_current_event(
         retrograde_scope_context_key='pregnancy_retrograde_scope',
         cadent_own_definition='zodiacal_from_domicile_or_exaltation',
         cadent_own_context_key='pregnancy_cadent_own_definition',
-        house_frame='regiomontanus_5deg'):
+        house_frame='regiomontanus_5deg', **_):
     question = _lilly_pregnancy_question(
         question_type, context=context, context_key=question_context_key,
     )
@@ -19078,7 +19289,7 @@ def lilly_pregnancy_current(
 
 def _lilly_pregnancy_multiplicity_event(
         chrt, context=None, question_type='unassessed',
-        question_context_key='pregnancy_question_type'):
+        question_context_key='pregnancy_question_type', **_):
     question = _lilly_pregnancy_question(
         question_type, context=context, context_key=question_context_key,
     )
@@ -19198,7 +19409,7 @@ def _lilly_pregnancy_sex_event(
         chrt, context=None, question_type='unassessed',
         question_context_key='pregnancy_question_type',
         method='chapter_xl_primary',
-        method_context_key='pregnancy_sex_method'):
+        method_context_key='pregnancy_sex_method', **_):
     question = _lilly_pregnancy_question(
         question_type, context=context, context_key=question_context_key,
     )
@@ -19327,7 +19538,7 @@ def lilly_pregnancy_sex(
 
 def _lilly_pregnancy_birth_light_event(
         chrt, context=None, question_type='unassessed',
-        question_context_key='pregnancy_question_type'):
+        question_context_key='pregnancy_question_type', **_):
     question = _lilly_pregnancy_question(
         question_type, context=context, context_key=question_context_key,
     )
@@ -19399,7 +19610,7 @@ def lilly_pregnancy_birth_light(
 
 def _lilly_pregnancy_gestation_event(
         chrt, context=None, question_type='unassessed',
-        question_context_key='pregnancy_question_type'):
+        question_context_key='pregnancy_question_type', **_):
     question = _lilly_pregnancy_question(
         question_type, context=context, context_key=question_context_key,
     )
@@ -19448,7 +19659,7 @@ def lilly_pregnancy_gestation(
 
 def _lilly_pregnancy_condition_event(
         chrt, track='infant', context=None, question_type='unassessed',
-        question_context_key='pregnancy_question_type'):
+        question_context_key='pregnancy_question_type', **_):
     question = _lilly_pregnancy_question(
         question_type, context=context, context_key=question_context_key,
     )
@@ -22727,7 +22938,19 @@ def frustration(chrt, faster='moon', slower='saturn',
     principal = principal_state.get('perfection')
     if not principal_state.get('matched') or not isinstance(principal, dict):
         return False
-    time_ab = float(principal['days'])
+    return bool(_frustration_candidates(
+        chrt, pa, pb, float(principal['days']), aspects, orb,
+    ))
+
+
+def _frustration_candidates(chrt, pa, pb, time_ab, aspects, orb,
+                            first_only=True):
+    """Third planets the slower ``pb`` perfects with before ``time_ab``.
+
+    Shared witness behind :func:`frustration`; ``first_only=False`` lists
+    every frustrater (``horary_judgment`` records them all).
+    """
+    found = []
     for cname in _CLASSICAL_PLANETS:
         pc = _pid(cname)
         if pc in (pa, pb):
@@ -22741,8 +22964,10 @@ def frustration(chrt, faster='moon', slower='saturn',
         if (competing is not None
                 and competing.get('status') == 'perfects'
                 and float(competing['days']) < time_ab - 1.0e-8):
-            return True
-    return False
+            found.append({'pid': pc, 'event': competing})
+            if first_only:
+                break
+    return found
 
 
 def prohibition(chrt, faster='moon', slower='saturn',
@@ -22766,7 +22991,19 @@ def prohibition(chrt, faster='moon', slower='saturn',
     principal = principal_state.get('perfection')
     if not principal_state.get('matched') or not isinstance(principal, dict):
         return False
-    time_ab = float(principal['days'])
+    return bool(_prohibition_candidates(
+        chrt, pa, pb, float(principal['days']), aspects, orb,
+    ))
+
+
+def _prohibition_candidates(chrt, pa, pb, time_ab, aspects, orb,
+                            first_only=True):
+    """Interposers that perfect with both ``pa`` and ``pb`` before ``time_ab``.
+
+    Shared witness behind :func:`prohibition`; ``first_only=False`` lists
+    every interposer with both contact events (``horary_judgment``).
+    """
+    found = []
     for cname in _CLASSICAL_PLANETS:
         pc = _pid(cname)
         if pc in (pa, pb):
@@ -22788,8 +23025,10 @@ def prohibition(chrt, faster='moon', slower='saturn',
                 and second.get('status') == 'perfects'
                 and max(float(first['days']), float(second['days']))
                 < time_ab - 1.0e-8):
-            return True
-    return False
+            found.append({'pid': pc, 'first': first, 'second': second})
+            if first_only:
+                break
+    return found
 
 
 def refranation(chrt, faster='moon', slower='saturn',
@@ -24528,18 +24767,62 @@ def _lilly_theft_number_ledger_event(
     if len(peregrines) >= 2:
         many.append({'route': 'several_peregrines_in_angles',
                      'pids': peregrines})
+    # CA II p.339: "Look how many Planets are with the Thieves
+    # significator, so many Thieves."  Two or more companions give more
+    # than one under either reading (whether or not the significator counts
+    # itself); a single companion is left undetermined.
+    companions = tuple(
+        pid for pid in _PLANET_IDS.values()
+        if pid != actor_pid
+        and _lilly_current_relation_event(chrt, actor_pid, pid, (0,))
+    )
+    if len(companions) >= 2:
+        many.append({'route': 'planets_with_actor',
+                     'pid': actor_pid, 'pids': companions})
     moon = _planet(chrt, astrology.SE_MOON)
     moon_lon = _lon(moon) if moon is not None else None
     moon_house = (_house_of_frame(
         chrt, moon_lon, house_frame,
     ) if moon_lon is not None else None)
-    if moon_lon is not None and moon_house in (1, 4, 7, 10):
-        if _sign(moon_lon) in (1, 4, 7, 10):
+    if moon_lon is not None:
+        # CA II p.339: the Moon "in any of the other Angles" (not the 4th)
+        # in a fixed sign gives one thief.
+        if moon_house in (1, 7, 10) and _sign(moon_lon) in (1, 4, 7, 10):
             one.append({'route': 'moon_other_angle_fixed',
                         'pid': astrology.SE_MOON, 'house': moon_house})
+        # CA II p.339 names the Moon in a common sign three times: in the
+        # 4th, in the Ascendant, and with no house ("the Moon in a common
+        # sign more than one").  One row per chart, whatever her house.
         if _sign(moon_lon) in (2, 5, 8, 11):
-            many.append({'route': 'moon_angle_bicorporeal',
-                         'pid': astrology.SE_MOON, 'house': moon_house})
+            many.append({
+                'route': ('moon_angle_bicorporeal'
+                          if moon_house in (1, 4, 7, 10)
+                          else 'moon_bicorporeal'),
+                'pid': astrology.SE_MOON, 'house': moon_house,
+                'sign': _sign(moon_lon),
+            })
+    # CA II p.339: the Sun and Moon beholding each other "by a square in
+    # the Angles", and again "Both the luminaries beholding themselves from
+    # Angles, more than one".
+    sun = _planet(chrt, astrology.SE_SUN)
+    sun_lon = _lon(sun) if sun is not None else None
+    sun_house = (_house_of_frame(chrt, sun_lon, house_frame)
+                 if sun_lon is not None else None)
+    if sun_house in (1, 4, 7, 10) and moon_house in (1, 4, 7, 10):
+        relation = _lilly_current_relation_event(
+            chrt, astrology.SE_SUN, astrology.SE_MOON, (60, 90, 120, 180),
+        )
+        if relation:
+            many.append({
+                'route': 'luminaries_aspect_from_angles',
+                'pids': (astrology.SE_SUN, astrology.SE_MOON),
+                'houses': (sun_house, moon_house), 'relation': relation,
+            })
+    # CA II p.339: "the Angles moveable, especially the first and seventh
+    # ... more than one."  The Ascendant's sign sets the 1st/7th axis.
+    asc = _asc(chrt)
+    if asc is not None and _sign(asc) in (0, 3, 6, 9):
+        many.append({'route': 'angles_moveable', 'sign': _sign(asc)})
     if one and many:
         outcome = 'conflict'
     elif one:
@@ -24731,20 +25014,22 @@ def _lilly_theft_capture_status_event(chrt, *, house_frame='profile'):
         captured.append({'route': 'l1_in_h1_additional_rule',
                          'pids': (lord_1,)})
 
+    # CA II p.366 "Not taken": Lord 7 in aspect with a Fortune is the
+    # testimony; the Fortune in the 11th or 3rd only says how he escapes.
     for benefic in (astrology.SE_JUPITER, astrology.SE_VENUS):
-        house = _lilly_body_house(chrt, benefic, house_frame)
-        if house not in (3, 11):
-            continue
         relation = _lilly_current_relation_event(
             chrt, lord_7, benefic, _PTOLEMAIC_ASPECTS,
         )
-        if relation is not None:
-            escaped.append({
-                'route': ('escapes_by_friends' if house == 11
-                          else 'escapes_by_strangers'),
-                'pids': (lord_7, benefic), 'house': house,
-                'event': relation,
-            })
+        if relation is None:
+            continue
+        house = _lilly_body_house(chrt, benefic, house_frame)
+        escaped.append({
+            'route': {11: 'escapes_by_friends',
+                      3: 'escapes_by_strangers'}.get(
+                          house, 'l7_aspects_fortune'),
+            'pids': (lord_7, benefic), 'house': house,
+            'event': relation,
+        })
     if captured and escaped:
         outcome = 'conflict'
     elif captured:
@@ -24829,17 +25114,22 @@ def _lilly_theft_restitution_status_event(
                 'route': f'{role}_conjunct_l8',
                 'pids': (principal, lord_8), 'event': event,
             })
-    if len(conjunctions) == 2:
+    # CA II p.366, 1647 text: "the Lord of the first or second" in
+    # conjunction with the Lord of the eighth (the modern transcription's
+    # "and" is not followed).
+    if conjunctions:
         restored.append({
-            'route': 'l1_and_l2_conjunct_l8',
-            'pids': tuple(dict.fromkeys((lord_1, lord_2, lord_8))),
+            'route': 'l1_or_l2_conjunct_l8',
+            'pids': tuple(dict.fromkeys(
+                pid for row in conjunctions for pid in row['pids']
+            )),
             'relations': tuple(conjunctions),
         })
     reception_reading = _lilly_normalized_choice(
         (context or {}).get(
-            reception_context_key, 'both_mutual_with_l8',
+            reception_context_key, 'either_mutual_with_l8',
         ),
-        'both_mutual_with_l8',
+        'either_mutual_with_l8',
     )
     if lilly_goods_restored_strong_reception(
             chrt, houses=(1, 2, 8),
@@ -29258,6 +29548,7 @@ PREDICATES = {
     'lilly_lord_unimpeded': lilly_lord_unimpeded,
     'lilly_body_swift': lilly_body_swift,
     'lilly_lord_swift': lilly_lord_swift,
+    'lilly_body_slow': lilly_body_slow,
     'lilly_body_direct': lilly_body_direct,
     'lilly_lord_direct': lilly_lord_direct,
     'lilly_body_oriental': lilly_body_oriental,
@@ -33403,9 +33694,11 @@ def _lilly_motion_predicate_match(predicate, args, chrt, context=None):
         pid = _pid(args.get('body', 'moon'))
     event = _lilly_motion_event(chrt, pid)
     direct_only = predicate in ('lilly_body_direct', 'lilly_lord_direct')
+    slow_only = predicate == 'lilly_body_slow'
     if (not event.get('complete')
             or (direct_only and not event.get('direct'))
-            or (not direct_only and not event.get('swift'))
+            or (slow_only and not event.get('slow'))
+            or (not direct_only and not slow_only and not event.get('swift'))
             or (args.get('require_direct') and not event.get('direct'))):
         return None
     name = planet_name_from_id(pid)
@@ -33414,6 +33707,13 @@ def _lilly_motion_predicate_match(predicate, args, chrt, context=None):
             f"{name.title()} direct · speed "
             f"{float(event['speed']):+.6f}°/day",
             '[motion:direct]',
+        ]
+    elif slow_only:
+        pieces = [
+            f"{name.title()} {event['direction']} · speed "
+            f"{float(event['speed']):+.6f}°/day < Lilly mean "
+            f"{float(event['mean_speed']):.6f}°/day",
+            '[motion:slow]', '[source:Lilly-mean-motion]',
         ]
     else:
         pieces = [
@@ -35781,9 +36081,10 @@ def _lilly_compound_predicate_match(predicate, args, chrt, context=None):
         }
 
     if predicate == 'lilly_goods_restored_strong_reception':
-        if str(args.get(
-                'reception_relation', 'unresolved',
-        )).lower().replace('-', '_') != 'both_mutual_with_l8':
+        relation = str(args.get(
+            'reception_relation', 'unresolved',
+        )).lower().replace('-', '_')
+        if relation not in {'both_mutual_with_l8', 'either_mutual_with_l8'}:
             return None
         try:
             houses = tuple(int(value) for value in tuple(args.get(
@@ -35808,22 +36109,27 @@ def _lilly_compound_predicate_match(predicate, args, chrt, context=None):
                 allowed.intersection(_reception_levels_of(chrt, l8, pid)),
             )
             pairs.append((house, pid, toward_eight, toward_actor))
-        if not all(row[2] and row[3] for row in pairs):
+        mutual_pairs = [row for row in pairs if row[2] and row[3]]
+        if relation == 'both_mutual_with_l8':
+            if len(mutual_pairs) != len(pairs):
+                return None
+        elif not mutual_pairs:
             return None
         clauses = [
             f"L{house}↔L{houses[2]} "
             f"({'+'.join(forward)}/{'+'.join(reverse)})"
-            for house, _pid_value, forward, reverse in pairs
+            for house, _pid_value, forward, reverse in mutual_pairs
         ]
+        tag = relation.replace('_', '-').replace('-l8', '-L8')
         return {
             'glyph': _GLYPH_MAP.get(f'planet_{planet_name_from_id(l8)}'),
             'evidence': (
                 ' + '.join(clauses) +
-                " · [reception:both-mutual-with-L8] · [dignity:Lilly]"
+                f" · [reception:{tag}] · [dignity:Lilly]"
             ),
             'subjects': [
-                _lilly_position_subject(chrt, l1, role=f'lord_{houses[0]}'),
-                _lilly_position_subject(chrt, l2, role=f'lord_{houses[1]}'),
+                *(_lilly_position_subject(chrt, pid, role=f'lord_{house}')
+                  for house, pid, _forward, _reverse in mutual_pairs),
                 _lilly_position_subject(chrt, l8, role=f'lord_{houses[2]}'),
             ],
             'geometry': 'lilly_bound_mutual_reception',
@@ -36585,7 +36891,7 @@ def _lilly_closure_fact_match(predicate, args, chrt, context=None):
             f"[dimension:{event['track']}-condition] · "
             "[pregnancy-vote:none]"
         )
-        if event.get('future'):
+        if (event.get('future') or {}).get('status') == 'perfects':
             evidence += (
                 f" · Moon next exact "
                 f"{planet_name_from_id(event['future']['target_pid']).title()} "
@@ -37596,7 +37902,7 @@ def _resolve_predicate_match_scoped(predicate, args, chrt, context=None):
             args, chrt, context=context,
         )
     if predicate in (
-        'lilly_body_swift', 'lilly_lord_swift',
+        'lilly_body_swift', 'lilly_lord_swift', 'lilly_body_slow',
         'lilly_body_direct', 'lilly_lord_direct',
     ):
         return _lilly_motion_predicate_match(

@@ -46,6 +46,7 @@ export {
   resolveWheelRulerDepthFraction,
   resolveWheelRulerTerminal,
 } from "./wheel-layout-model";
+import { DEFAULT_SYMBOL_FONT } from "./symbol-font";
 export type { WheelRulerId } from "./wheel-layout-model";
 
 export const WHEEL_RENDER_STYLE_SCHEMA_VERSION = 1 as const;
@@ -912,19 +913,25 @@ export function resolveMinorDignityDecoration(
     font: string; triplicityColor: string; dignityColor: string;
     measure: (text: string, size: number, font: string, weight?: number) => readonly [number, number];
     motionBounds?: DignityGlyphBounds;
+    /** false: markers scale with the glyph alone, without the wheel's pixel floors (the square figure's rows). */
+    pixelFloors?: boolean;
+    /** Marker heights × this (default 1, the wheel's); anchors and gaps keep to the glyph. */
+    markerScale?: number;
   },
   options: DignityGlyphOptions,
 ): MinorDignityDecoration | undefined {
   if (!planet?.minorDignityCount) return;
   const markers: import("./canvas-draw").TextMarker[] = [];
-  const gap = Math.max(1, glyph.h * 0.0625);
+  const floor = (px: number, value: number) => (markerStyle.pixelFloors === false ? value : Math.max(px, value));
+  const gap = floor(1, glyph.h * 0.0625);
   const right = glyph.x + glyph.w + gap;
   let superscriptX = right;
-  const upperHeight = Math.max(8, glyph.h * 0.45);
+  const k = markerStyle.markerScale ?? 1;
+  const upperHeight = floor(8, glyph.h * 0.45 * k);
   const upperBottom = glyph.y + upperHeight * 0.82;
   for (const [present, text, font, weight, targetHeight] of [
     [options.showTermGlyphs && planet.hasTermDignity, "*", "FreeSans", 700, upperHeight],
-    [options.showFaceGlyphs && planet.hasFaceDignity, "𝑭", "AriesDignityFace", 400, Math.max(6, glyph.h * 0.4)],
+    [options.showFaceGlyphs && planet.hasFaceDignity, "𝑭", "AriesDignityFace", 400, floor(6, glyph.h * 0.4 * k)],
   ] as const) {
     if (!present) continue;
     // Normalize visible ink, preserving the bold FreeSans asterisk's five points.
@@ -939,7 +946,7 @@ export function resolveMinorDignityDecoration(
   if (options.showDignityGlyphs && planet.primaryTriplicityElement) {
     const font = "FreeSans";
     let size = Math.max(9, Math.round(glyphSize * 0.42));
-    const targetHeight = Math.max(6, glyph.h * 0.4);
+    const targetHeight = floor(6, glyph.h * 0.4 * k);
     const measuredHeight = markerStyle.measure("△", size, font)[1];
     if (measuredHeight > 0) size = Math.max(1, Math.round(size * targetHeight / measuredHeight));
     const [w, h] = markerStyle.measure("△", size, font);
@@ -2097,7 +2104,6 @@ export function resolveWheelOverlayMetrics(
 }
 
 const DEFAULT_UI_FONT = "'FreeSans', ui-sans-serif, system-ui, sans-serif";
-const DEFAULT_SYMBOL_FONT = '"AriesMorinus"';
 const DEFAULT_REVISION = "wheel-render-style-v1";
 
 function deepFreeze<T>(value: T): T {
@@ -5864,9 +5870,16 @@ export function resolveWheelTypographyPaint(
   const direct = style.authoringOverrides.typography[profile]?.[classId];
   const sourceTracking = direct?.trackingPx;
   const sourceOpacity = direct?.opacity;
-  const sourceWeight = direct?.fontWeight ?? direct?.fontRef?.weight;
+  // Glyph parts paint the one app-wide glyph stack; a per-part face saved by
+  // an older Chart Style no longer decides the symbol face.
+  const families = style.typography.families;
+  const symbolPart = defaults.font === families.symbols || defaults.font === families.bodySymbols
+    || defaults.font === families.signSymbols || defaults.font === families.termSymbols
+    || defaults.font === families.decanSymbols || defaults.font === families.aspectSymbols;
+  const fontRef = symbolPart ? undefined : direct?.fontRef;
+  const sourceWeight = direct?.fontWeight ?? fontRef?.weight;
   return Object.freeze({
-    font: direct?.fontRef?.cssFamily?.trim() || defaults.font,
+    font: fontRef?.cssFamily?.trim() || defaults.font,
     size: resolveWheelAuthoringTypographyPx(
       style,
       profile,
@@ -5880,7 +5893,7 @@ export function resolveWheelTypographyPaint(
         : defaults.weight ?? 400,
     style:
       direct?.fontStyle
-      ?? direct?.fontRef?.style?.trim()
+      ?? fontRef?.style?.trim()
       ?? defaults.style
       ?? "normal",
     tracking:

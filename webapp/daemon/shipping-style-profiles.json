@@ -18,7 +18,7 @@
         36,
         40
       ],
-      "app.type.familyUi": "system-ui, sans-serif",
+      "app.type.familyUi": "'Hershey Simplex', 'FreeSans', ui-sans-serif, system-ui, sans-serif",
       "renderer.astrolabe.color.almucantar": [
         140,
         156,
@@ -189,13 +189,13 @@
               {
                 "instanceId": "anglo-degree",
                 "archetypeId": "degree",
-                "enabled": true,
+                "enabled": false,
                 "chartRole": "primary"
               },
               {
                 "instanceId": "anglo-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -271,7 +271,7 @@
               {
                 "instanceId": "classic-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -341,7 +341,7 @@
               {
                 "instanceId": "compact-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -411,7 +411,7 @@
               {
                 "instanceId": "cusps-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -529,74 +529,10 @@
             ]
           }
         }
-      }
+      },
+      "ringsOwnOnOff": true
     },
-    "wheelVisibility": {
-      "anglo": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": true,
-        "decans": false,
-        "degree": false,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": true,
-        "zodiac": true
-      },
-      "classic": {
-        "aspects": true,
-        "bodies": true,
-        "decans": false,
-        "degree": true,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": true,
-        "zodiac": true
-      },
-      "compact": {
-        "aspects": true,
-        "bodies": true,
-        "decans": false,
-        "degree": true,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": true,
-        "zodiac": true
-      },
-      "cusps": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": false,
-        "decans": false,
-        "degree": false,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": true,
-        "zodiac": false
-      },
-      "houses": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": false,
-        "decans": false,
-        "degree": false,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": false,
-        "zodiac": false
-      }
-    },
-    "contentHash": "bbc922697e2329b6"
+    "contentHash": "c15e29bc908d23d0"
   },
   "NASA Atlas": {
     "kind": "aries.style-profile",
@@ -772,7 +708,7 @@
         68,
         68
       ],
-      "app.type.familyUi": "system-ui, sans-serif",
+      "app.type.familyUi": "'Hershey Simplex', 'FreeSans', ui-sans-serif, system-ui, sans-serif",
       "chart.color.angles": [
         221,
         8,
@@ -1931,7 +1867,7 @@
               {
                 "instanceId": "anglo-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -2007,7 +1943,7 @@
               {
                 "instanceId": "classic-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -2077,7 +2013,7 @@
               {
                 "instanceId": "compact-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -2147,7 +2083,7 @@
               {
                 "instanceId": "cusps-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -2265,74 +2201,10 @@
             ]
           }
         }
-      }
+      },
+      "ringsOwnOnOff": true
     },
-    "wheelVisibility": {
-      "anglo": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": true,
-        "decans": false,
-        "degree": true,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": true,
-        "zodiac": true
-      },
-      "classic": {
-        "aspects": true,
-        "bodies": true,
-        "decans": false,
-        "degree": true,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": true,
-        "zodiac": true
-      },
-      "compact": {
-        "aspects": true,
-        "bodies": true,
-        "decans": false,
-        "degree": true,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": true,
-        "zodiac": true
-      },
-      "cusps": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": false,
-        "decans": false,
-        "degree": false,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": true,
-        "zodiac": false
-      },
-      "houses": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": false,
-        "decans": false,
-        "degree": false,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": false,
-        "zodiac": false
-      }
-    },
-    "contentHash": "220d08faaf2ead62"
+    "contentHash": "a4ae09569c2867b6"
   },
   "Astro Zone": {
     "kind": "aries.style-profile",
@@ -2851,7 +2723,7 @@
               {
                 "instanceId": "anglo-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -3179,74 +3051,10 @@
             ]
           }
         }
-      }
+      },
+      "ringsOwnOnOff": true
     },
-    "wheelVisibility": {
-      "anglo": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": false,
-        "decans": false,
-        "degree": false,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": false,
-        "zodiac": true
-      },
-      "classic": {
-        "aspects": true,
-        "bodies": true,
-        "decans": false,
-        "degree": true,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": false,
-        "zodiac": true
-      },
-      "compact": {
-        "aspects": true,
-        "bodies": true,
-        "decans": false,
-        "degree": true,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": false,
-        "zodiac": true
-      },
-      "cusps": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": false,
-        "decans": false,
-        "degree": false,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": false,
-        "zodiac": false
-      },
-      "houses": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": false,
-        "decans": false,
-        "degree": false,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": false,
-        "zodiac": false
-      }
-    },
-    "contentHash": "dbd4ecea31f0b1a9"
+    "contentHash": "68d88185ccf53cfc"
   },
   "Neo Tokyo": {
     "kind": "aries.style-profile",
@@ -3417,7 +3225,7 @@
         68,
         68
       ],
-      "app.type.familyUi": "'Kosugi Aries', 'FreeSans', ui-sans-serif, system-ui, sans-serif",
+      "app.type.familyUi": "'Hershey Simplex', 'FreeSans', ui-sans-serif, system-ui, sans-serif",
       "chart.color.angles": [
         221,
         8,
@@ -4779,13 +4587,13 @@
               {
                 "instanceId": "anglo-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
                 "instanceId": "anglo-decans",
                 "archetypeId": "decans",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -4855,13 +4663,13 @@
               {
                 "instanceId": "classic-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
                 "instanceId": "classic-decans",
                 "archetypeId": "decans",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -4925,13 +4733,13 @@
               {
                 "instanceId": "compact-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
                 "instanceId": "compact-decans",
                 "archetypeId": "decans",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -4995,13 +4803,13 @@
               {
                 "instanceId": "cusps-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
                 "instanceId": "cusps-decans",
                 "archetypeId": "decans",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -5113,74 +4921,1880 @@
             ]
           }
         }
+      },
+      "ringsOwnOnOff": true
+    },
+    "contentHash": "2ba22300b67b582f"
+  },
+  "Neo Tokyo Night": {
+    "kind": "aries.style-profile",
+    "profileSchemaVersion": 1,
+    "tokenSchemaVersion": 5,
+    "id": "neo-tokyo-night",
+    "name": "Neo Tokyo Night",
+    "scope": "combined",
+    "basePresetId": "Midnight",
+    "overrides": {
+      "app.color.background": [
+        12,
+        16,
+        30
+      ],
+      "app.color.borderSubtle": [
+        49,
+        53,
+        68
+      ],
+      "app.color.destructive": [
+        255,
+        118,
+        101
+      ],
+      "app.color.interactiveAccent": [
+        147,
+        183,
+        206
+      ],
+      "app.color.signal": [
+        255,
+        118,
+        101
+      ],
+      "app.color.surface": [
+        16,
+        20,
+        34
+      ],
+      "app.color.surfaceSubtle": [
+        20,
+        24,
+        39
+      ],
+      "app.color.textDim": [
+        108,
+        112,
+        124
+      ],
+      "app.color.textMuted": [
+        135,
+        139,
+        151
+      ],
+      "app.color.textPrimary": [
+        229,
+        232,
+        239
+      ],
+      "app.inspector.color.background": [
+        14,
+        18,
+        32
+      ],
+      "app.inspector.color.cardBackground": [
+        20,
+        24,
+        39
+      ],
+      "app.inspector.color.divider": [
+        49,
+        53,
+        68
+      ],
+      "app.inspector.color.label": [
+        121,
+        125,
+        137
+      ],
+      "app.inspector.color.muted": [
+        108,
+        112,
+        124
+      ],
+      "app.inspector.color.source": [
+        229,
+        232,
+        239
+      ],
+      "app.inspector.color.title": [
+        229,
+        232,
+        239
+      ],
+      "app.inspector.color.value": [
+        167,
+        170,
+        181
+      ],
+      "app.sash.activeColor": [
+        95,
+        144,
+        255
+      ],
+      "app.sash.hoverColor": [
+        95,
+        144,
+        255
+      ],
+      "app.sash.idleColor": [
+        49,
+        53,
+        68
+      ],
+      "app.sash.panelActiveColor": [
+        95,
+        144,
+        255
+      ],
+      "app.sash.panelHoverColor": [
+        95,
+        144,
+        255
+      ],
+      "app.sash.panelIdleColor": [
+        49,
+        53,
+        68
+      ],
+      "app.sidebar.foreground": [
+        229,
+        232,
+        239
+      ],
+      "app.status.avoid": [
+        255,
+        118,
+        101
+      ],
+      "app.status.caution": [
+        255,
+        119,
+        169
+      ],
+      "app.status.good": [
+        79,
+        189,
+        80
+      ],
+      "app.status.neutral": [
+        108,
+        112,
+        124
+      ],
+      "app.status.unsaved": [
+        95,
+        144,
+        255
+      ],
+      "app.status.validationError": [
+        255,
+        118,
+        101
+      ],
+      "app.statusbar.textColor": [
+        135,
+        139,
+        151
+      ],
+      "app.type.familyUi": "'Hershey Simplex', 'FreeSans', ui-sans-serif, system-ui, sans-serif",
+      "chart.color.angles": [
+        255,
+        118,
+        101
+      ],
+      "chart.color.aspect.biquintile": [
+        95,
+        144,
+        255
+      ],
+      "chart.color.aspect.conjunction": [
+        255,
+        119,
+        169
+      ],
+      "chart.color.aspect.contraparallel": [
+        255,
+        119,
+        169
+      ],
+      "chart.color.aspect.opposition": [
+        255,
+        119,
+        169
+      ],
+      "chart.color.aspect.parallel": [
+        58,
+        192,
+        255
+      ],
+      "chart.color.aspect.quincunx": [
+        79,
+        189,
+        80
+      ],
+      "chart.color.aspect.quintile": [
+        95,
+        144,
+        255
+      ],
+      "chart.color.aspect.semisextile": [
+        79,
+        189,
+        80
+      ],
+      "chart.color.aspect.semisquare": [
+        255,
+        118,
+        101
+      ],
+      "chart.color.aspect.septile": [
+        95,
+        144,
+        255
+      ],
+      "chart.color.aspect.sesquisquare": [
+        255,
+        118,
+        101
+      ],
+      "chart.color.aspect.sextile": [
+        58,
+        192,
+        255
+      ],
+      "chart.color.aspect.square": [
+        255,
+        119,
+        169
+      ],
+      "chart.color.aspect.trine": [
+        58,
+        192,
+        255
+      ],
+      "chart.color.background": [
+        12,
+        16,
+        30
+      ],
+      "chart.color.body.chiron": [
+        79,
+        189,
+        80
+      ],
+      "chart.color.body.fortune": [
+        95,
+        144,
+        255
+      ],
+      "chart.color.body.jupiter": [
+        95,
+        144,
+        255
+      ],
+      "chart.color.body.mars": [
+        255,
+        118,
+        101
+      ],
+      "chart.color.body.mercury": [
+        229,
+        232,
+        239
+      ],
+      "chart.color.body.moon": [
+        95,
+        144,
+        255
+      ],
+      "chart.color.body.neptune": [
+        95,
+        144,
+        255
+      ],
+      "chart.color.body.nodes": [
+        79,
+        189,
+        80
+      ],
+      "chart.color.body.pluto": [
+        255,
+        119,
+        169
+      ],
+      "chart.color.body.saturn": [
+        229,
+        232,
+        239
+      ],
+      "chart.color.body.sun": [
+        255,
+        118,
+        101
+      ],
+      "chart.color.body.uranus": [
+        95,
+        144,
+        255
+      ],
+      "chart.color.body.venus": [
+        255,
+        119,
+        169
+      ],
+      "chart.color.dignity.domicile": [
+        79,
+        189,
+        80
+      ],
+      "chart.color.dignity.exaltation": [
+        95,
+        144,
+        255
+      ],
+      "chart.color.dignity.exile": [
+        255,
+        118,
+        101
+      ],
+      "chart.color.dignity.fall": [
+        255,
+        119,
+        169
+      ],
+      "chart.color.element.air": [
+        255,
+        119,
+        169
+      ],
+      "chart.color.element.earth": [
+        79,
+        189,
+        80
+      ],
+      "chart.color.element.fire": [
+        255,
+        118,
+        101
+      ],
+      "chart.color.element.water": [
+        95,
+        144,
+        255
+      ],
+      "chart.color.frame": [
+        229,
+        232,
+        239
+      ],
+      "chart.color.houseNumbers": [
+        95,
+        144,
+        255
+      ],
+      "chart.color.houses": [
+        79,
+        189,
+        80
+      ],
+      "chart.color.peregrine": [
+        230,
+        107,
+        86,
+        1.0
+      ],
+      "chart.color.positions": [
+        229,
+        232,
+        239
+      ],
+      "chart.color.signs": [
+        229,
+        232,
+        239,
+        1.0
+      ],
+      "chart.color.textBright": [
+        229,
+        232,
+        239
+      ],
+      "renderer.astrocart.color.chromeBorder": [
+        49,
+        53,
+        68
+      ],
+      "renderer.astrocart.color.chromeButtonActiveBg": [
+        58,
+        192,
+        255
+      ],
+      "renderer.astrocart.color.chromeButtonActiveFg": [
+        229,
+        232,
+        239
+      ],
+      "renderer.astrocart.color.chromeDim": [
+        135,
+        139,
+        151
+      ],
+      "renderer.astrocart.color.chromeKeyLine": [
+        229,
+        232,
+        239
+      ],
+      "renderer.astrocart.color.chromeKeyParan": [
+        255,
+        119,
+        169
+      ],
+      "renderer.astrocart.color.chromeMenuHoverBg": [
+        58,
+        192,
+        255
+      ],
+      "renderer.astrocart.color.chromeMenuHoverFg": [
+        229,
+        232,
+        239
+      ],
+      "renderer.astrocart.color.chromeSoft": [
+        108,
+        112,
+        124
+      ],
+      "renderer.astrocart.color.chromeText": [
+        229,
+        232,
+        239
+      ],
+      "renderer.astrocart.color.mapAsterismHighlightColor": [
+        58,
+        192,
+        255
+      ],
+      "renderer.astrocart.color.mapAsterismShadowColor": [
+        95,
+        144,
+        255
+      ],
+      "renderer.astrocart.color.mapBorderColor": [
+        108,
+        112,
+        124
+      ],
+      "renderer.astrocart.color.mapCasing": [
+        12,
+        16,
+        30,
+        0.92
+      ],
+      "renderer.astrocart.color.mapCityLabelColor": [
+        135,
+        139,
+        151
+      ],
+      "renderer.astrocart.color.mapCountryLabelColor": [
+        229,
+        232,
+        239
+      ],
+      "renderer.astrocart.color.mapEclipseHaloColor": [
+        12,
+        16,
+        30,
+        0.94
+      ],
+      "renderer.astrocart.color.mapEclipseOutlineColor": [
+        255,
+        119,
+        169
+      ],
+      "renderer.astrocart.color.mapEclipseShadowColor": [
+        49,
+        53,
+        68,
+        0.58
+      ],
+      "renderer.astrocart.color.mapLabelColor": [
+        229,
+        232,
+        239
+      ],
+      "renderer.astrocart.color.mapLandColor": [
+        12,
+        16,
+        30
+      ],
+      "renderer.astrocart.color.mapMinorPlaceLabelColor": [
+        108,
+        112,
+        124
+      ],
+      "renderer.astrocart.color.mapOceanColor": [
+        20,
+        24,
+        39
+      ],
+      "renderer.astrocart.color.mapPageBg": [
+        12,
+        16,
+        30
+      ],
+      "renderer.astrocart.color.mapParanColor": [
+        255,
+        119,
+        169
+      ],
+      "renderer.astrocart.color.mapRoadColor": [
+        49,
+        53,
+        68
+      ],
+      "renderer.astrocart.color.mapWaterLabelColor": [
+        95,
+        144,
+        255
+      ],
+      "renderer.astrolabe.color.almucantar": [
+        118,
+        141,
+        230,
+        0.38
+      ],
+      "renderer.astrolabe.color.azimuth": [
+        174,
+        114,
+        221,
+        0.3
+      ],
+      "renderer.astrolabe.color.capricorn": [
+        152,
+        169,
+        180
+      ],
+      "renderer.astrolabe.color.cardinal": [
+        174,
+        179,
+        194
+      ],
+      "renderer.astrolabe.color.declination": [
+        88,
+        171,
+        182,
+        0.4
+      ],
+      "renderer.astrolabe.color.earth": [
+        126,
+        174,
+        98,
+        0.5
+      ],
+      "renderer.astrolabe.color.ecliptic": [
+        254,
+        115,
+        72
+      ],
+      "renderer.astrolabe.color.equator": [
+        87,
+        156,
+        242
+      ],
+      "renderer.astrolabe.color.equatorLabel": [
+        87,
+        156,
+        242
+      ],
+      "renderer.astrolabe.color.horizon": [
+        88,
+        179,
+        122
+      ],
+      "renderer.astrolabe.color.hour": [
+        195,
+        157,
+        71,
+        0.34
+      ],
+      "renderer.astrolabe.color.meridian": [
+        238,
+        100,
+        138
+      ],
+      "renderer.astrolabe.color.primeVertical": [
+        248,
+        115,
+        78,
+        0.55
+      ],
+      "renderer.astrolabe.color.regio": [
+        228,
+        102,
+        142,
+        0.45
+      ],
+      "renderer.astrolabe.color.star": [
+        182,
+        157,
+        150
+      ],
+      "renderer.astrolabe.color.starFaint": [
+        90,
+        113,
+        126,
+        0.7
+      ],
+      "renderer.astrolabe.color.tropic": [
+        88,
+        171,
+        182,
+        0.7
+      ],
+      "renderer.astrolabe.metric.atmosphericFillOpacity": 0.22,
+      "renderer.astrolabe.metric.connectorOpacity": 0.55,
+      "renderer.astrolabe.metric.fineStrokeDivisor": 1200,
+      "renderer.astrolabe.metric.fineStrokeMin": 0.6,
+      "renderer.astrolabe.metric.mainStrokeDivisor": 560,
+      "renderer.astrolabe.metric.mainStrokeMin": 1.8,
+      "renderer.astrolabe.metric.mediumStrokeMin": 1,
+      "renderer.astrolabe.metric.starFaintOpacity": 0.45,
+      "renderer.sphere.color.background": [
+        12,
+        16,
+        30
+      ],
+      "renderer.sphere.color.faintWire": [
+        229,
+        232,
+        239,
+        0.22
+      ],
+      "renderer.sphere.color.wire": [
+        229,
+        232,
+        239
+      ],
+      "renderer.strip.color.axis": [
+        135,
+        139,
+        151
+      ],
+      "renderer.strip.color.background": [
+        12,
+        16,
+        30
+      ],
+      "renderer.strip.color.textMuted": [
+        135,
+        139,
+        151
+      ],
+      "renderer.strip.color.textPrimary": [
+        229,
+        232,
+        239
+      ],
+      "renderer.wheel.color.angleLabel": [
+        255,
+        118,
+        101
+      ],
+      "renderer.wheel.color.angleRay": [
+        255,
+        118,
+        101
+      ],
+      "renderer.wheel.color.angloBaseRing": [
+        229,
+        232,
+        239
+      ],
+      "renderer.wheel.color.angloBodyLeader": [
+        229,
+        232,
+        239
+      ],
+      "renderer.wheel.color.angloHouseBoundaryRing": [
+        79,
+        189,
+        80
+      ],
+      "renderer.wheel.color.angloHouseLabel": [
+        95,
+        144,
+        255
+      ],
+      "renderer.wheel.color.angloOuterLeader": [
+        229,
+        232,
+        239
+      ],
+      "renderer.wheel.color.aspectBoundaryRing": [
+        229,
+        232,
+        239
+      ],
+      "renderer.wheel.color.baseRing": [
+        229,
+        232,
+        239
+      ],
+      "renderer.wheel.color.bodyLeader": [
+        229,
+        232,
+        239
+      ],
+      "renderer.wheel.color.cuspOuterRing": [
+        79,
+        189,
+        80
+      ],
+      "renderer.wheel.color.decanBoundary": [
+        229,
+        232,
+        239
+      ],
+      "renderer.wheel.color.decanGlyph": [
+        229,
+        232,
+        239,
+        1.0
+      ],
+      "renderer.wheel.color.houseBoundaryRing": [
+        79,
+        189,
+        80
+      ],
+      "renderer.wheel.color.houseCusp": [
+        79,
+        189,
+        80
+      ],
+      "renderer.wheel.color.houseLabel": [
+        95,
+        144,
+        255
+      ],
+      "renderer.wheel.color.innerBoundaryRing": [
+        229,
+        232,
+        239
+      ],
+      "renderer.wheel.color.innerDegreeRing": [
+        229,
+        232,
+        239
+      ],
+      "renderer.wheel.color.outerDegreeRing": [
+        229,
+        232,
+        239
+      ],
+      "renderer.wheel.color.outerHouseRing": [
+        79,
+        189,
+        80
+      ],
+      "renderer.wheel.color.outerLeader": [
+        229,
+        232,
+        239
+      ],
+      "renderer.wheel.color.outerMaximumRing": [
+        229,
+        232,
+        239
+      ],
+      "renderer.wheel.color.termBoundary": [
+        229,
+        232,
+        239
+      ],
+      "renderer.wheel.color.termGlyph": [
+        229,
+        232,
+        239,
+        1.0
+      ],
+      "renderer.wheel.color.termRing": [
+        229,
+        232,
+        239
+      ],
+      "renderer.wheel.color.zodiacInnerRing": [
+        229,
+        232,
+        239
+      ],
+      "renderer.wheel.color.zodiacOuterRing": [
+        229,
+        232,
+        239
+      ],
+      "renderer.wheel.color.zodiacSpoke": [
+        229,
+        232,
+        239
+      ]
+    },
+    "authoringOverrides": {
+      "authoring.wheel.anglo.bodies.inner.glyph.tracking": 2.1,
+      "authoring.wheel.anglo.fills.centerField.cellSize": 2,
+      "authoring.wheel.anglo.fills.centerField.dotSize": 1.531,
+      "authoring.wheel.anglo.fills.centerField.gradientDirection": "sun",
+      "authoring.wheel.anglo.fills.centerField.gradientType": "none",
+      "authoring.wheel.anglo.fills.centerField.maskDirection": "sun",
+      "authoring.wheel.anglo.fills.centerField.textureMask": "crescent",
+      "authoring.wheel.anglo.fills.chartField.angle": 35,
+      "authoring.wheel.anglo.fills.chartField.density": 64,
+      "authoring.wheel.anglo.fills.chartField.fillPattern": "none",
+      "authoring.wheel.anglo.fills.chartField.gradientDirection": "sun",
+      "authoring.wheel.anglo.fills.chartField.gradientType": "none",
+      "authoring.wheel.anglo.fills.decanBand.dotSize": 0.92,
+      "authoring.wheel.anglo.fills.glyphField.backgroundColor": [
+        64,
+        74,
+        115,
+        1.0
+      ],
+      "authoring.wheel.anglo.fills.glyphField.cellSize": 1.5,
+      "authoring.wheel.anglo.fills.glyphField.density": 90,
+      "authoring.wheel.anglo.fills.glyphField.dotSize": 1.065,
+      "authoring.wheel.anglo.fills.glyphField.fillPattern": "blueNoise",
+      "authoring.wheel.anglo.fills.glyphField.maskAmount": 72,
+      "authoring.wheel.anglo.fills.glyphField.maskDirection": "sun",
+      "authoring.wheel.anglo.fills.glyphField.textureMask": "crescent",
+      "authoring.wheel.anglo.fills.houseField.backgroundColor": [
+        64,
+        74,
+        115,
+        1.0
+      ],
+      "authoring.wheel.anglo.fills.houseField.cellSize": 1.5,
+      "authoring.wheel.anglo.fills.houseField.density": 90,
+      "authoring.wheel.anglo.fills.houseField.dotSize": 1.065,
+      "authoring.wheel.anglo.fills.houseField.fillPattern": "blueNoise",
+      "authoring.wheel.anglo.fills.houseField.maskAmount": 72,
+      "authoring.wheel.anglo.fills.houseField.maskDirection": "sun",
+      "authoring.wheel.anglo.fills.houseField.textureMask": "crescent",
+      "authoring.wheel.anglo.fills.subdivisionBand.backgroundColor": [
+        247,
+        129,
+        128,
+        1.0
+      ],
+      "authoring.wheel.anglo.fills.subdivisionBand.fillPattern": "stipple",
+      "authoring.wheel.anglo.fills.subdivisionBand.opacity": 12,
+      "authoring.wheel.anglo.fills.termBand.dotSize": 0.92,
+      "authoring.wheel.anglo.fills.zodiacBand.cellSize": 1.5,
+      "authoring.wheel.anglo.fills.zodiacBand.dotSize": 0.478,
+      "authoring.wheel.anglo.fills.zodiacBand.fillPattern": "bayer4",
+      "authoring.wheel.anglo.fills.zodiacBand.opacity": 100,
+      "authoring.wheel.anglo.rings.zodiacInner.strokeWidth": 0.65,
+      "authoring.wheel.anglo.subdivisions.decan.glyph.fontSize": 7.9,
+      "authoring.wheel.anglo.subdivisions.term.boundary.strokeWidth": 1.25,
+      "authoring.wheel.anglo.zodiac.signGlyph.fontSize": 17.6,
+      "authoring.wheel.base.aspects.interchart.line.opacity": 88,
+      "authoring.wheel.base.aspects.interchart.line.strokeStyle": "solid",
+      "authoring.wheel.base.aspects.interchart.line.strokeWidth": 0.9,
+      "authoring.wheel.base.aspects.primary.line.opacity": 88,
+      "authoring.wheel.base.aspects.primary.line.strokeStyle": "solid",
+      "authoring.wheel.base.aspects.primary.line.strokeWidth": 0.9,
+      "authoring.wheel.base.canvas.background.gradientAngle": 0,
+      "authoring.wheel.base.canvas.background.gradientDirection": "sun",
+      "authoring.wheel.base.canvas.background.gradientEndColor": [
+        22,
+        26,
+        40,
+        1.0
+      ],
+      "authoring.wheel.base.canvas.background.gradientType": "none",
+      "authoring.wheel.base.fills.centerField.cellSize": 7,
+      "authoring.wheel.base.fills.centerField.dotSize": 1.3,
+      "authoring.wheel.base.fills.centerField.fillPattern": "stipple",
+      "authoring.wheel.base.fills.centerField.maskAmount": 23,
+      "authoring.wheel.base.fills.centerField.opacity": 14,
+      "authoring.wheel.base.fills.glyphField.backgroundColor": [
+        64,
+        74,
+        115,
+        1.0
+      ],
+      "authoring.wheel.base.fills.glyphField.gradientEndColor": [
+        46,
+        50,
+        65,
+        1.0
+      ],
+      "authoring.wheel.base.fills.glyphField.gradientType": "none",
+      "authoring.wheel.base.fills.houseField.backgroundColor": [
+        64,
+        74,
+        115,
+        1.0
+      ],
+      "authoring.wheel.base.fills.houseField.gradientEndColor": [
+        46,
+        50,
+        65,
+        1.0
+      ],
+      "authoring.wheel.base.fills.houseField.gradientType": "none",
+      "authoring.wheel.base.fills.subdivisionBand.cellSize": 2,
+      "authoring.wheel.base.fills.subdivisionBand.dotSize": 1,
+      "authoring.wheel.base.fills.subdivisionBand.fillPattern": "stipple",
+      "authoring.wheel.base.fills.subdivisionBand.opacity": 22,
+      "authoring.wheel.base.fills.zodiacBand.cellSize": 4,
+      "authoring.wheel.base.fills.zodiacBand.dotSize": 1,
+      "authoring.wheel.base.fills.zodiacBand.fillPattern": "stipple",
+      "authoring.wheel.base.fills.zodiacBand.opacity": 28,
+      "authoring.wheel.base.houses.inner.cusp.dashGap": 2.25,
+      "authoring.wheel.base.houses.inner.cusp.dashLength": 1,
+      "authoring.wheel.base.houses.inner.cusp.opacity": 100,
+      "authoring.wheel.base.houses.inner.cusp.strokeStyle": "dotted",
+      "authoring.wheel.base.houses.inner.cusp.strokeWidth": 1,
+      "authoring.wheel.base.houses.outer.cusp.dashGap": 2.25,
+      "authoring.wheel.base.houses.outer.cusp.dashLength": 1,
+      "authoring.wheel.base.houses.outer.cusp.opacity": 100,
+      "authoring.wheel.base.houses.outer.cusp.strokeStyle": "dotted",
+      "authoring.wheel.base.houses.outer.cusp.strokeWidth": 1,
+      "authoring.wheel.base.rings.aspectBoundary.dashGap": 2.25,
+      "authoring.wheel.base.rings.aspectBoundary.dashLength": 1,
+      "authoring.wheel.base.rings.aspectBoundary.opacity": 88,
+      "authoring.wheel.base.rings.aspectBoundary.strokeStyle": "dotted",
+      "authoring.wheel.base.rings.aspectBoundary.strokeWidth": 1,
+      "authoring.wheel.base.rings.base.strokeWidth": 1,
+      "authoring.wheel.base.rings.houseBoundary.strokeWidth": 1,
+      "authoring.wheel.base.rings.outerMaximum.strokeWidth": 1.25,
+      "authoring.wheel.base.rings.zodiacInner.strokeWidth": 1,
+      "authoring.wheel.base.rings.zodiacOuter.strokeWidth": 1,
+      "authoring.wheel.base.zodiac.spoke.dashGap": 2.25,
+      "authoring.wheel.base.zodiac.spoke.dashLength": 1,
+      "authoring.wheel.base.zodiac.spoke.opacity": 88,
+      "authoring.wheel.base.zodiac.spoke.strokeStyle": "dotted",
+      "authoring.wheel.base.zodiac.spoke.strokeWidth": 1,
+      "authoring.wheel.classic.fills.centerField.dotSize": 1.038,
+      "authoring.wheel.classic.fills.decanBand.dotSize": 0.92,
+      "authoring.wheel.classic.fills.termBand.dotSize": 0.92,
+      "authoring.wheel.classic.fills.zodiacBand.dotSize": 1.241,
+      "authoring.wheel.compact.fills.centerField.angle": 3,
+      "authoring.wheel.compact.fills.centerField.cellSize": 1.5,
+      "authoring.wheel.compact.fills.centerField.density": 30,
+      "authoring.wheel.compact.fills.centerField.dotSize": 0.489,
+      "authoring.wheel.compact.fills.centerField.fillPattern": "bayer2",
+      "authoring.wheel.compact.fills.centerField.opacity": 62,
+      "authoring.wheel.compact.fills.centerField.seed": 26,
+      "authoring.wheel.compact.fills.decanBand.dotSize": 1.04,
+      "authoring.wheel.compact.fills.subdivisionBand.cellSize": 1.5,
+      "authoring.wheel.compact.fills.subdivisionBand.dotSize": 1,
+      "authoring.wheel.compact.fills.termBand.dotSize": 1.04,
+      "authoring.wheel.compact.fills.zodiacBand.cellSize": 1,
+      "authoring.wheel.compact.fills.zodiacBand.density": 13,
+      "authoring.wheel.compact.fills.zodiacBand.dotSize": 0.559,
+      "authoring.wheel.compact.fills.zodiacBand.fillPattern": "blueNoise",
+      "authoring.wheel.compact.fills.zodiacBand.opacity": 39,
+      "authoring.wheel.compact.subdivisions.decan.boundary.strokeWidth": 1.75,
+      "authoring.wheel.cusps.fills.centerField.cellSize": 1.5,
+      "authoring.wheel.cusps.fills.centerField.density": 96,
+      "authoring.wheel.cusps.fills.centerField.dotSize": 1,
+      "authoring.wheel.cusps.fills.centerField.fillPattern": "none",
+      "authoring.wheel.cusps.fills.decanBand.dotSize": 0.92,
+      "authoring.wheel.cusps.fills.termBand.dotSize": 0.92,
+      "authoring.wheel.cusps.fills.zodiacBand.dotSize": 1.241,
+      "authoring.wheel.houses.fills.centerField.dotSize": 1.038,
+      "authoring.wheel.houses.fills.decanBand.dotSize": 0.92,
+      "authoring.wheel.houses.fills.termBand.dotSize": 0.92,
+      "authoring.wheel.houses.fills.zodiacBand.dotSize": 1.241
+    },
+    "chartStyleProfileV2": {
+      "$schema": "https://aries.app/schemas/chart-style-profile-v2.json",
+      "profileSchemaVersion": 2,
+      "classManifestVersion": "wheel-v2",
+      "base": {
+        "id": "aries-default",
+        "contentHash": "runtime-default"
+      },
+      "referenceSpace": {
+        "width": 800,
+        "height": 800,
+        "wheelRadius": 400,
+        "unit": "chart-px"
+      },
+      "styles": {
+        "aspects.interchart.line": {
+          "opacity": 0.88,
+          "strokeStyle": "solid",
+          "strokeWidth": {
+            "value": 0.9,
+            "unit": "px"
+          }
+        },
+        "aspects.primary.line": {
+          "opacity": 0.88,
+          "strokeStyle": "solid",
+          "strokeWidth": {
+            "value": 0.9,
+            "unit": "px"
+          }
+        },
+        "canvas.background": {
+          "gradientAngle": 0,
+          "gradientDirection": "sun",
+          "gradientEndColor": {
+            "colorSpace": "srgb",
+            "components": [
+              22,
+              26,
+              40
+            ],
+            "alpha": 1.0
+          },
+          "gradientType": "none"
+        },
+        "fills.centerField": {
+          "cellSize": {
+            "value": 7,
+            "unit": "px"
+          },
+          "dotSize": {
+            "value": 1.3,
+            "unit": "px"
+          },
+          "fillPattern": "stipple",
+          "maskAmount": 23,
+          "opacity": 0.14
+        },
+        "fills.glyphField": {
+          "backgroundColor": {
+            "colorSpace": "srgb",
+            "components": [
+              64,
+              74,
+              115
+            ],
+            "alpha": 1.0
+          },
+          "gradientEndColor": {
+            "colorSpace": "srgb",
+            "components": [
+              46,
+              50,
+              65
+            ],
+            "alpha": 1.0
+          },
+          "gradientType": "none"
+        },
+        "fills.houseField": {
+          "backgroundColor": {
+            "colorSpace": "srgb",
+            "components": [
+              64,
+              74,
+              115
+            ],
+            "alpha": 1.0
+          },
+          "gradientEndColor": {
+            "colorSpace": "srgb",
+            "components": [
+              46,
+              50,
+              65
+            ],
+            "alpha": 1.0
+          },
+          "gradientType": "none"
+        },
+        "fills.subdivisionBand": {
+          "cellSize": {
+            "value": 2,
+            "unit": "px"
+          },
+          "dotSize": {
+            "value": 1,
+            "unit": "px"
+          },
+          "fillPattern": "stipple",
+          "opacity": 0.22
+        },
+        "fills.zodiacBand": {
+          "cellSize": {
+            "value": 4,
+            "unit": "px"
+          },
+          "dotSize": {
+            "value": 1,
+            "unit": "px"
+          },
+          "fillPattern": "stipple",
+          "opacity": 0.28
+        },
+        "houses.inner.cusp": {
+          "dashGap": {
+            "value": 2.25,
+            "unit": "px"
+          },
+          "dashLength": {
+            "value": 1,
+            "unit": "px"
+          },
+          "opacity": 1.0,
+          "strokeStyle": "dotted",
+          "strokeWidth": {
+            "value": 1,
+            "unit": "px"
+          }
+        },
+        "houses.outer.cusp": {
+          "dashGap": {
+            "value": 2.25,
+            "unit": "px"
+          },
+          "dashLength": {
+            "value": 1,
+            "unit": "px"
+          },
+          "opacity": 1.0,
+          "strokeStyle": "dotted",
+          "strokeWidth": {
+            "value": 1,
+            "unit": "px"
+          }
+        },
+        "rings.aspectBoundary": {
+          "dashGap": {
+            "value": 2.25,
+            "unit": "px"
+          },
+          "dashLength": {
+            "value": 1,
+            "unit": "px"
+          },
+          "opacity": 0.88,
+          "strokeStyle": "dotted",
+          "strokeWidth": {
+            "value": 1,
+            "unit": "px"
+          }
+        },
+        "rings.base": {
+          "strokeWidth": {
+            "value": 1,
+            "unit": "px"
+          }
+        },
+        "rings.houseBoundary": {
+          "strokeWidth": {
+            "value": 1,
+            "unit": "px"
+          }
+        },
+        "rings.outerMaximum": {
+          "strokeWidth": {
+            "value": 1.25,
+            "unit": "px"
+          }
+        },
+        "rings.zodiacInner": {
+          "strokeWidth": {
+            "value": 1,
+            "unit": "px"
+          }
+        },
+        "rings.zodiacOuter": {
+          "strokeWidth": {
+            "value": 1,
+            "unit": "px"
+          }
+        },
+        "zodiac.spoke": {
+          "dashGap": {
+            "value": 2.25,
+            "unit": "px"
+          },
+          "dashLength": {
+            "value": 1,
+            "unit": "px"
+          },
+          "opacity": 0.88,
+          "strokeStyle": "dotted",
+          "strokeWidth": {
+            "value": 1,
+            "unit": "px"
+          }
+        }
+      },
+      "variants": {
+        "classic": {
+          "fills.centerField": {
+            "dotSize": {
+              "value": 1.038,
+              "unit": "px"
+            }
+          },
+          "fills.decanBand": {
+            "dotSize": {
+              "value": 0.92,
+              "unit": "px"
+            }
+          },
+          "fills.termBand": {
+            "dotSize": {
+              "value": 0.92,
+              "unit": "px"
+            }
+          },
+          "fills.zodiacBand": {
+            "dotSize": {
+              "value": 1.241,
+              "unit": "px"
+            }
+          }
+        },
+        "compact": {
+          "fills.centerField": {
+            "angle": 3,
+            "cellSize": {
+              "value": 1.5,
+              "unit": "px"
+            },
+            "density": 30,
+            "dotSize": {
+              "value": 0.489,
+              "unit": "px"
+            },
+            "fillPattern": "bayer2",
+            "opacity": 0.62,
+            "seed": 26
+          },
+          "fills.decanBand": {
+            "dotSize": {
+              "value": 1.04,
+              "unit": "px"
+            }
+          },
+          "fills.subdivisionBand": {
+            "cellSize": {
+              "value": 1.5,
+              "unit": "px"
+            },
+            "dotSize": {
+              "value": 1,
+              "unit": "px"
+            }
+          },
+          "fills.termBand": {
+            "dotSize": {
+              "value": 1.04,
+              "unit": "px"
+            }
+          },
+          "fills.zodiacBand": {
+            "cellSize": {
+              "value": 1,
+              "unit": "px"
+            },
+            "density": 13,
+            "dotSize": {
+              "value": 0.559,
+              "unit": "px"
+            },
+            "fillPattern": "blueNoise",
+            "opacity": 0.39
+          },
+          "subdivisions.decan.boundary": {
+            "strokeWidth": {
+              "value": 1.75,
+              "unit": "px"
+            }
+          }
+        },
+        "anglo": {
+          "bodies.inner.glyph": {
+            "tracking": {
+              "value": 2.1,
+              "unit": "px"
+            }
+          },
+          "fills.centerField": {
+            "cellSize": {
+              "value": 2,
+              "unit": "px"
+            },
+            "dotSize": {
+              "value": 1.531,
+              "unit": "px"
+            },
+            "gradientDirection": "sun",
+            "gradientType": "none",
+            "maskDirection": "sun",
+            "textureMask": "crescent"
+          },
+          "fills.chartField": {
+            "angle": 35,
+            "density": 64,
+            "fillPattern": "none",
+            "gradientDirection": "sun",
+            "gradientType": "none"
+          },
+          "fills.decanBand": {
+            "dotSize": {
+              "value": 0.92,
+              "unit": "px"
+            }
+          },
+          "fills.glyphField": {
+            "backgroundColor": {
+              "colorSpace": "srgb",
+              "components": [
+                64,
+                74,
+                115
+              ],
+              "alpha": 1.0
+            },
+            "cellSize": {
+              "value": 1.5,
+              "unit": "px"
+            },
+            "density": 90,
+            "dotSize": {
+              "value": 1.065,
+              "unit": "px"
+            },
+            "fillPattern": "blueNoise",
+            "maskAmount": 72,
+            "maskDirection": "sun",
+            "textureMask": "crescent"
+          },
+          "fills.houseField": {
+            "backgroundColor": {
+              "colorSpace": "srgb",
+              "components": [
+                64,
+                74,
+                115
+              ],
+              "alpha": 1.0
+            },
+            "cellSize": {
+              "value": 1.5,
+              "unit": "px"
+            },
+            "density": 90,
+            "dotSize": {
+              "value": 1.065,
+              "unit": "px"
+            },
+            "fillPattern": "blueNoise",
+            "maskAmount": 72,
+            "maskDirection": "sun",
+            "textureMask": "crescent"
+          },
+          "fills.subdivisionBand": {
+            "backgroundColor": {
+              "colorSpace": "srgb",
+              "components": [
+                247,
+                129,
+                128
+              ],
+              "alpha": 1.0
+            },
+            "fillPattern": "stipple",
+            "opacity": 0.12
+          },
+          "fills.termBand": {
+            "dotSize": {
+              "value": 0.92,
+              "unit": "px"
+            }
+          },
+          "fills.zodiacBand": {
+            "cellSize": {
+              "value": 1.5,
+              "unit": "px"
+            },
+            "dotSize": {
+              "value": 0.478,
+              "unit": "px"
+            },
+            "fillPattern": "bayer4",
+            "opacity": 1.0
+          },
+          "rings.zodiacInner": {
+            "strokeWidth": {
+              "value": 0.65,
+              "unit": "px"
+            }
+          },
+          "subdivisions.decan.glyph": {
+            "fontSize": {
+              "value": 7.9,
+              "unit": "px"
+            }
+          },
+          "subdivisions.term.boundary": {
+            "strokeWidth": {
+              "value": 1.25,
+              "unit": "px"
+            }
+          },
+          "zodiac.signGlyph": {
+            "fontSize": {
+              "value": 17.6,
+              "unit": "px"
+            }
+          }
+        },
+        "houses": {
+          "fills.centerField": {
+            "dotSize": {
+              "value": 1.038,
+              "unit": "px"
+            }
+          },
+          "fills.decanBand": {
+            "dotSize": {
+              "value": 0.92,
+              "unit": "px"
+            }
+          },
+          "fills.termBand": {
+            "dotSize": {
+              "value": 0.92,
+              "unit": "px"
+            }
+          },
+          "fills.zodiacBand": {
+            "dotSize": {
+              "value": 1.241,
+              "unit": "px"
+            }
+          }
+        },
+        "cusps": {
+          "fills.centerField": {
+            "cellSize": {
+              "value": 1.5,
+              "unit": "px"
+            },
+            "density": 96,
+            "dotSize": {
+              "value": 1,
+              "unit": "px"
+            },
+            "fillPattern": "none"
+          },
+          "fills.decanBand": {
+            "dotSize": {
+              "value": 0.92,
+              "unit": "px"
+            }
+          },
+          "fills.termBand": {
+            "dotSize": {
+              "value": 0.92,
+              "unit": "px"
+            }
+          },
+          "fills.zodiacBand": {
+            "dotSize": {
+              "value": 1.241,
+              "unit": "px"
+            }
+          }
+        }
       }
     },
-    "wheelVisibility": {
-      "anglo": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": true,
-        "decans": true,
-        "degree": true,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": true,
-        "zodiac": true
+    "appAuthoringOverrides": {},
+    "wheelPresetRefs": {},
+    "wheelGeometry": {
+      "schemaVersion": 1,
+      "layout": "anglo",
+      "designs": {
+        "anglo": {
+          "overrides": {
+            "authoring.wheel.anglo.canvas.chart.scale": 0.942016,
+            "authoring.wheel.anglo.rings.angloCuspOuter.radius": 321.4,
+            "authoring.wheel.anglo.rings.base.radius": 190.6,
+            "authoring.wheel.anglo.rings.houseBoundary.radius": 211,
+            "authoring.wheel.anglo.rings.innerBoundary.radius": 299.1,
+            "authoring.wheel.anglo.rings.term.radius": 335.1,
+            "authoring.wheel.anglo.rings.zodiacInner.radius": 348.1,
+            "authoring.wheel.anglo.rings.zodiacOuter.radius": 379.1
+          },
+          "composition": {
+            "schemaVersion": 1,
+            "customized": false,
+            "projection": "zodiac",
+            "rings": [
+              {
+                "instanceId": "anglo-outerHouses",
+                "archetypeId": "outerHouses",
+                "enabled": true,
+                "chartRole": "outer"
+              },
+              {
+                "instanceId": "anglo-outerBodies",
+                "archetypeId": "outerBodies",
+                "enabled": true,
+                "chartRole": "outer"
+              },
+              {
+                "instanceId": "anglo-zodiac",
+                "archetypeId": "zodiac",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "anglo-degree",
+                "archetypeId": "degree",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "anglo-terms",
+                "archetypeId": "terms",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "anglo-decans",
+                "archetypeId": "decans",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "anglo-cuspRuler",
+                "archetypeId": "cuspRuler",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "anglo-cuspLabels",
+                "archetypeId": "cuspLabels",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "anglo-bodies",
+                "archetypeId": "bodies",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "anglo-houses",
+                "archetypeId": "houses",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "anglo-hub",
+                "archetypeId": "hub",
+                "enabled": true,
+                "chartRole": "primary"
+              }
+            ]
+          }
+        },
+        "classic": {
+          "overrides": {},
+          "composition": {
+            "schemaVersion": 1,
+            "customized": false,
+            "projection": "zodiac",
+            "rings": [
+              {
+                "instanceId": "classic-outerHouses",
+                "archetypeId": "outerHouses",
+                "enabled": true,
+                "chartRole": "outer"
+              },
+              {
+                "instanceId": "classic-outerBodies",
+                "archetypeId": "outerBodies",
+                "enabled": true,
+                "chartRole": "outer"
+              },
+              {
+                "instanceId": "classic-zodiac",
+                "archetypeId": "zodiac",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "classic-degree",
+                "archetypeId": "degree",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "classic-terms",
+                "archetypeId": "terms",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "classic-decans",
+                "archetypeId": "decans",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "classic-bodies",
+                "archetypeId": "bodies",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "classic-aspects",
+                "archetypeId": "aspects",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "classic-houses",
+                "archetypeId": "houses",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "classic-hub",
+                "archetypeId": "hub",
+                "enabled": true,
+                "chartRole": "primary"
+              }
+            ]
+          }
+        },
+        "compact": {
+          "overrides": {},
+          "composition": {
+            "schemaVersion": 1,
+            "customized": false,
+            "projection": "zodiac",
+            "rings": [
+              {
+                "instanceId": "compact-outerHouses",
+                "archetypeId": "outerHouses",
+                "enabled": true,
+                "chartRole": "outer"
+              },
+              {
+                "instanceId": "compact-outerBodies",
+                "archetypeId": "outerBodies",
+                "enabled": true,
+                "chartRole": "outer"
+              },
+              {
+                "instanceId": "compact-zodiac",
+                "archetypeId": "zodiac",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "compact-degree",
+                "archetypeId": "degree",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "compact-terms",
+                "archetypeId": "terms",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "compact-decans",
+                "archetypeId": "decans",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "compact-bodies",
+                "archetypeId": "bodies",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "compact-aspects",
+                "archetypeId": "aspects",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "compact-houses",
+                "archetypeId": "houses",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "compact-hub",
+                "archetypeId": "hub",
+                "enabled": true,
+                "chartRole": "primary"
+              }
+            ]
+          }
+        },
+        "cusps": {
+          "overrides": {},
+          "composition": {
+            "schemaVersion": 1,
+            "customized": false,
+            "projection": "zodiac",
+            "rings": [
+              {
+                "instanceId": "cusps-outerHouses",
+                "archetypeId": "outerHouses",
+                "enabled": true,
+                "chartRole": "outer"
+              },
+              {
+                "instanceId": "cusps-outerBodies",
+                "archetypeId": "outerBodies",
+                "enabled": true,
+                "chartRole": "outer"
+              },
+              {
+                "instanceId": "cusps-zodiac",
+                "archetypeId": "zodiac",
+                "enabled": false,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "cusps-degree",
+                "archetypeId": "degree",
+                "enabled": false,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "cusps-terms",
+                "archetypeId": "terms",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "cusps-decans",
+                "archetypeId": "decans",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "cusps-cuspRuler",
+                "archetypeId": "cuspRuler",
+                "enabled": false,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "cusps-cuspLabels",
+                "archetypeId": "cuspLabels",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "cusps-bodies",
+                "archetypeId": "bodies",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "cusps-houses",
+                "archetypeId": "houses",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "cusps-hub",
+                "archetypeId": "hub",
+                "enabled": true,
+                "chartRole": "primary"
+              }
+            ]
+          }
+        },
+        "houses": {
+          "overrides": {},
+          "composition": {
+            "schemaVersion": 1,
+            "customized": false,
+            "projection": "houses",
+            "rings": [
+              {
+                "instanceId": "houses-outerHouses",
+                "archetypeId": "outerHouses",
+                "enabled": true,
+                "chartRole": "outer"
+              },
+              {
+                "instanceId": "houses-outerBodies",
+                "archetypeId": "outerBodies",
+                "enabled": true,
+                "chartRole": "outer"
+              },
+              {
+                "instanceId": "houses-zodiac",
+                "archetypeId": "zodiac",
+                "enabled": false,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "houses-degree",
+                "archetypeId": "degree",
+                "enabled": false,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "houses-terms",
+                "archetypeId": "terms",
+                "enabled": false,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "houses-decans",
+                "archetypeId": "decans",
+                "enabled": false,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "houses-cuspRuler",
+                "archetypeId": "cuspRuler",
+                "enabled": false,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "houses-cuspLabels",
+                "archetypeId": "cuspLabels",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "houses-bodies",
+                "archetypeId": "bodies",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "houses-houses",
+                "archetypeId": "houses",
+                "enabled": true,
+                "chartRole": "primary"
+              },
+              {
+                "instanceId": "houses-hub",
+                "archetypeId": "hub",
+                "enabled": true,
+                "chartRole": "primary"
+              }
+            ]
+          }
+        }
       },
-      "classic": {
-        "aspects": true,
-        "bodies": true,
-        "decans": true,
-        "degree": true,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": true,
-        "zodiac": true
-      },
-      "compact": {
-        "aspects": true,
-        "bodies": true,
-        "decans": true,
-        "degree": true,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": true,
-        "zodiac": true
-      },
-      "cusps": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": false,
-        "decans": true,
-        "degree": false,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": true,
-        "zodiac": false
-      },
-      "houses": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": false,
-        "decans": false,
-        "degree": false,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": false,
-        "zodiac": false
-      }
+      "ringsOwnOnOff": true
     },
-    "contentHash": "e8c81c19e7a3b8e9"
+    "contentHash": "c2fa7ef4534ead01"
   },
   "Starved Rock": {
     "kind": "aries.style-profile",
@@ -5295,6 +6909,7 @@
       "renderer.astrolabe.metric.starFaintOpacity": 0.45
     },
     "authoringOverrides": {
+      "authoring.wheel.anglo.bodies.outer.glyph.fontSize": 25,
       "authoring.wheel.cusps.angles.inner.arrowhead.arrowSize": 100,
       "authoring.wheel.cusps.angles.inner.arrowhead.lineCap": "round",
       "authoring.wheel.cusps.angles.inner.arrowhead.strokeWidth": 3,
@@ -5355,7 +6970,14 @@
       "variants": {
         "classic": {},
         "compact": {},
-        "anglo": {},
+        "anglo": {
+          "bodies.outer.glyph": {
+            "fontSize": {
+              "value": 25,
+              "unit": "px"
+            }
+          }
+        },
         "houses": {},
         "cusps": {
           "angles.inner.arrowhead": {
@@ -5446,10 +7068,15 @@
     "wheelPresetRefs": {},
     "wheelGeometry": {
       "schemaVersion": 1,
-      "layout": "cusps",
+      "layout": "anglo",
       "designs": {
         "anglo": {
-          "overrides": {},
+          "overrides": {
+            "authoring.wheel.anglo.canvas.chart.radiusPriority": "baseRing",
+            "authoring.wheel.anglo.canvas.chart.recipeVersion": 1,
+            "authoring.wheel.anglo.rings.base.radius": 149.516,
+            "authoring.wheel.anglo.rings.base.radiusAuthored": true
+          },
           "composition": {
             "schemaVersion": 1,
             "customized": false,
@@ -5476,13 +7103,13 @@
               {
                 "instanceId": "anglo-degree",
                 "archetypeId": "degree",
-                "enabled": true,
+                "enabled": false,
                 "chartRole": "primary"
               },
               {
                 "instanceId": "anglo-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -5522,6 +7149,21 @@
                 "chartRole": "primary"
               }
             ]
+          },
+          "appearance": {
+            "authoring.wheel.anglo.houses.inner.cusp.color": "{chart.color.frame}",
+            "authoring.wheel.anglo.houses.inner.cusp.opacity": 79,
+            "authoring.wheel.anglo.houses.inner.cusp.strokeStyle": "dotted",
+            "authoring.wheel.anglo.houses.inner.cusp.strokeWidth": 0.5,
+            "authoring.wheel.anglo.houses.inner.label.color": "{chart.color.houses}",
+            "authoring.wheel.anglo.houses.inner.label.fontSize": 9.5,
+            "authoring.wheel.anglo.houses.inner.label.fontWeight": 300,
+            "authoring.wheel.anglo.rings.houseBoundary.color": [
+              220,
+              220,
+              221,
+              0.0
+            ]
           }
         },
         "classic": {
@@ -5558,7 +7200,7 @@
               {
                 "instanceId": "classic-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -5628,7 +7270,7 @@
               {
                 "instanceId": "compact-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -5665,7 +7307,9 @@
           }
         },
         "cusps": {
-          "overrides": {},
+          "overrides": {
+            "wheel.presentation": "vintage-magazine"
+          },
           "composition": {
             "schemaVersion": 1,
             "customized": false,
@@ -5698,7 +7342,7 @@
               {
                 "instanceId": "cusps-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -5816,74 +7460,10 @@
             ]
           }
         }
-      }
+      },
+      "ringsOwnOnOff": true
     },
-    "wheelVisibility": {
-      "anglo": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": true,
-        "decans": false,
-        "degree": true,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": false,
-        "zodiac": true
-      },
-      "classic": {
-        "aspects": true,
-        "bodies": true,
-        "decans": false,
-        "degree": true,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": false,
-        "zodiac": true
-      },
-      "compact": {
-        "aspects": true,
-        "bodies": true,
-        "decans": false,
-        "degree": true,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": false,
-        "zodiac": true
-      },
-      "cusps": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": false,
-        "decans": false,
-        "degree": false,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": false,
-        "zodiac": false
-      },
-      "houses": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": false,
-        "decans": false,
-        "degree": false,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": false,
-        "zodiac": false
-      }
-    },
-    "contentHash": "7869cd11c42b76c8"
+    "contentHash": "f702748695146abb"
   },
   "Taurus": {
     "kind": "aries.style-profile",
@@ -5899,7 +7479,7 @@
         36,
         40
       ],
-      "app.type.familyUi": "system-ui, sans-serif",
+      "app.type.familyUi": "'Hershey Simplex', 'FreeSans', ui-sans-serif, system-ui, sans-serif",
       "renderer.astrolabe.color.almucantar": [
         141,
         153,
@@ -6070,13 +7650,13 @@
               {
                 "instanceId": "anglo-degree",
                 "archetypeId": "degree",
-                "enabled": true,
+                "enabled": false,
                 "chartRole": "primary"
               },
               {
                 "instanceId": "anglo-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -6106,7 +7686,7 @@
               {
                 "instanceId": "anglo-houses",
                 "archetypeId": "houses",
-                "enabled": true,
+                "enabled": false,
                 "chartRole": "primary"
               },
               {
@@ -6152,7 +7732,7 @@
               {
                 "instanceId": "classic-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -6176,7 +7756,7 @@
               {
                 "instanceId": "classic-houses",
                 "archetypeId": "houses",
-                "enabled": true,
+                "enabled": false,
                 "chartRole": "primary"
               },
               {
@@ -6222,7 +7802,7 @@
               {
                 "instanceId": "compact-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -6246,7 +7826,7 @@
               {
                 "instanceId": "compact-houses",
                 "archetypeId": "houses",
-                "enabled": true,
+                "enabled": false,
                 "chartRole": "primary"
               },
               {
@@ -6292,7 +7872,7 @@
               {
                 "instanceId": "cusps-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -6322,7 +7902,7 @@
               {
                 "instanceId": "cusps-houses",
                 "archetypeId": "houses",
-                "enabled": true,
+                "enabled": false,
                 "chartRole": "primary"
               },
               {
@@ -6398,7 +7978,7 @@
               {
                 "instanceId": "houses-houses",
                 "archetypeId": "houses",
-                "enabled": true,
+                "enabled": false,
                 "chartRole": "primary"
               },
               {
@@ -6410,74 +7990,10 @@
             ]
           }
         }
-      }
+      },
+      "ringsOwnOnOff": true
     },
-    "wheelVisibility": {
-      "anglo": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": true,
-        "decans": false,
-        "degree": false,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": true,
-        "zodiac": true
-      },
-      "classic": {
-        "aspects": true,
-        "bodies": true,
-        "decans": false,
-        "degree": true,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": true,
-        "zodiac": true
-      },
-      "compact": {
-        "aspects": true,
-        "bodies": true,
-        "decans": false,
-        "degree": true,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": true,
-        "zodiac": true
-      },
-      "cusps": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": false,
-        "decans": false,
-        "degree": false,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": true,
-        "zodiac": false
-      },
-      "houses": {
-        "bodies": true,
-        "cuspLabels": true,
-        "cuspRuler": false,
-        "decans": false,
-        "degree": false,
-        "houses": true,
-        "hub": true,
-        "outerBodies": true,
-        "outerHouses": true,
-        "terms": false,
-        "zodiac": false
-      }
-    },
-    "contentHash": "3419ef80796274ad"
+    "contentHash": "1db0134e7fbaae90"
   },
   "Daylight": {
     "kind": "aries.style-profile",
@@ -6741,13 +8257,13 @@
               {
                 "instanceId": "anglo-degree",
                 "archetypeId": "degree",
-                "enabled": true,
+                "enabled": false,
                 "chartRole": "primary"
               },
               {
                 "instanceId": "anglo-terms",
                 "archetypeId": "terms",
-                "enabled": false,
+                "enabled": true,
                 "chartRole": "primary"
               },
               {
@@ -7084,8 +8600,9 @@
             ]
           }
         }
-      }
+      },
+      "ringsOwnOnOff": true
     },
-    "contentHash": "2b4cf96baba458d9"
+    "contentHash": "521185433b54acd9"
   }
 }

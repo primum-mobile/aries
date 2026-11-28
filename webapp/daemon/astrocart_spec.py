@@ -38,6 +38,7 @@ import fortune
 import houses
 import planets
 import mtexts
+import untimed_chart
 import util
 from antiscia import Antiscia, Antiscion
 
@@ -942,11 +943,94 @@ class CapabilityCell:
         if not self.supported:
             # The English explanation is an internal capability-audit detail.
             # Served UI contracts expose a stable localization key instead.
-            payload["reasonKey"] = "astrocart.capability.unsupported"
+            payload["reasonKey"] = _reason_key(
+                self.reason, "astrocart.capability.unsupported"
+            )
         return payload
 
 
-def _family_capabilities(family: str) -> tuple[CapabilityCell, ...]:
+# "Birth time unknown" (untimed_chart.py). Astrocartography is clock-bound:
+# the natal lines, parans, zenith, local space and aspect-to-angle geometry all
+# read the radix moment on the turning Earth, and the
+# progressed/directed actors inherit the untimed radix. Geodetic lines map
+# ecliptic longitude onto the Earth with no clock, so their angular-line role
+# stays; the standard and local-space modes are gated by mode below. A transit
+# layer is its own timed moment and stays.
+UNTIMED_REASON_KEY = untimed_chart.UNAVAILABLE_KEY
+_UNTIMED_CLOCK_ROLES = (
+    ROLE_PARAN_PARTICIPANT,
+    ROLE_ASPECT_TO_ANGLE_SOURCE,
+    ROLE_LOCAL_SPACE_TRUE_RAY,
+    ROLE_LOCAL_SPACE_RECIPROCAL_RAY,
+    ROLE_ZENITH,
+    ROLE_SECONDARY_PROGRESSION_ACTOR,
+    ROLE_MINOR_PROGRESSION_ACTOR,
+    ROLE_TERTIARY_PROGRESSION_ACTOR,
+    ROLE_SOLAR_ARC_ACTOR,
+)
+# ACG point families that are the untimed chart's angles or Lots, mapped to
+# the untimed_chart point family that decides them.
+_UNTIMED_POINT_FAMILIES = {
+    FAMILY_ANGLE: "asc",
+    FAMILY_VERTEX: "vertex",
+    FAMILY_FORTUNE: "fortune",
+    FAMILY_CONFIGURED_LOT: "lot",
+}
+# Outer projections (antiscia, dodecatemoria) of an angle or Lot source.
+_UNTIMED_PROJECTION_SOURCES = {"angleSource": "asc", "fortune": "fortune"}
+_UNTIMED_MODES = (MODE_STANDARD, MODE_LOCAL_SPACE)
+
+
+def _reason_key(reason: str | None, default: str) -> str:
+    return UNTIMED_REASON_KEY if reason == untimed_chart.UNSUPPORTED_REASON else default
+
+
+def mode_unsupported_reason(chart_obj: Any, mode: str) -> str | None:
+    """Why *mode* cannot be drawn for *chart_obj*, else None."""
+    if mode not in _UNTIMED_MODES:
+        return None
+    return untimed_chart.technique_unsupported_reason(chart_obj, "astrocartography")
+
+
+def dynamic_technique_unsupported_reason(chart_obj: Any, technique: str) -> str | None:
+    """Why a dynamic layer *technique* is inert for *chart_obj*, else None.
+
+    Progressions and solar arc inherit an untimed radix; Lewis CCG reads the
+    natal angles. Transits keep their own moment.
+    """
+    if technique == TECHNIQUE_TRANSIT:
+        return None
+    return untimed_chart.technique_unsupported_reason(chart_obj, "astrocartography")
+
+
+def untimed_unavailable_payload(chart_obj: Any) -> dict[str, Any] | None:
+    """The map-level unavailable block for an untimed chart, else None."""
+    reason = untimed_chart.technique_unsupported_reason(chart_obj, "astrocartography")
+    if reason is None:
+        return None
+    return {
+        "reason": reason,
+        "reasonKey": UNTIMED_REASON_KEY,
+        "modes": list(_UNTIMED_MODES),
+        "dynamicTechniques": [
+            technique for technique in DYNAMIC_TECHNIQUES
+            if technique != TECHNIQUE_TRANSIT
+        ],
+    }
+
+
+def _untimed_point_reason(chart_obj: Any, record: AstrocartPointRecord) -> str | None:
+    family = _UNTIMED_POINT_FAMILIES.get(record.family)
+    if family is None:
+        family = _UNTIMED_PROJECTION_SOURCES.get(
+            str(record.motion_reference.get("sourceKind") or "")
+        )
+    if family is None:
+        return None
+    return untimed_chart.point_unsupported_reason(chart_obj, family)
+
+
+def _family_capabilities(family: str, *, untimed: bool = False) -> tuple[CapabilityCell, ...]:
     unsupported: dict[str, str] = {}
     if family in (FAMILY_STANDARD_BODY, FAMILY_CHIRON, FAMILY_LOGICAL_NODE):
         pass
@@ -997,6 +1081,9 @@ def _family_capabilities(family: str) -> tuple[CapabilityCell, ...]:
         unsupported = {role: unsupported_reason for role in ALL_ROLES}
     else:
         raise ValueError(f"Unknown ACG point family: {family!r}")
+    if untimed:
+        for role in _UNTIMED_CLOCK_ROLES:
+            unsupported.setdefault(role, untimed_chart.UNSUPPORTED_REASON)
 
     return tuple(
         CapabilityCell(
@@ -1181,7 +1268,9 @@ class FamilyAvailability:
             "activeOuterRing": self.active_outer_ring,
         }
         if not self.supported:
-            payload["reasonKey"] = "astrocart.family.unsupported"
+            payload["reasonKey"] = _reason_key(
+                self.reason, "astrocart.family.unsupported"
+            )
         return payload
 
 
@@ -2304,6 +2393,15 @@ def build_point_catalog(
             active_outer_family,
         )
     )
+    untimed = untimed_chart.is_untimed(chart_obj)
+    if untimed:
+        # Omit the untimed chart's angles and Lots (and their projections);
+        # every other point loses its clock-bound roles.
+        records = [
+            replace(record, capabilities=_family_capabilities(record.family, untimed=True))
+            for record in records
+            if _untimed_point_reason(chart_obj, record) is None
+        ]
     record_families = {record.family for record in records}
 
     unavailable_reason = {
@@ -2324,6 +2422,12 @@ def build_point_catalog(
         FAMILY_OUTER_DODECATEMORIA: "no_dodecatemoria_resolver",
         FAMILY_OUTER_HYBRID_HIT: "no_hybrid_hit_resolver",
     }
+    if untimed:
+        for family, untimed_family in _UNTIMED_POINT_FAMILIES.items():
+            unavailable_reason[family] = (
+                untimed_chart.point_unsupported_reason(chart_obj, untimed_family)
+                or unavailable_reason[family]
+            )
     availability = tuple(
         FamilyAvailability(
             family=family,

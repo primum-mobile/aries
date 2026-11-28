@@ -19,7 +19,7 @@ import { getDocumentSnapshot } from "@/lib/chart/document-snapshot-cache";
 import type { ChartRenderSnapshot, SideBySideView } from "@/lib/chart/types";
 import type { WheelVerticalAlignment } from "@/lib/chart/outer-glyph-lane";
 import { perfNow, recordChartPerf } from "@/lib/chart/perf";
-import { createSplitPeerRefreshGate, splitSnapshotForDocument } from "@/lib/chart/side-by-side-refresh";
+import { createSplitPeerRefreshGate, splitHiddenCornerEdge, splitPaneViewLabelKey, splitSnapshotForDocument } from "@/lib/chart/side-by-side-refresh";
 import { useT } from "@/lib/i18n/i18n";
 import { cn } from "@/lib/utils";
 import { applyImmediateWorkspaceCommandResult, useDaemonWorkspaceView } from "@/stores/daemon-workspace-adapter";
@@ -52,6 +52,7 @@ type Surface = ComponentType<{
   exportRegistrationEnabled?: boolean;
   appControlsEnabled?: boolean;
   wheelVerticalAlignment?: WheelVerticalAlignment;
+  hiddenCornerEdge?: "left" | "right" | null;
 }>;
 
 function isSplitSnapshot(snapshot: ChartRenderSnapshot | null | undefined, documentId: string | null, side: "left" | "right"): boolean {
@@ -61,12 +62,13 @@ function isSplitSnapshot(snapshot: ChartRenderSnapshot | null | undefined, docum
 }
 
 /** Each slot retains its last coherent paint while a different document loads. */
-const ChartSlot = memo(function ChartSlot({ documentId, side, active, current, revision, Surface }: {
+const ChartSlot = memo(function ChartSlot({ documentId, side, active, current, revision, hiddenCornerEdge, Surface }: {
   documentId: string | null;
   side: "left" | "right";
   active: boolean;
   current: ChartRenderSnapshot | null;
   revision: number;
+  hiddenCornerEdge: "left" | "right" | null;
   Surface: Surface;
 }) {
   const t = useT();
@@ -120,7 +122,7 @@ const ChartSlot = memo(function ChartSlot({ documentId, side, active, current, r
   return (
     <div className="relative h-full min-h-0" aria-busy={!ready}>
       {shown ? <div className={cn("h-full", (!active || !ready) && "pointer-events-none")}>
-        <Surface chart={shown} exportRegistrationEnabled={active && ready} wheelVerticalAlignment="upper" />
+        <Surface chart={shown} exportRegistrationEnabled={active && ready} wheelVerticalAlignment="upper" hiddenCornerEdge={hiddenCornerEdge} />
       </div> : null}
       {failed ? <div role="alert" className="absolute bottom-0 inset-x-0 p-2 text-sm text-destructive">{t("chartview.failed")}</div> : null}
     </div>
@@ -150,6 +152,8 @@ export function SideBySideCharts({ chart, view, Surface }: {
         const current = splitSnapshotForDocument(chart, documentId, side);
         const selected = choices.find((doc) => doc.id === documentId);
         const viewTitle = current?.document?.viewTitle;
+        const viewLabelKey = splitPaneViewLabelKey(current);
+        const hiddenCornerEdge = splitHiddenCornerEdge(view, side, current);
         return <section key={side} aria-label={t(`chartview.${side}`)} className="flex min-h-0 min-w-0 flex-col"
           onPointerDown={() => { if (!active) command({ side }); }}>
           <div className="flex shrink-0 justify-center px-[var(--aries-pane-header-padding-x)] py-[var(--aries-pane-header-compact-padding-y)]"
@@ -163,6 +167,7 @@ export function SideBySideCharts({ chart, view, Surface }: {
                 <span className="truncate">
                   {viewTitle ?? selected?.name ?? t("chartview.chooseChart")}
                   {!viewTitle && selected?.detail ? <span className="text-muted-foreground"> · {selected.detail}</span> : null}
+                  {viewLabelKey ? <span className="text-muted-foreground"> · {t(viewLabelKey)}</span> : null}
                 </span>
                 <ChevronDown aria-hidden="true" className="text-muted-foreground" />
               </DropdownMenuTrigger>
@@ -181,7 +186,7 @@ export function SideBySideCharts({ chart, view, Surface }: {
             </DropdownMenu>
           </div>
           <div className="relative min-h-0 flex-1">
-            <ChartSlot side={side} documentId={documentId} active={active} current={current} revision={view.revision} Surface={Surface} />
+            <ChartSlot side={side} documentId={documentId} active={active} current={current} revision={view.revision} hiddenCornerEdge={hiddenCornerEdge} Surface={Surface} />
             {active ? <div aria-hidden="true" className={styles.focusWash} /> : null}
           </div>
         </section>;

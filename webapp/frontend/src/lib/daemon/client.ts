@@ -21,6 +21,7 @@ import {
 import { resolveShellHost } from "@/lib/shell-host";
 import type { ChartStyleFontRef } from "@/lib/style-lab/authoring-schema";
 import type { LiveSurfaceRequest } from "@/lib/live-surfaces";
+import type { Tag } from "@/lib/tags";
 
 const DEFAULT_DAEMON_URL = "http://127.0.0.1:8765";
 const SAME_ORIGIN_DAEMON_URL = "same-origin";
@@ -1556,19 +1557,17 @@ export async function fetchChartList(
 }
 
 // ---------------------------------------------------------------------------
-// Chart editor (Personal Data) + JSONL collections.
-// POST /api/editor/build · GET /api/editor/resolve-place · POST /api/editor/save
-// · GET /api/collections. Oracle: personaldatadlg.py. The daemon
-// constructs charts on the canonical chartfile path; the form ships the
-// personaldatadlg apply() field set verbatim — never re-derives chart math here.
+// Chart editor + JSONL collections. The daemon builds charts on the canonical
+// chartfile path and decides each document's editor session; the form ships
+// field values and never derives chart math.
 // ---------------------------------------------------------------------------
 
-/** The editor field set — personaldatadlg's apply() values, DMS + radios form. */
+/** The editor field set: DMS + direction radios, zone fields, notes. */
 export type EditorFields = {
   id?: string;
   name?: string;
   male?: boolean | null;
-  type?: string; // "radix" | wx enum index
+  type?: string;
   year?: number;
   month?: number;
   day?: number;
@@ -1600,6 +1599,8 @@ export type EditorFields = {
   daylightSaving?: boolean;
   tzauto?: boolean;
   tzid?: string;
+  /** Birth time unknown: the record stores time_unknown and a placeholder clock. */
+  timeUnknown?: boolean;
   notes?: string;
 };
 
@@ -1647,6 +1648,8 @@ export type EditorDefaults = {
   tzauto: boolean;
   tzid: string;
   altitude: number;
+  /** Birth time unknown (record time_unknown). */
+  timeUnknown?: boolean;
   notes: string;
 };
 
@@ -1685,53 +1688,12 @@ export type EditorRecord = EditorDefaults & {
   male: boolean | null;
 };
 
-export type EditorLoadResult = { fields: EditorRecord; collection: string };
-
-/** Load an existing chart record (by name within a collection) into the editor's
- * form-field shape + its record id. `source` is a collection .jsonl path (the
- * radix doc's fpath); omit it for the default Hors source. The daemon resolves
- * the record the same way the open path does (export_chart_json.load_chart:
- * first record whose `name` matches), then maps it to form fields via the
- * canonical chartfile reversers — the skin never re-parses the record. */
-export async function fetchEditorRecord(
-  name: string,
-  source?: string,
-  signal?: AbortSignal,
-): Promise<EditorLoadResult> {
-  const search = new URLSearchParams({ name });
-  if (source) search.set("source", source);
-  const response = await daemonFetch(`${daemonBaseUrl()}/api/editor/load?${search.toString()}`, {
-    cache: "no-store",
-    signal,
-  });
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new Error(`editor load failed: ${response.status} ${detail}`);
-  }
-  return (await response.json()) as EditorLoadResult;
-}
-
-/** Load an OPEN radix document's current live chart into the editor form. This
- * is the dirty-safe path: it reads daemon session truth, not stale JSONL. */
-export async function fetchEditorRadixSeed(
-  docId: string,
-  signal?: AbortSignal,
-): Promise<EditorLoadResult> {
-  const search = new URLSearchParams({ docId });
-  const response = await daemonFetch(`${daemonBaseUrl()}/api/editor/radix-seed?${search.toString()}`, {
-    cache: "no-store",
-    signal,
-  });
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new Error(`editor radix seed failed: ${response.status} ${detail}`);
-  }
-  return (await response.json()) as EditorLoadResult;
-}
 
 export type EditorBuildResult = {
   record: Record<string, unknown>;
   snapshot: ChartRenderSnapshot;
+  /** Local clock the daemon cast an untimed chart at (options.untimedcast). */
+  castTime?: { hour: number; minute: number; second: number };
 };
 
 export type EditorTimezone = {
@@ -1883,80 +1845,67 @@ export async function editorSave(
   return (await response.json()) as EditorSaveResult;
 }
 
-// Session-cursor edit lane (morin.py:14821-14872). When `onData` would edit a
-// transit/SR/return/progression child's STEPPING ANCHOR rather than a stored
-// radix, the editor seeds from the cursor and writes back to the cursor chart
-// (re-derived through the canonical Binding -> Deriver -> Chart path) — it does
-// NOT save a .jsonl record.
+/** Which field groups an editor session can lock (greyed, ignored on apply). */
+export type EditorFieldGroup =
+  | "name" | "gender" | "type" | "time" | "calendar" | "zone" | "place" | "timeUnknown";
 
-/** Cursor-editor seed: the editor's form fields seeded from a document's live
- * stepping cursor, plus the lock-type flag + the stepping-anchor hint. For a
- * non-cursor document the daemon returns `{usesSessionCursor:false}` and the
- * skin takes the stored-radix CREATE/EDIT path. */
-export type EditorCursorSeed = {
-  usesSessionCursor: boolean;
-  fields?: EditorRecord;
-  lockChartType?: boolean;
-  timeContextHint?: string;
+/** What the editor edits for a document, decided by the daemon
+ * (GET /api/editor/session): the radix itself or the radix a tab belongs to,
+ * a tab's own moment and place, or a new saved event. Seed fields are on the
+ * chart's own clock. */
+export type EditorSession = {
+  lane: "radix" | "cursor" | "event-create";
+  /** The document the apply targets (a tab's owner radix on the radix lane). */
+  documentId: string;
+  fields: EditorRecord;
+  locked: EditorFieldGroup[];
+  /** Read-only moment line, e.g. the progressed chart's own time. */
+  caption?: { labelKey: string; time: string };
+  /** The bound collection of a radix document. */
+  collection?: string;
+  /** False when the form's moment is a target date, not the chart itself. */
+  preview?: boolean;
 };
 
-/** Ask the daemon whether editing `docId` edits its session cursor, and if so
- * the seed fields + lock/hint (GET /api/editor/cursor-seed). */
-export async function fetchEditorCursorSeed(
+async function editorJson<T>(response: Response, label: string): Promise<T> {
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new Error(`${label} failed: ${response.status} ${detail}`);
+  }
+  return (await response.json()) as T;
+}
+
+export async function fetchEditorSession(
   docId: string,
+  intent?: "new-event",
   signal?: AbortSignal,
-): Promise<EditorCursorSeed> {
+): Promise<EditorSession> {
   const search = new URLSearchParams({ docId });
-  const response = await daemonFetch(`${daemonBaseUrl()}/api/editor/cursor-seed?${search.toString()}`, {
+  if (intent) search.set("intent", intent);
+  const response = await daemonFetch(`${daemonBaseUrl()}/api/editor/session?${search.toString()}`, {
     cache: "no-store",
     signal,
   });
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new Error(`cursor-seed failed: ${response.status} ${detail}`);
-  }
-  return (await response.json()) as EditorCursorSeed;
+  return editorJson<EditorSession>(response, "editor session");
 }
 
-/** Apply edited fields back to a document's session-cursor chart
- * (POST /api/editor/apply-cursor). The daemon re-derives the cursor chart and
- * broadcasts session.changed + documents.changed; no .jsonl write happens. */
+/** Apply the form to the document's editor lane (POST /api/editor/apply).
+ * Locked and unchanged groups keep the chart's exact values; the daemon
+ * broadcasts the repaint. */
 export async function editorApply(
   docId: string,
   fields: EditorFields,
+  options: { intent?: "new-event"; eventId?: string } = {},
   signal?: AbortSignal,
-): Promise<{ ok: boolean; saved: boolean; name: string }> {
+): Promise<{ ok: boolean; lane: EditorSession["lane"]; changed?: EditorFieldGroup[] }> {
   const response = await daemonFetch(`${daemonBaseUrl()}/api/editor/apply`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     cache: "no-store",
-    body: JSON.stringify({ docId, fields }),
+    body: JSON.stringify({ docId, fields, intent: options.intent ?? "edit", eventId: options.eventId ?? null }),
     signal,
   });
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new Error(`editor apply failed: ${response.status} ${detail}`);
-  }
-  return (await response.json()) as { ok: boolean; saved: boolean; name: string };
-}
-
-export async function editorApplyCursor(
-  docId: string,
-  fields: EditorFields,
-  signal?: AbortSignal,
-): Promise<{ ok: boolean; docId: string }> {
-  const response = await daemonFetch(`${daemonBaseUrl()}/api/editor/apply-cursor`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    cache: "no-store",
-    body: JSON.stringify({ docId, fields }),
-    signal,
-  });
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new Error(`apply-cursor failed: ${response.status} ${detail}`);
-  }
-  return (await response.json()) as { ok: boolean; docId: string };
+  return editorJson(response, "editor apply");
 }
 
 export type ChartCollection = {
@@ -1964,6 +1913,8 @@ export type ChartCollection = {
   name: string;
   count: number;
   isDefault: boolean;
+  /** Containing collection; null or missing = top level. */
+  parentPath?: string | null;
 };
 
 export type ChartPickerRow = {
@@ -1986,6 +1937,8 @@ export type ChartPickerRow = {
   modified: string;
   lastOpened: string;
   recentRank: number;
+  /** Registry tags on this library chart; absent when it has none. */
+  tags?: Tag[];
 };
 
 export type ChartPickerRowsPayload = {
@@ -1993,7 +1946,23 @@ export type ChartPickerRowsPayload = {
   columns: string[];
   defaultSort: { column: keyof ChartPickerRow; ascending: boolean };
   rows: ChartPickerRow[];
+  tagCatalog?: Tag[];
+  catalogVersion?: number;
+  tagCounts?: Record<string, number>;
 };
+
+export type LibraryTagWrite = { tags: Record<string, Tag[]>; tagCatalog: Tag[]; catalogVersion: number };
+
+/** Add/remove registry tags (or create and add one) on library charts, by stable chart ID. */
+export async function setLibraryChartTags(
+  charts: Pick<ChartPickerRow, "source" | "chartId">[],
+  edit: { add?: string[]; remove?: string[]; name?: string },
+): Promise<LibraryTagWrite> {
+  return executeWorkspaceContextMenuAction("workspace.set_library_tags", {
+    charts: charts.map((row) => ({ source: row.source, chartId: row.chartId })),
+    add: edit.add ?? [], remove: edit.remove ?? [], ...(edit.name === undefined ? {} : { name: edit.name }),
+  }) as unknown as Promise<LibraryTagWrite>;
+}
 
 export type ImportKind = "hor_folder" | "jsonl" | "sfcht" | "aaf" | "zet" | "zeus" | "library";
 export type ExportKind = "auto" | "png" | "pdf";
@@ -2117,7 +2086,9 @@ export type ChartPickerWorkbenchState = ChartPickerSearchPayload & {
   view: "list" | "search";
   listSort: { column: keyof ChartPickerRow; ascending: boolean };
   collectionPaths: string[] | null;
+  expandedCollectionPaths: string[];
   collectionDrawerOpen: boolean;
+  tagDrawerOpen: boolean;
   searchSort: { column: "name" | "date" | "time" | "type" | "collection" | "place" | "matches"; ascending: boolean } | null;
   placementDrawerOpen: boolean;
   aspectDrawerOpen: boolean;
@@ -2289,6 +2260,7 @@ export async function moveChartPickerRowsToNewCollection(
 export async function createChartPickerCollection(
   name: string,
   signal?: AbortSignal,
+  parent: string | null = null,
 ): Promise<{
   ok: boolean;
   rows: ChartPickerRow[];
@@ -2296,7 +2268,20 @@ export async function createChartPickerCollection(
 }> {
   return workspacePost(
     "/api/chart-picker/collections/create",
-    { name },
+    parent ? { name, parent } : { name },
+    signal,
+  );
+}
+
+/** Nest `source` inside `parent` (null = top level); the daemon rejects self/cycles with 400. */
+export async function nestChartPickerCollection(
+  source: string,
+  parent: string | null,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; collections: ChartCollection[] }> {
+  return workspacePost(
+    "/api/chart-picker/collections/nest",
+    { source, parent },
     signal,
   );
 }
@@ -2381,6 +2366,8 @@ export type RenderedChartExportParams = {
   title?: string;
   documentId?: string;
   pageFormat?: PdfPageFormat;
+  /** Portrait unless the painted surface asks for a landscape page. */
+  pageOrientation?: "portrait" | "landscape";
 };
 
 export async function exportRenderedChart(
@@ -2884,6 +2871,8 @@ export type CircumambulationSignificatorItem = {
 
 export type DirectionsMeta = {
   title: string;
+  /** Machine reason the list is unavailable (untimed: "birth_time_unknown"). */
+  unavailable?: string;
   columns: string[]; // [MZ, Prom, DC, Sig, Arc, Date] — wx labels verbatim
   system: string;
   key: string; // localized key name only (Naibod, Ptolemy, …); no rate suffix to parse
@@ -3278,6 +3267,8 @@ export type CircumambulationPayload = {
   name: string;
   meta: {
     title: string;
+    /** Machine reason the list is unavailable (untimed: "birth_time_unknown"). */
+    unavailable?: string;
     useExactOa: boolean;
     /** Localized PD system name (header metadata, as in the PD list header). */
     system?: string;
@@ -3359,6 +3350,11 @@ export type TimedChartSourceContext = {
   symbolicEventJd: number | null;
 };
 export type EclipseChartMomentMode = "exact_conjunction" | "eclipse_maximum";
+
+export type EphemerisChartNames = {
+  stations: Record<string, Partial<Record<"SR" | "SD", string>>>;
+  lunations: { new: string; full: string };
+};
 
 export async function openDirectionsTimedChart(
   directionsDocumentId: string,
@@ -3508,9 +3504,14 @@ export type TransitSearchAspect = {
 export type TransitSearchTechnique = {
   id: string;
   label: string;
+  /** Clock-bound technique off for an untimed radix (untimed_chart). */
+  unavailable?: boolean;
+  reason?: string;
+  reasonKey?: string;
 };
 
 export type TransitSearchPresets = {
+  transitCalendar: string[];
   aspects: {
     all: string[];
     standard: string[];
@@ -4125,6 +4126,8 @@ export type AstrolabePdEvent = {
 };
 
 export type AstrolabeProjection = "stereographic" | "polarEquidistant";
+/** Miller presents the full-sphere polar geometry in horizontal coordinates. */
+export type AstrolabeViewProjection = AstrolabeProjection | "miller";
 
 /** One term or decan of the active set, in chart-zodiac degrees. Points are
  * projected by the daemon; polar boundaries carry the ecliptic's unit tangent. */
@@ -4146,6 +4149,8 @@ export type AstrolabeZodiacDivisions = {
   decans: AstrolabeZodiacDivision[];
   /** Chart wheel's subdivision ink: ruler colours, else the sign colour. */
   inheritPlanetColors?: boolean;
+  /** Each ruler's ink at the chart's moment, by planet id (every entry repeats it). */
+  rulers?: Record<string, { color: string; colorRole?: string | null }>;
 };
 
 export type AstrolabePdCapability = { supported: boolean; reason?: string };
@@ -4311,8 +4316,15 @@ export type AstrolabeGeometry = {
   // reaching a house cusp line, the horizon or the meridian.
   contactOrbDeg?: number;
   contacts?: AstrolabeContact[];
+  /** Every rete contact at its exact arc: a rete drag lights them locally. */
+  contactArcs?: AstrolabeContactArc[];
   // Atmospheric view (DEFAULT): filled plate with sun-altitude-driven sky/ground.
-  atmospheric: { sunAltitude: number; sunAzimuth: number; sky: string; ground: string };
+  atmospheric: AstrolabeAtmospheric;
+  /** A chart-time key step's plate: `atmospheric` one further identical step
+   * ahead (astrolabe-rete-facts.ts; not part of the plate's match). */
+  nextAtmospheric?: AstrolabeAtmospheric;
+  /** The sky across one turn of the rete from this arc (a rete drag's preview). */
+  atmosphericTurn?: AstrolabeAtmosphericTurn;
   // Equator / Horizon / Ecliptic text anchors (astrolabechart.py:1007-1032).
   circleLabels: {
     equator: AstrolabePoint & { color: string };
@@ -4326,12 +4338,27 @@ export type AstrolabeGeometry = {
     glyphs: Array<{ sign: number; glyph: string; x: number; y: number; color: string; colorRole?: string | null }>;
   };
   zodiacDivisions?: AstrolabeZodiacDivisions;
-  // Rete arc label (localized in the daemon) and the key-correct age.
-  infoLabel: AstrolabeArcLabel;
+  // Rete arc label (localized in the daemon) and the key-correct age; absent
+  // in chart time, which has no rete arc.
+  infoLabel?: AstrolabeArcLabel;
   information: AstrolabeInformation;
-  symbolicTime: SymbolicTimeReadout;
+  symbolicTime?: SymbolicTimeReadout;
   // PD stepper: arc-sorted snap targets + nearby-event overlay rows.
   pd: { snapArcs: number[]; nearbyEvents: AstrolabePdEvent[] };
+} & AstrolabeTimeFacts;
+
+/** Chart time: the plate is its source chart at the chart's own moment
+ * (no rete arc); the daemon then sends that moment's date for the title. */
+export type AstrolabeTimeFacts = {
+  timeMode?: "chart";
+  chartDateText?: string;
+  /** Chart time: the star epoch of the plate furniture (stars, zodiac,
+   * tropics, hour lines) and the source chart's civil cursor, a time drag's
+   * anchor. A step onto another epoch keeps the furniture and notes its own
+   * (`factsStarEpoch`) until the furniture catches up. */
+  starEpoch?: number;
+  factsStarEpoch?: number;
+  cursorDatetime?: number[];
 };
 
 /** A direct conjunction direction to an angle or cusp from the PD list,
@@ -4346,7 +4373,24 @@ export type AstrolabeContact = {
   arcToExact: number;
 };
 
-export type AstrolabeArcLabel = { arc: string; deltaDeg: number; ageYears: number };
+/** The directed Sun's true altitude and azimuth and the daemon's flat sky
+ * and ground colours for them. */
+export type AstrolabeAtmospheric = { sunAltitude: number; sunAzimuth: number; sky: string; ground: string };
+
+/** The atmospheric at arc + k·stepDeg for k = 0.., one whole turn. */
+export type AstrolabeAtmosphericTurn = {
+  stepDeg: number;
+  sunAltitude: number[];
+  sunAzimuth: number[];
+  sky: string[];
+  ground: string[];
+};
+
+/** A rete contact at its exact arc (degrees), independent of the current arc. */
+export type AstrolabeContactArc = Omit<AstrolabeContact, "arcToExact"> & { arc: number };
+
+/** `prefix`: the localized word before the arc ("Arc"), for a local preview. */
+export type AstrolabeArcLabel = { arc: string; deltaDeg: number; ageYears: number; prefix?: string };
 
 /** Chart-corner text for the astrolabe, formatted like the wheel's corners:
  * top-left = real (signified) moment of the arc, bottom-left = symbolic moment
@@ -4399,6 +4443,8 @@ export type PolarAzimuthalObject = {
  * pole at the rim (radius 2), declination linear in radius. */
 export type PolarAzimuthalGeometry = {
   projection: "polarEquidistant";
+  /** Full-sphere plate data for the Miller view. */
+  viewProjection?: "miller";
   pdReprojection?: AstrolabePdReprojection;
   asterisms?: AstrolabeAsterisms;
   name: string;
@@ -4431,10 +4477,14 @@ export type PolarAzimuthalGeometry = {
     zodiacalMeridian: PolarPath[];
   };
   framePoints: Record<"zenith" | "nadir" | "east" | "west" | "ramc" | "eclipticPole", AstrolabePoint>;
+  houseLines?: AstrolabeGeometry["tympan"]["houseLines"];
+  hourLines?: AstrolabeGeometry["tympan"]["hourLines"];
   skyContainsCenter: boolean;
   ecliptic: PolarPath[];
   /** Chart-zodiac sign starts and increasing-longitude unit tangents. */
-  zodiacSigns?: Array<AstrolabePoint & { sign: number; glyph: string; tx: number; ty: number }>;
+  zodiacSigns?: Array<AstrolabePoint & {
+    sign: number; glyph: string; tx: number; ty: number; color?: string; colorRole?: string | null;
+  }>;
   /** Zoom-only 0°/10°/20° labels, on the same chart-zodiac ruler as the ticks. */
   zodiacDegrees?: Array<AstrolabePoint & { sign: number; degree: number; label: string; tx: number; ty: number }>;
   objects: PolarAzimuthalObject[];
@@ -4442,13 +4492,16 @@ export type PolarAzimuthalGeometry = {
   /** Plate edge: -90 (south pole) on a full plate, else the fitted limit. */
   rimDeclination: number;
   stars: Array<AstrolabeStarPointer & { starName?: string }>;
-  atmospheric: { sunAltitude: number; sunAzimuth: number; sky: string; ground: string };
+  atmospheric: AstrolabeAtmospheric;
+  /** As `AstrolabeGeometry.nextAtmospheric`. */
+  nextAtmospheric?: AstrolabeAtmospheric;
+  atmosphericTurn?: AstrolabeAtmosphericTurn;
   zodiacDivisions?: AstrolabeZodiacDivisions;
-  infoLabel: AstrolabeArcLabel;
+  infoLabel?: AstrolabeArcLabel;
   information: AstrolabeInformation;
-  symbolicTime: SymbolicTimeReadout;
+  symbolicTime?: SymbolicTimeReadout;
   pd: { snapArcs: number[]; nearbyEvents: AstrolabePdEvent[] };
-};
+} & AstrolabeTimeFacts;
 
 /** World outlines in the polar plate frame, flat [x0, y0, x1, y1, ..]. */
 export type PolarAzimuthalEarth = { lon: number; lines: number[][] };
@@ -4458,8 +4511,11 @@ export type AstrolabeCamera = { k: number; centerX: number; centerY: number };
 
 export type AstrolabeViewState = {
   deltaDeg: number;
+  /** Time: false turns the rete by primary directions (deltaDeg); true shows
+   * the source chart at its own moment, stepped by that chart's cursor. */
+  chartTime?: boolean;
   /** Per-radix viewport memory, separate for each projection. */
-  cameras?: Partial<Record<AstrolabeProjection, AstrolabeCamera>>;
+  cameras?: Partial<Record<AstrolabeViewProjection, AstrolabeCamera>>;
   atmospheric: boolean;
   regioHouses: boolean;
   zodiacWheel: boolean;
@@ -4486,7 +4542,7 @@ export type AstrolabeViewState = {
   meridianLine?: boolean;
   equatorLine?: boolean;
   earthOpacity: number;
-  projection: AstrolabeProjection;
+  projection: AstrolabeViewProjection;
   /** How the ecliptic is engraved where the zodiac ring is not drawn (always
    * on the polar plate). */
   eclipticStyle: "scale" | "dividedBand" | "line";
@@ -4503,7 +4559,11 @@ export type AstrolabeStarLabels = "all" | "settings" | "none";
 /** Sampled figure arcs and their stars in daemon-owned projection space. */
 export type AstrolabeAsterisms = {
   paths: Array<Array<[number, number]>>;
+  /** The dots drawn: on the polar plate those at or north of `rimDeclination`. */
   stars: Array<AstrolabeStarPointer & { nom: string }>;
+  /** Polar plate: the figures' other stars, beyond the rim, each with `at`,
+   * its place in the figures' order (astrolabe-rete-facts.ts fitAsterismsToRim). */
+  beyond?: Array<AstrolabeStarPointer & { nom: string; at: number }>;
 };
 
 /** One star pointer: `inSettings` = on the Settings › Fixed stars list. */
@@ -4533,6 +4593,7 @@ export async function fetchAstrolabe(
     projection?: AstrolabeProjection;
     lattice?: boolean;
     fullSphere?: boolean;
+    panorama?: boolean;
     asterisms?: boolean;
     starField?: AstrolabeStarField;
     /** Catalogue codes marked with rim leaders. */
@@ -4541,16 +4602,34 @@ export async function fetchAstrolabe(
     pdOverlay?: boolean;
     /** Focused PD significator key; its next contacts join the overlay. */
     pdFocus?: string | null;
+    /** A rete step: only the facts of the new arc (astrolabe-rete-facts.ts applies them). */
+    reteFacts?: boolean;
+    /** Chart time: the source chart at its own moment; ``delta`` is ignored. */
+    chartTime?: boolean;
+    /** Chart time, a step: the star epoch of the base plate's furniture. */
+    baseStarEpoch?: number;
+    /** Chart time, with `reteFacts`: only the moment's epoch furniture, when
+     * it is not `baseStarEpoch`'s (astrolabe-rete-facts.ts applyEpochParts). */
+    epochParts?: boolean;
+    /** Chart time, a step: the ids of the base plate's polar ring objects
+     * (`objects` of family `ring`); those staying ship their moving fields only. */
+    baseRing?: string[];
   } = {},
   signal?: AbortSignal,
 ): Promise<AstrolabeGeometry | PolarAzimuthalGeometry> {
   const search = new URLSearchParams({ name });
+  if (params.chartTime) search.set("chartTime", "true");
+  if (params.reteFacts) search.set("reteFacts", "true");
+  if (params.reteFacts && params.baseStarEpoch != null) search.set("baseStarEpoch", String(params.baseStarEpoch));
+  if (params.reteFacts && params.chartTime && params.epochParts) search.set("epochParts", "true");
+  if (params.reteFacts && params.baseRing) search.set("baseRing", params.baseRing.join(","));
   if (params.pdOverlay) search.set("pdOverlay", "true");
   if (params.pdFocus) search.set("pdFocus", params.pdFocus);
   if (params.delta != null) search.set("delta", String(params.delta));
   if (params.projection) search.set("projection", params.projection);
   if (params.lattice) search.set("lattice", "true");
   if (params.fullSphere) search.set("fullSphere", "true");
+  if (params.panorama) search.set("panorama", "true");
   if (params.asterisms) search.set("asterisms", "true");
   if (params.starField) search.set("starField", params.starField);
   if (params.marked?.length) search.set("marked", params.marked.join(","));
@@ -4569,6 +4648,59 @@ export async function fetchAstrolabe(
 
 /** World outlines for the polar plate of a radix (fixed to the horizon frame;
  * fetch once per chart place). */
+/** A chart-time rete drag frame: the source chart's cursor moves to `anchor`
+ * plus `minutes`, and the answer is the plate at that moment (facts, like a
+ * chart-time `fetchAstrolabe` step). */
+export async function dragAstrolabeTime(
+  name: string,
+  params: {
+    documentId: string;
+    anchor: number[];
+    minutes: number;
+    source?: string;
+    projection?: AstrolabeProjection;
+    lattice?: boolean;
+    fullSphere?: boolean;
+    panorama?: boolean;
+    asterisms?: boolean;
+    starField?: AstrolabeStarField;
+    marked?: string[];
+    reteFacts?: boolean;
+    /** The star epoch of the base plate's furniture. */
+    baseStarEpoch?: number;
+    /** The ids of the base plate's polar ring objects (`fetchAstrolabe`). */
+    baseRing?: string[];
+  },
+): Promise<AstrolabeGeometry | PolarAzimuthalGeometry> {
+  const response = await daemonFetch(`${daemonBaseUrl()}/api/astrolabe/time-drag`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    cache: "no-store",
+    body: JSON.stringify({
+      name,
+      documentId: params.documentId,
+      anchor: params.anchor,
+      minutes: params.minutes,
+      source: params.source,
+      projection: params.projection,
+      lattice: params.lattice,
+      fullSphere: params.fullSphere,
+      panorama: params.panorama,
+      asterisms: params.asterisms,
+      starField: params.starField,
+      marked: params.marked?.length ? params.marked.join(",") : undefined,
+      reteFacts: params.reteFacts ?? true,
+      baseStarEpoch: params.baseStarEpoch,
+      baseRing: params.baseRing,
+    }),
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new Error(`astrolabe time drag failed: ${response.status} ${detail}`);
+  }
+  return (await response.json()) as AstrolabeGeometry | PolarAzimuthalGeometry;
+}
+
 export async function fetchAstrolabeEarth(
   name: string,
   params: { source?: string; documentId?: string } = {},
@@ -4629,6 +4761,11 @@ export function storeAstrolabeViewState(
   return write;
 }
 
+/** A gesture rehearsal's progress, for `make frame-rehearsal` (lib/graphics/rehearsal.ts). */
+export function reportFrameRehearsal(runId: string, status: Record<string, unknown>): Promise<unknown> {
+  return workspacePost(`/api/dev/frame-rehearsal/${encodeURIComponent(runId)}/status`, status);
+}
+
 export async function waitForAstrolabeViewStateWrites(documentId: string): Promise<void> {
   while (astrolabeViewStateWrites.has(documentId)) {
     await astrolabeViewStateWrites.get(documentId);
@@ -4636,73 +4773,17 @@ export async function waitForAstrolabeViewStateWrites(documentId: string): Promi
 }
 
 // ---------------------------------------------------------------------------
-// Square Chart (medieval square diagram) data — daemon-owned view-only surface
-// (launcherKind "square_chart"). The daemon (square_chart_service) computes
-// house membership + per-planet display; the view draws the square. House
-// membership is the engine's (houses.getHousePos). Oracle: squarechart.py.
+// Square drawing (ChartRenderSnapshot.squareChart): present while the view
+// draws the chart as the medieval square figure (a single timed zodiacal
+// wheel; workspace_service._square_chart_payload). The figure is drawn from
+// the wheel snapshot itself (lib/chart/square-figure.ts).
 // ---------------------------------------------------------------------------
 
-export type SquareChartPlanet = {
-  dignity?: string | null;
-  minorDignityCount?: number;
-  hasTermDignity?: boolean;
-  hasFaceDignity?: boolean;
-  primaryTriplicityElement?: import("@/lib/chart/types").ZodiacElement | null;
-  id: number;
-  glyph: string;
-  color: string;
-  colorRole?: string | null;
-  sign: number;
-  signGlyph: string;
-  deg: number;
-  min: number;
-  /** R(etrograde) / S(tationary) / "" */
-  motion: string;
-  isLof: boolean;
-  isVertex: boolean;
-};
-
-export type SquareChartColors = {
-  background: string;
-  frame: string;
-  texts: string;
-  positions: string;
-  signs: string;
-};
-
-export type SquareChartDayHourLine = {
-  glyph: string;
-  label: string;
-};
-
 export type SquareChartData = {
-  name: string;
-  houseSystem: string;
-  info: string[];
-  dayHour: SquareChartDayHourLine[];
-  colors: SquareChartColors;
-  cusps: Array<{ house: number; sign: number; signGlyph: string; deg: number; min: number }>;
-  houses: Array<{ house: number; planets: SquareChartPlanet[] }>;
+  drawing: "square";
+  /** Effective, chart-local checks for the shared Chart layers commands. */
+  layerChecks?: Record<string, boolean>;
 };
-
-export async function fetchSquareChart(
-  name: string,
-  params: { source?: string; documentId?: string } = {},
-  signal?: AbortSignal,
-): Promise<SquareChartData> {
-  const search = new URLSearchParams({ name });
-  if (params.source) search.set("source", params.source);
-  if (params.documentId) search.set("documentId", params.documentId);
-  const response = await daemonFetch(`${daemonBaseUrl()}/api/square-chart?${search.toString()}`, {
-    cache: "no-store",
-    signal,
-  });
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new Error(`square chart request failed: ${response.status} ${detail}`);
-  }
-  return (await response.json()) as SquareChartData;
-}
 
 // ---------------------------------------------------------------------------
 // Mundane Chart (planets by mundane position) data — daemon-owned view-only
@@ -5093,8 +5174,11 @@ export type OptionsDisplay = {
   multiwheel_show_positions: boolean;
   multiwheel_show_minutes: boolean;
   multiwheel_sign_colors: boolean;
+  biwheel_style: "standard" | "classic" | "hamburg";
   multiwheel_show_angle_labels: boolean;
   ascensional_equatorial_signs: boolean;
+  square_traditional_points: boolean;
+  single_charts_open_square: boolean;
   ascensional_readout: "mdo-quadrant" | "absolute" | "equatorial-signs";
   ascensional_precession_measure: "ecliptic" | "equatorial";
   showfixstars: number;
@@ -5119,6 +5203,7 @@ export type OptionsDisplay = {
   voidcoursepolicy: number;
   showvoidcourse: boolean;
   chart_dashboard: boolean; // Tab dashboard on singleton charts
+  pair_dashboard: boolean; // Shift+Tab dashboard on biwheels, composite and Davison (off by default)
   dashboard_aspect_grid: boolean;
   dashboard_declination: boolean;
   dashboard_moon: boolean;
@@ -5148,8 +5233,22 @@ export type OptionsDisplay = {
   // Enum string + font profile.
   keyprompts_style: string; // catalog.keypromptStyles
   fontfamily: string; // catalog.fontProfiles[].value
+  /** The active theme brings its own font: a choice edits that theme. */
+  fontfamily_from_theme?: boolean;
+  // App-wide glyph-set ids per kind (themeState.glyphSets.available[].id).
+  glyphplanets: string;
+  glyphzodiac: string;
   inspector_text_size: InspectorTextSize;
   inspector_speculum_precision: InspectorSpeculumPrecision;
+  table_font: TableFont;
+  /** Custom step sizes by unit (2–999), set on the bar; a missing unit steps once. */
+  navbar_step_counts: NavbarStepCounts;
+  /** Units the bar shows per bar family; a missing family shows its defaults. */
+  navbar_units: NavbarUnits;
+  /** The editable date and time at the end of the bar (civil charts). */
+  navbar_show_date: boolean;
+  /** The shared rectification step in seconds: 1, 5, 10, 60, 300 or 600. */
+  rectification_step_seconds?: number;
 };
 
 export type PdfChartColorMode = "monochrome" | "colored-details";
@@ -5253,6 +5352,47 @@ export type ThemePreset = {
 
 export type InspectorTextSize = "normal" | "larger" | "extra-large";
 export type InspectorSpeculumPrecision = "degrees" | "minutes" | "seconds";
+export type TableFont = "standard" | "mono";
+/** Calendar units that take a custom step size. */
+export type NavbarStepUnit = "year" | "month" | "week" | "day" | "hour" | "minute" | "second";
+export type NavbarStepCounts = Partial<Record<NavbarStepUnit, number>>;
+/** Bars that share one set of units (options_service._NAVBAR_FAMILIES). */
+export type NavbarFamily =
+  | "civil"
+  | "synastry"
+  | "progression"
+  | "profection"
+  | "solar-revolution"
+  | "lunar-revolution"
+  | "planetary-return"
+  | "mundane"
+  | "pd-in-chart"
+  | "ephemeris"
+  | "astrolabe";
+export type NavbarUnits = Partial<Record<NavbarFamily, string[]>>;
+
+export type GlyphSetKind = "planets" | "zodiac";
+
+export type GlyphSetSource =
+  | { kind: "builtin" }
+  | { kind: "bundled"; url: string }
+  | { kind: "asset"; assetId: string };
+
+export type GlyphSetEntry = {
+  id: string;
+  kind: GlyphSetKind;
+  labelKey?: string;
+  label?: string;
+  /** CSS family the set registers under; null for the built-in Morinus set. */
+  family: string | null;
+  unicodeRange: string;
+  source: GlyphSetSource;
+};
+
+export type GlyphSetsState = {
+  selected: Record<GlyphSetKind, string>;
+  available: GlyphSetEntry[];
+};
 
 export type ThemeState = {
   activePreset: string;
@@ -5260,6 +5400,10 @@ export type ThemeState = {
   presentationCursor?: boolean;
   inspectorTextSize?: InspectorTextSize;
   inspectorSpeculumPrecision?: InspectorSpeculumPrecision;
+  /** Tables in the app's text face or the system monospace face. */
+  tableFont?: TableFont;
+  /** The shared rectification step in seconds (PD strip, Graphic Ephemeris Rect.). */
+  rectificationStepSeconds?: number;
   schemaVersion: number;
   version: number;
   styleRevision: number;
@@ -5268,6 +5412,9 @@ export type ThemeState = {
   appTokens: Record<string, string>;
   /** Language-free Settings typeface stack a theme without its own face inherits. */
   uiTypefaceDefault?: string;
+  /** App-wide astrology glyph sets per kind; the selected ones compose the
+   * `--aries-font-symbols` stack (see lib/chart/symbol-font.ts). */
+  glyphSets?: GlyphSetsState;
   chartPalette: Record<string, string>;
   activeProfile: StyleProfileSummary | null;
   profileOverrides: {
@@ -5425,6 +5572,41 @@ export type OptionsProfections = {
 // Firdaria nocturnal order (firdariadlg.FirdariaDlg). True = Bonatus.
 export type OptionsFirdaria = { isfirbonatti: boolean };
 
+type TimeLordChoice<V = string> = { value: V; label: string };
+
+/** The Time Lord list choices every chart shares (options_service
+ * ._read_time_lords): written by the lists, their Graphic Ephemeris lane
+ * menus and Settings > Time Lords alike. */
+export type OptionsTimeLords = {
+  vimshottariAnchor: "moon" | "ascendant";
+  vimshottariStartStar: "janma" | "kshema" | "utpanna" | "adhana";
+  vimshottariYearDays: number;
+  vimshottariAyanamsha: "follow_chart" | number;
+  firdariaBonatti: boolean;
+  decennialStartToken: string;
+  decennialAphetaHouseSystem: string;
+  decennialOverlapResolution: string;
+  decennialLowerLevelMethod: string;
+  triplicityExtendedDepth: boolean;
+  zrReleaser: string;
+  zrApplySpiritShift: boolean;
+  profectionsMainsigs: boolean;
+  profectionsMonthlySteps12: boolean;
+  profectionsProfectFrom: string;
+  choices: {
+    decennialStart: TimeLordChoice[];
+    decennialAphetaHouseSystem: TimeLordChoice[];
+    decennialOverlapResolution: TimeLordChoice[];
+    decennialLowerLevelMethod: TimeLordChoice[];
+    zrReleaser: TimeLordChoice[];
+    profectFrom: TimeLordChoice[];
+    vimshottariAyanamsha: TimeLordChoice<number>[];
+    profectionsDisplay: TimeLordChoice<boolean>[];
+    profectionsMonthly: TimeLordChoice<boolean>[];
+  };
+  labels: { zrSpiritShift: string };
+};
+
 // Eclipse chart-moment radio (morin._set_eclipse_chart_moment_mode). One of the
 // ECLIPSE_CHART_MOMENT_* string enums.
 export type OptionsEclipses = {
@@ -5507,6 +5689,8 @@ export type AsteroidSelectionCommand = {
 export type OptionsRelationshipCharts = {
   composite_method: number; // 0=ASC midpoint, 1=ref place, 2=geo midpoint
   synastry_opens_composite_first: boolean;
+  // What a synastry shows beside itself in side by side.
+  side_by_side_relationship_counterpart: "composite" | "inverted" | "mundo";
 };
 
 // Language selection (langsdlg.LanguagesDlg). The daemon owns langid; chart and
@@ -5526,6 +5710,8 @@ export type OptionsLanguages = {
 export type OptionsQuickCharts = {
   quickcharts_prompt: boolean;
   supplementary_location: "radix" | "default";
+  /** Cast moment of an untimed ("Birth time unknown") chart. */
+  untimedcast: "noon" | "sunrise";
   quickcharts_anchor_to_radix: number; // 0=Auto, 1=Parent
   timed_chart_show_radix_default: boolean;
   event_table_time_basis: "default_location" | "ut" | string;
@@ -5536,6 +5722,7 @@ export type OptionsQuickCharts = {
   /** Zodiac band placement once rings stack. Ignored below three rings. */
   chart_ring_zodiac: "rim" | "centre";
   secondary_progression_launch_mode: number; // progression/transit launcher: 0=Chart, 1=Table, 2=Both
+  primary_directions_launch_mode: number; // Primary Directions launcher: 0=Chart, 1=Table, 2=Both (default)
   aspectlist_prebirth_secondary_converse: boolean;
   at_reclick_behavior: string; // focus_only | focus_and_snap_now | new_tab
   progressed_angle_method: number; // posfordate.ANGLE_METHOD_NAMES key
@@ -5650,6 +5837,15 @@ export type BoolEnumChoice = { value: boolean; label: string };
 // `label` is the mtexts caption the wx dialog used.
 export type SpeculumColMeta = { idx: number; label: string };
 
+/** The Speculum table's own column choices (tables_service._positions). */
+export type SpeculumMenuChoices = {
+  columns: Array<SpeculumColMeta & { on: boolean }>;
+  dodecatemorion: boolean;
+  inTime: boolean;
+  speedMode: SpeculumSpeedDisplayMode;
+  speedModes: StringEnumChoice[];
+};
+
 /** A default-location field's metadata (options_service _DEFLOC_FIELD_CATALOG).
  * `kind` selects the generic control; `sign` fields carry the radio pair labels.
  * `attr` is the options.py def* key the value/patch is stored under. */
@@ -5721,7 +5917,7 @@ export type OptionsCatalog = {
   stepAlertAngles: StepAlertAngleMeta[]; // aligned to stepAlerts angle vector
   sliders: SliderFieldMeta[]; // numeric-slider field oracle
   keypromptStyles: string[]; // accepted keyprompts_style enum values
-  dateConventions: StringEnumChoice[]; // YYYY-MM-DD or DD.MM.YYYY
+  dateConventions: StringEnumChoice[]; // YYYY-MM-DD, DD.MM.YYYY or MM/DD/YYYY
   fontProfiles: FontProfileMeta[]; // fontfamily enum
   // QuickChartsOptDlg choice catalogs (quickchartsoptdlg.py; posfordate.py)
   progressionAngleMethods: EnumChoice[]; // progressed_angle_method enum
@@ -5768,6 +5964,9 @@ export type OptionsPrimaryDirections = {
     presets: { id: string; name: string }[];
     resetSettings?: Partial<OptionsPrimaryDirections> | null;
   };
+  /** Shipped promissor, aspect and significator choices (read-only); a
+   * section's Default falls back to these. */
+  pointDefaults?: Partial<OptionsPrimaryDirections>;
   // House system + sub-mode
   primarydir: number;
   pddefaultdirection: number;
@@ -5989,6 +6188,7 @@ export type OptionsPayload = {
   profections: OptionsProfections;
   almutens: OptionsAlmutens;
   firdaria: OptionsFirdaria;
+  timeLords: OptionsTimeLords;
   eclipses: OptionsEclipses;
   fixedStars: OptionsFixedStars;
   asteroids: OptionsAsteroids;
@@ -6054,6 +6254,8 @@ export type OptionsPatch = {
   /** Firdaria nocturnal order (options_service._apply_firdaria —
    * firdariadlg.FirdariaDlg.check, firdariadlg.py:81-85). */
   firdaria?: Partial<OptionsFirdaria>;
+  /** Shared Time Lord list choices (options_service._apply_time_lords). */
+  timeLords?: Partial<Omit<OptionsTimeLords, "choices" | "labels">>;
   /** Eclipse chart-moment radio (options_service._apply_eclipses —
    * morin._set_eclipse_chart_moment_mode, morin.py:958-976). */
   eclipses?: Partial<OptionsEclipses>;
@@ -6451,6 +6653,22 @@ export async function fetchProgressionLaunchPredicate(
   return (await response.json()) as ProgressionLaunchPredicate;
 }
 
+/** Saved Primary Directions launcher mode, the same Chart/Table/Both enum:
+ * the list, the radix's PDs-in-Chart chart, or both. */
+export async function fetchPrimaryDirectionsLaunchPredicate(
+  signal?: AbortSignal,
+): Promise<ProgressionLaunchPredicate> {
+  const response = await daemonFetch(
+    `${daemonBaseUrl()}/api/options/primary-directions-launch-predicate`,
+    { cache: "no-store", signal },
+  );
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new Error(`primary directions launch predicate failed: ${response.status} ${detail}`);
+  }
+  return (await response.json()) as ProgressionLaunchPredicate;
+}
+
 export async function fetchRevolutionLocationPredicate(
   kind: RevolutionLocationPredicate["kind"],
   planetType?: number | null,
@@ -6701,6 +6919,11 @@ export type DaemonDocumentSummary = {
   searchInitialLabel: string;
   searchInitialGlyph: string;
   directionsCustomSignificator?: DirectionCustomSignificator | null;
+  /** The zodiacal releasing start sign chosen on this radix (the one
+   * chart-owned choice a Time Lord lane shares with its list). */
+  zodiacalReleasingPeriodBinding?: readonly [number] | null;
+  /** The circumambulation significator on this radix (absent = Asc). */
+  circumambulationSignificator?: DirectionCustomSignificator | null;
   directionsDefaultDirection?: number | null;
   tableId: string | null;
   tableBinding?: Record<string, unknown> | null;
@@ -6716,6 +6939,9 @@ export type DaemonDocumentSummary = {
   // return availability / composite gate). The skin greys/omits a launcher from the
   // active document's map; it never recomputes has_chart in TS.
   enabledActions: Record<string, boolean>;
+  /** Bottom-pane tables this chart shows unavailable (tables_service
+   * .bottom_pane_unavailable): left out of the pane's document. */
+  bottomPaneUnavailable?: string[];
 };
 
 export type WorkspaceStatePayload = {
@@ -6797,8 +7023,15 @@ export type NativeMenuNode =
       enabled?: boolean;
       checked?: boolean;
       accelerator?: string;
+      /** A key shown beside the item in the in-app menu bar without binding it
+       * (Tab and Shift+Tab stay owned by the views; see home-client). */
+      shortcutHint?: string;
       status?: string;
-      runtimeEnablement?: "active-chart";
+      // "active-chart": needs an open chart, then follows the runtime gate.
+      // "chart-scoped": follows the active document's runtime gate (default
+      // enabled), no chart needed (untimed-chart quick options).
+      // "view-keys": View > Tab / Dashboard, set by home-client for the active view.
+      runtimeEnablement?: "active-chart" | "chart-scoped" | "view-keys";
       runtimeActionId?: string;
       source?: string;
       deferredTo?: string;
@@ -6812,7 +7045,10 @@ export type NativeMenuNode =
       menuBarOnly?: boolean;
       enabled?: boolean;
       status?: string;
-      runtimeEnablement?: "active-chart";
+      // "active-chart": needs an open chart, then follows the runtime gate.
+      // "chart-scoped": follows the active document's runtime gate (default
+      // enabled), no chart needed (untimed-chart quick options).
+      runtimeEnablement?: "active-chart" | "chart-scoped";
       runtimeActionId?: string;
       source?: string;
       deferredTo?: string;
@@ -6831,6 +7067,11 @@ export type WorkspaceManifest = {
   shortcuts: ShortcutEntry[];
   nativeMenu?: NativeMenuManifest;
   settingsRegistry?: SettingsRegistry;
+  /** Tables shown in the bottom pane, never as workspace tabs (table_catalog). */
+  bottomPaneTables?: string[];
+  /** The bottom pane's document: the open tiles below the Speculum, in order
+   * (options.bottom_pane_document_tables). */
+  bottomPaneDocument?: string[];
 };
 
 export type WorkspaceContextMenuTrailingToggle = {
@@ -6861,6 +7102,8 @@ export type WorkspaceContextMenuNode =
       inset?: boolean;
       trailingToggle?: WorkspaceContextMenuTrailingToggle;
       disabled?: boolean;
+      /** Reason a disabled checkbox is unavailable, shown on hover (i18n key). */
+      tooltipKey?: string;
       actionId?: string;
       payload?: Record<string, unknown>;
     }
@@ -6875,6 +7118,8 @@ export type WorkspaceContextMenuNode =
       labelKey?: string;
       value: string;
       disabled?: boolean;
+      /** Reason a disabled radio is unavailable, shown on hover (i18n key). */
+      tooltipKey?: string;
       actionId?: string;
       payload?: Record<string, unknown>;
       trailingToggle?: WorkspaceContextMenuTrailingToggle;
@@ -6975,6 +7220,24 @@ export async function setWorkspaceSidebarActionsHidden(
   });
   if (!response.ok) {
     throw new Error(`sidebar actions hidden failed: ${response.status}`);
+  }
+  return (await response.json()) as WorkspaceManifest;
+}
+
+/** Persist the bottom pane's open tiles, in order (display-only). */
+export async function setWorkspaceBottomPaneDocument(
+  tables: string[],
+  signal?: AbortSignal,
+): Promise<WorkspaceManifest> {
+  const response = await daemonFetch(`${daemonBaseUrl()}/api/workspace/bottom-pane-document`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    cache: "no-store",
+    signal,
+    body: JSON.stringify({ tables }),
+  });
+  if (!response.ok) {
+    throw new Error(`bottom pane document failed: ${response.status}`);
   }
   return (await response.json()) as WorkspaceManifest;
 }
@@ -7223,6 +7486,9 @@ export type GenericTableCell = {
   runs?: GenericTableCellRun[];
   /** Localized semantic text for the canonical plain-text export. */
   exportText?: string;
+  /** The whole name a daemon short form ("Pre…") stands for: the cell's
+   * hover and accessible label (Speculum body column). */
+  fullText?: string;
   /** Unicode aspect mark or compact fallback for symbolic list exports. */
   exportSymbolText?: string;
   align?: "left" | "center" | "right" | string;
@@ -7259,6 +7525,9 @@ export type GenericTableColumn = {
   headerGlyph?: boolean;
   /** Relative wx column width (profectiontable.get_column_width: Age=3, rest=7). */
   widthFactor?: number;
+  /** Column group (Speculum: the coordinate frame, speculum_schema.column_group);
+   * a wider gap marks where one group ends and the next begins. */
+  group?: string;
   /** Daemon-resolved header colour (profectiontable.get_body_header_color). */
   colorHex?: string | null;
   /** Stable chart-palette CSS role; `colorHex` remains the literal fallback. */
@@ -7443,6 +7712,16 @@ export type GenericTableSection = {
   rows: GenericTableRow[];
 };
 
+/** The Lunar mansions scale: positions are fractions of the circle from the
+ * first mansion's start (mansion n spans (n-1)/28 .. n/28). */
+export type ManzilScalePayload = {
+  moon: { index: number; cell: GenericTableCell; degreesIn: number; degreesLeft: number; inText: string; leftText: string };
+  /** The seven planets, Asc and MC (an untimed chart has no angles). */
+  bodies: { id: string; kind: "planet" | "angle"; cell: GenericTableCell; index: number; fraction: number }[];
+  /** The mansion frame's twelve signs. */
+  signs: { sign: number; start: number; end: number; cell: GenericTableCell }[];
+};
+
 export type GenericTablePayload = {
   tableId: string;
   title: string;
@@ -7460,11 +7739,34 @@ export type GenericTablePayload = {
    * columns/rows remain a compatibility projection, while copy/TXT and PDF
    * export preserve the section boundaries. */
   sections?: GenericTableSection[];
+  /** Lunar mansions only: the tile's scale in the mansion frame (which can
+   * differ from the chart's), computed by the daemon (manazil.py). */
+  manzilScale?: ManzilScalePayload;
   /** Stable compact projection used by the chart Inspector even when the
    * customizable Speculum table hides one of its compact fields. */
   speculumInspector?: {
     columns: GenericTableColumn[];
     sections: GenericTableSection[];
+  };
+  speculum?: {
+    houseSystem?: string;
+    family?: "placidian" | "regiomontan";
+    /** Every word the speed column can show in words mode, localized, so it
+     * keeps one width while a body's word changes. Absent in other modes. */
+    speedWords?: string[];
+    /** The moment the positions belong to, as the title bar writes a date
+     * ("Wed 2015-04-29 20:00"): the radix's own time for a radix. Absent
+     * for an untimed chart. */
+    cursorText?: string;
+    /** That text with every weekday and every figure as "0": drawn invisibly
+     * under the date so a step never changes its width. */
+    cursorReserve?: string[];
+    /** The widest forms the body column can show ("Asc (12th)"), drawn
+     * invisibly in its header so the column keeps one width whatever rows
+     * a ring mode or a step brings. */
+    bodyReserve?: string[];
+    /** Every choice of the shown family, for the table's right-click menu. */
+    choices?: SpeculumMenuChoices;
   };
   /** Graphical 0-30 longitude-strip layout when capabilities.strip is true
    * (wx StripWnd, stripwnd.py:78-646). The daemon emits semantic data only —
@@ -8259,7 +8561,27 @@ export type WorkspaceRectifyRadixTimeResult = WorkspaceOpenResult & {
   deltaSeconds: number;
   birthDatetime?: string;
   displayDatetime?: string | null;
+  /** The radix's shift from its saved birth time (absent: no saved anchor). */
+  offsetSeconds?: number;
 };
+
+/** The owning radix's shift from its saved birth time, for a child surface's
+ * rectification readout (the Graphic Ephemeris Rect. control). */
+export type WorkspaceRectificationOffset = {
+  documentId: string;
+  offsetSeconds?: number;
+};
+
+export function fetchRectificationOffset(
+  documentId: string,
+  signal?: AbortSignal,
+): Promise<WorkspaceRectificationOffset> {
+  return ephemerisDocumentJson(
+    `${daemonBaseUrl()}/api/workspace/document/${documentId}/rectification-offset`,
+    "rectification offset",
+    signal,
+  );
+}
 
 /** Rectification nudge from the directions panes. The daemon resolves a
  * direction/list document back to its owning radix, applies the signed second
@@ -8336,38 +8658,6 @@ export async function workspaceOpenAstrologSphere(
 }
 
 /**
- * Open the Square Chart as a REAL view-only child document under the parent
- * radix (workspace_service.open_square_chart; wx twin SquareChartWnd). The doc
- * carries NO chart session; SquareChartView fetches /api/square-chart itself.
- */
-export async function workspaceOpenSquareChart(
-  parentRadixId: string,
-  signal?: AbortSignal,
-): Promise<WorkspaceOpenResult> {
-  return workspacePost<WorkspaceOpenResult>(
-    "/api/workspace/open-square-chart",
-    { parentRadixId },
-    signal,
-  );
-}
-
-/**
- * Open the Mundane Chart as a REAL view-only child document under the parent
- * radix (workspace_service.open_mundane_chart; wx twin MundaneWnd). The doc
- * carries NO chart session; MundaneChartView fetches /api/mundane-chart itself.
- */
-export async function workspaceOpenMundaneChart(
-  parentRadixId: string,
-  signal?: AbortSignal,
-): Promise<WorkspaceOpenResult> {
-  return workspacePost<WorkspaceOpenResult>(
-    "/api/workspace/open-mundane-chart",
-    { parentRadixId },
-    signal,
-  );
-}
-
-/**
  * Open the Graphic Ephemeris as a REAL view-only child document under the
  * parent radix (workspace_service.open_ephemeris; wx twin
  * morin._workspace_table_ephemeris, morin.py:16180-16195). The doc carries NO
@@ -8400,6 +8690,9 @@ export type EphemerisStation = {
   /** SR/SD (longitude stations), DN/DS (declination extrema), EQ (equator crossing). */
   code: string;
   date: string;
+  /** A daemon row is exact; a curve-derived paint-only row
+   * (ephemeris-provisional.ts) is a different type and never this one. */
+  provisional?: never;
 };
 
 export type EphemerisSignEvent = {
@@ -8414,7 +8707,11 @@ export type EphemerisSignEvent = {
   eventSign: number;
   retrograde: boolean;
   date: string;
+  /** Exact daemon row; see EphemerisStation.provisional. */
+  provisional?: never;
 };
+
+export type EphemerisEclipseKind = "total" | "annular" | "hybrid" | "partial" | "penumbral";
 
 /** Exact geocentric new or full moon, placed on the Moon's plotted longitude
  * (displayed zodiac) and declination at that moment. */
@@ -8428,6 +8725,22 @@ export type EphemerisLunation = {
   eclipse?: "solar" | "lunar";
   /** Engine-localized eclipse name, e.g. "Total Solar Eclipse". */
   eclipseLabel?: string;
+  /** The eclipse's global type. */
+  eclipseKind?: EphemerisEclipseKind;
+  /** Lunar eclipses: umbral magnitude at greatest eclipse (above 1 total, 0–1 partial, below 0 penumbral). */
+  eclipseMagnitude?: number;
+  /** Lunar eclipses: the Moon's ecliptic latitude then (degrees), the side of the shadow it passes. */
+  moonLatitude?: number;
+  /** The eclipse's Saros series and member, as the Eclipse list's row names them. */
+  sarosSeries?: number;
+  sarosMember?: number;
+  /** The engine eclipse's moment (the Eclipse list row's eventJd), which seeds its Saros series. */
+  eclipseJd?: number;
+  /** A central solar eclipse's engine retflag, present only when it has a
+   * central path (the Eclipse list's "Show eclipse path on map"). */
+  eclipsePathRetflag?: number;
+  /** Exact daemon row; see EphemerisStation.provisional. */
+  provisional?: never;
 };
 
 /** The furthest declination of one out-of-bounds excursion. */
@@ -8439,6 +8752,9 @@ export type EphemerisOutOfBoundsMarker = {
 
 export type EphemerisPlanetMeta = {
   id: number;
+  /** "asteroid": an Asteroids-drawer curve (no Morinus glyph: `glyph` is
+   * empty and the plate marks it with `label`); absent for the planets. */
+  family?: "asteroid";
   /** Morinus glyph char for the planet (render in font-family "AriesMorinus"). */
   glyph: string;
   label: string;
@@ -8473,6 +8789,9 @@ export type EphemerisMeta = {
   usePlanetColors?: boolean;
   /** Localized zodiac name for the plate header; empty when not applicable. */
   zodiacLabel?: string;
+  /** Names for charts opened from the plate's stations (planet id → station
+   * code SR/SD → name) and New and Full Moons, by the Synodic list's naming. */
+  chartNames?: EphemerisChartNames;
   /** The app's chart colours for the hover flag's glyphs (the lists'
    * colours): a literal and its semantic role. */
   hoverGlyphColors?: EphemerisHoverGlyphColors;
@@ -8488,13 +8807,26 @@ export type EphemerisHoverGlyphColors = {
 };
 
 /** One calendar month block as sent: arrays are base64 little-endian Float64,
- * planet-major (planetIds × days); events keep the daemon's dict shape. */
+ * planet-major (planetIds × days); events keep the daemon's dict shape. Asked
+ * asteroids ride as `asteroidIds` with their own `asteroidLongitude` /
+ * `asteroidDeclination` rows (asteroidIds × days). */
 export type EphemerisBlockWire = Record<string, unknown>;
 
 export type EphemerisBlocksWire = {
   dataKey: string;
   planetIds: number[];
   blocks: EphemerisBlockWire[];
+  /** Client annotation: response body length (dev timing). */
+  wireBytes?: number;
+};
+
+/** GET /api/ephemeris/eclipses: every eclipse lunation of `count` calendar
+ * years from 1 January `year`, each exactly its month's marks row. */
+export type EphemerisEclipsesWire = {
+  dataKey: string;
+  year: number;
+  count: number;
+  lunations: Record<string, unknown>[];
   /** Client annotation: response body length (dev timing). */
   wireBytes?: number;
 };
@@ -8506,6 +8838,12 @@ export type EphemerisYearStationsWire = {
   /** Client annotation: response body length (dev timing). */
   wireBytes?: number;
 };
+
+/** The converse plate's query suffix: the radix's natal-payload `birthJd`
+ * text, exactly as the daemon appends it to the series data key. */
+function ephemerisConverseQuery(converse?: string | null): string {
+  return converse ? `&converse=${encodeURIComponent(converse)}` : "";
+}
 
 async function ephemerisJson<T>(path: string, what: string, signal?: AbortSignal): Promise<T & { wireBytes: number }> {
   const response = await daemonFetch(`${daemonBaseUrl()}${path}`, { signal });
@@ -8527,24 +8865,46 @@ export function fetchEphemerisBlocks(
   month: number,
   count: number,
   signal?: AbortSignal,
+  converse?: string | null,
 ): Promise<EphemerisBlocksWire> {
   return ephemerisJson<EphemerisBlocksWire>(
-    `/api/ephemeris/blocks?year=${year}&month=${month}&count=${count}`,
+    `/api/ephemeris/blocks?year=${year}&month=${month}&count=${count}${ephemerisConverseQuery(converse)}`,
     "ephemeris blocks",
     signal,
   );
 }
 
-/** The curves alone: `count` (1..24) calendar months of daily series. */
+/** The curves alone: `count` (1..24) calendar months of daily series, with
+ * the rows of `asteroids` (body ids) when any are asked. */
 export function fetchEphemerisSeries(
   year: number,
   month: number,
   count: number,
   signal?: AbortSignal,
+  asteroids: readonly number[] = [],
+  converse?: string | null,
+): Promise<EphemerisBlocksWire> {
+  const asked = asteroids.length ? `&asteroids=${asteroids.join(",")}` : "";
+  return ephemerisJson<EphemerisBlocksWire>(
+    `/api/ephemeris/series?year=${year}&month=${month}&count=${count}${asked}${ephemerisConverseQuery(converse)}`,
+    "ephemeris series",
+    signal,
+  );
+}
+
+/** The rows of `asteroids` (body ids) alone, for months whose planet curves
+ * the client already holds; `converse` asks the converse plate's rows. */
+export function fetchEphemerisAsteroidRows(
+  year: number,
+  month: number,
+  count: number,
+  asteroids: readonly number[],
+  signal?: AbortSignal,
+  converse?: string | null,
 ): Promise<EphemerisBlocksWire> {
   return ephemerisJson<EphemerisBlocksWire>(
-    `/api/ephemeris/series?year=${year}&month=${month}&count=${count}`,
-    "ephemeris series",
+    `/api/ephemeris/series?year=${year}&month=${month}&count=${count}&planets=false&asteroids=${asteroids.join(",")}${ephemerisConverseQuery(converse)}`,
+    "ephemeris asteroid rows",
     signal,
   );
 }
@@ -8555,10 +8915,37 @@ export function fetchEphemerisMarks(
   month: number,
   count: number,
   signal?: AbortSignal,
+  converse?: string | null,
 ): Promise<EphemerisBlocksWire> {
   return ephemerisJson<EphemerisBlocksWire>(
-    `/api/ephemeris/blocks?year=${year}&month=${month}&count=${count}&series=false`,
+    `/api/ephemeris/blocks?year=${year}&month=${month}&count=${count}&series=false${ephemerisConverseQuery(converse)}`,
     "ephemeris marks",
+    signal,
+  );
+}
+
+/** GET /api/ephemeris/saros-first: the first eclipse of a Saros series (JD
+ * and the Eclipse list's date label), read when an eclipse disc's menu opens. */
+export type EphemerisSarosFirst = { firstJd?: number; label?: string };
+
+export function fetchEphemerisSarosFirst(
+  selection: { kind: "solar" | "lunar"; series: number; member: number; eventJd: number },
+  signal?: AbortSignal,
+): Promise<EphemerisSarosFirst> {
+  const query = `kind=${selection.kind}&series=${selection.series}&member=${selection.member}&eventJd=${selection.eventJd}`;
+  return ephemerisJson<EphemerisSarosFirst>(`/api/ephemeris/saros-first?${query}`, "ephemeris saros first", signal);
+}
+
+/** The eclipse index of `count` calendar years from `year` (a few kB a decade). */
+export function fetchEphemerisEclipses(
+  year: number,
+  count: number,
+  signal?: AbortSignal,
+  converse?: string | null,
+): Promise<EphemerisEclipsesWire> {
+  return ephemerisJson<EphemerisEclipsesWire>(
+    `/api/ephemeris/eclipses?year=${year}&count=${count}${ephemerisConverseQuery(converse)}`,
+    "ephemeris eclipses",
     signal,
   );
 }
@@ -8567,9 +8954,10 @@ export function fetchEphemerisMarks(
 export function fetchEphemerisYearStations(
   year: number,
   signal?: AbortSignal,
+  converse?: string | null,
 ): Promise<EphemerisYearStationsWire> {
   return ephemerisJson<EphemerisYearStationsWire>(
-    `/api/ephemeris/stations?year=${year}`,
+    `/api/ephemeris/stations?year=${year}${ephemerisConverseQuery(converse)}`,
     "ephemeris station",
     signal,
   );
@@ -8580,13 +8968,17 @@ export function fetchEphemerisYearStations(
 export type EphemerisViewState = {
   camera?: { startJd: number; spanDays: number };
   show_grid?: boolean;
-  show_event_glyphs?: boolean;
+  show_ingresses?: boolean;
+  /** Station letters (R/D in longitude, N/S at declination turns); absent: on. */
+  show_stations?: boolean;
   show_lunations?: boolean;
   show_equator?: boolean;
   show_oob_range?: boolean;
   show_sign_bands?: boolean;
   display_mode?: "longitude" | "declination";
   visible_planets?: Record<string, boolean>;
+  /** The Asteroids drawer's picks by body id (absent: all off). */
+  visible_asteroids?: Record<string, boolean>;
   /** Longitude fold (default 45). */
   modulus?: 360 | 90 | 45 | 30;
   /** Curve ink (default "planets"; a stored legacy "chart" reads back as the default). */
@@ -8599,8 +8991,47 @@ export type EphemerisViewState = {
   show_radix_bands?: boolean;
   show_radix_reading_glyphs?: boolean;
   color_radix_labels?: boolean;
+  color_radix_bands?: boolean;
   /** Planet-to-planet contacts as aspect glyphs. */
   show_planet_contacts?: boolean;
+  /** Time Lord period colours: the radix glyph colour ("chart", the default
+   * when absent) or the ruler's curve ink on the plate ("curve"). */
+  time_lord_colors?: "chart" | "curve";
+  /** Zodiacal releasing levels the lane shows, 1..4 (default 2 when absent). */
+  zr_depth?: number;
+  /** Primary direction orb on the time axis, months (0–12); absent = 2. */
+  pd_orb_months?: number;
+  /** Primary directions the timeline draws: the PD list's direct rows, its
+   * converse rows or both (absent = "both"); display only. */
+  pd_direction?: "direct" | "converse" | "both";
+  /** Whose directions the lane draws: the releaser's rows only (absent =
+   * "releaser") or every list significator's; display only. */
+  pd_significators?: "releaser" | "all";
+  /** Time Lord period fill, percent of the base fill alpha (0–100); absent = 100. */
+  time_lord_fill?: number;
+  /** The old Time Lord row size, percent (15–300); absent = 100. Read only as the
+   * migration while `time_lord_strip_height` is absent. */
+  time_lord_height?: number;
+  /** Time Lord strip height (its sash), a fraction of the pane, (0, 1] to
+   * 10⁻⁶; absent = none stored (the strip starts as its lanes at
+   * `time_lord_height`, capped). Display only. */
+  time_lord_strip_height?: number;
+  /** Time Lord techniques open at full size (display only); absent = none. */
+  time_lords_open?: string[];
+  /** Time Lord techniques collapsed to a sliver at every row size (display
+   * only; never also open); absent = none. */
+  time_lords_collapsed?: string[];
+  /** Time Lord band height from its sash, a share of the pane (0 or absent =
+   * as tall as its lanes, capped; 1 = timeline only); display only. */
+  time_lord_band_share?: number;
+  /** Deepest level shown per technique with sub-levels (profections,
+   * vimshottari, decennials, firdaria; 1 = level 1 only); absent = every
+   * level. Zodiacal releasing keeps `zr_depth`. Display only. */
+  time_lord_depths?: Record<string, number>;
+  /** The Time Lord band sits above the plate (default off: under it). */
+  time_lords_above?: boolean;
+  /** The plate draws converse transits (radix + d shows radix - d). */
+  converse_transits?: boolean;
   /** Per-point radix line choices; absent keys follow the point's default. */
   radix_points?: Record<string, boolean>;
   /** The fixed cursor line at the plot's centre (default on). */
@@ -8608,6 +9039,19 @@ export type EphemerisViewState = {
   /** Hover flag planets in their curve's colour instead of the app's chart
    * colours (default off). */
   hover_line_colors?: boolean;
+  /** The radix's saved events as flags on the plot (default on). */
+  show_chart_events?: boolean;
+  /** The events timeline under the plate (default off). */
+  show_event_timeline?: boolean;
+  show_zodiacal_releasing?: boolean;
+  show_profections?: boolean;
+  show_circumambulation?: boolean;
+  show_vimshottari?: boolean;
+  show_decennials?: boolean;
+  show_firdaria?: boolean;
+  circumambulation_bounds?: boolean;
+  /** Per radix: tag ids whose events are hidden (":untagged" for untagged events). */
+  hidden_event_tags?: string[];
 };
 
 /** One radix reference line (daemon ephemeris_service.natal_points). */
@@ -8634,18 +9078,8 @@ export type EphemerisNatalWire = {
   points: EphemerisNatalPoint[];
   /** Orb bands half-width in degrees (the options' midpoint orb). */
   orb?: number;
-};
-
-/** One calendar year of crossings: parallel arrays, `jd` base64 Float64. */
-export type EphemerisNatalCrossingsWire = {
-  dataKey: string;
-  radixKey: string;
-  year: number;
-  points: string[];
-  jd: string;
-  planet: number[];
-  point: number[];
-  aspect: number[];
+  /** The radix moment (UT jd), the plate's Birth jump. */
+  birthJd?: number;
 };
 
 async function ephemerisDocumentJson<T>(url: string, what: string, signal?: AbortSignal): Promise<T> {
@@ -8657,22 +9091,6 @@ async function ephemerisDocumentJson<T>(url: string, what: string, signal?: Abor
   return (await response.json()) as T;
 }
 
-/** One calendar year of planet-to-planet contacts: `jd` and `lon` base64
- * Float64, parallel `a`/`b` (SE ids) and `aspect` (degrees, a minus b). */
-export type EphemerisContactsWire = {
-  dataKey: string;
-  year: number;
-  jd: string;
-  lon: string;
-  a: number[];
-  b: number[];
-  aspect: number[];
-};
-
-export function fetchEphemerisContacts(year: number, signal?: AbortSignal): Promise<EphemerisContactsWire> {
-  return ephemerisDocumentJson(`${daemonBaseUrl()}/api/ephemeris/contacts?year=${year}`, "ephemeris planet contacts", signal);
-}
-
 export function fetchEphemerisNatal(documentId: string, signal?: AbortSignal): Promise<EphemerisNatalWire> {
   return ephemerisDocumentJson(
     `${daemonBaseUrl()}/api/workspace/document/${documentId}/ephemeris-natal`,
@@ -8681,14 +9099,145 @@ export function fetchEphemerisNatal(documentId: string, signal?: AbortSignal): P
   );
 }
 
-export function fetchEphemerisNatalCrossings(
-  documentId: string,
-  year: number,
-  signal?: AbortSignal,
-): Promise<EphemerisNatalCrossingsWire> {
+/** One saved event of the owning radix, as a flag on the plate
+ * (daemon chart_events_service.ephemeris_marks). */
+export type EphemerisEventMark = {
+  id: string;
+  name: string;
+  /** Absolute cursor JD of the event's moment. */
+  jd: number;
+  /** Date text as the Events list formats it. */
+  date: string;
+  /** Alphabetical; the first one colours the flag. */
+  tags: { id: string; name: string }[];
+  /** First paragraph of the event's note, plain text; may be empty. */
+  note: string;
+  /** A library reference whose chart is gone: it cannot be opened. */
+  missing?: boolean;
+};
+
+export type EphemerisEventMarksWire = {
+  ownerDocumentId: string;
+  /** Date ordered. */
+  marks: EphemerisEventMark[];
+};
+
+export function fetchEphemerisEventMarks(documentId: string, signal?: AbortSignal): Promise<EphemerisEventMarksWire> {
   return ephemerisDocumentJson(
-    `${daemonBaseUrl()}/api/workspace/document/${documentId}/ephemeris-natal-crossings?year=${year}`,
-    "ephemeris radix crossings",
+    `${daemonBaseUrl()}/api/workspace/document/${documentId}/ephemeris-events`,
+    "ephemeris radix",
+    signal,
+  );
+}
+
+export type EphemerisTimeLordTechnique =
+  | "zodiacal_releasing"
+  | "profections"
+  | "circumambulation"
+  | "vimshottari"
+  | "decennials"
+  | "firdaria";
+/** A ruler's period; `startSign` (0 Aries .. 11 Pisces) is the sign its
+ * plate curve is in at `startJd`, absent when the daemon could not place it. */
+export type EphemerisTimeLordPeriod = readonly [startJd: number, endJd: number, planetId: number, startSign?: number];
+/** A Primary Directions list row's own cells, as the list shows them (MZ,
+ * Prom, DC, Sig, Arc, Date) and the session label its timed opens name. */
+export type EphemerisPdMarkCells = Readonly<{
+  mz: string;
+  dc: string;
+  promParts: readonly DirectionCellPart[];
+  sigParts: readonly DirectionCellPart[];
+  prom: string;
+  sig: string;
+  arc: number;
+  displayDate: string;
+  sessionLabel: string;
+  /** A mundane (true) or zodiacal row. */
+  mundane?: boolean;
+  /** The row read as one aspect: promissor, aspect (the conjunction too) and
+   * significator, each without the aspect the list's cells fold in. */
+  promPointParts?: readonly DirectionCellPart[];
+  aspectPart?: DirectionCellPart;
+  sigPointParts?: readonly DirectionCellPart[];
+}>;
+/** A mark on the primary directions lane: one PD list row at its moment,
+ * painted as its aspect and promissor glyphs. `planetId` is the promissor's
+ * body (-1 when it is no body: it then carries its own colour); a promissor
+ * without a glyph paints its list text (`planetText`). */
+export type EphemerisTimeLordContact = Readonly<{
+  jd: number;
+  planetId: number;
+  planetGlyph: string;
+  aspectGlyph: string;
+  planetText?: string;
+  colorRole?: string;
+  colorHex?: string;
+  /** Direct (true) or converse (false); absent reads as direct. */
+  direct?: boolean;
+  /** The row's significator in the Circumambulation significator drawer's ids
+   * (the lane's releaser, `menu.significatorId`); absent when it offers none. */
+  significatorId?: string;
+  pd?: EphemerisPdMarkCells;
+}>;
+/** A ruler's glyph colour in the radix chart (dignity or planet colours per
+ * the global option), keyed by planet id: a live role with its literal. */
+export type EphemerisTimeLordPlanetColors = Readonly<Record<string, Readonly<{ colorRole?: string; colorHex?: string }>>>;
+/** The AriesMorinus glyph of each period ruler that is no plate curve, keyed
+ * by ruler id: the lunar node lords (North Node 10, South Node 11, as the
+ * Vimshottari and Firdaria lists carry Rahu and Ketu). The plate's 10 and 11
+ * are both North Node curves, so a node lord never takes a plate curve. */
+export type EphemerisTimeLordRulerGlyphs = Readonly<Record<string, string>>;
+/** One sub-level strip under the chapter row; `level` 2 is the first sub-level. */
+export type EphemerisTimeLordSubLevel = Readonly<{
+  level: number;
+  periods: readonly EphemerisTimeLordPeriod[];
+}>;
+/** One choice of a lane menu, as the technique's list offers it. */
+export type EphemerisTimeLordMenuOption = Readonly<{ value: string | number; label?: string; glyph?: string }>;
+/** The lane menu's current choices, read from the list's own truth: the
+ * zodiacal releasing binding on its owning document (with the table's option
+ * lists), the Profections mode options, the Circumambulation method option. */
+export type EphemerisTimeLordMenu = Readonly<{
+  bindingDocumentId?: string;
+  releaser?: string;
+  startSign?: number;
+  applySpiritShift?: boolean;
+  options?: Readonly<{ releaser?: readonly EphemerisTimeLordMenuOption[]; sign?: readonly EphemerisTimeLordMenuOption[] }>;
+  shiftLabel?: string;
+  zodiacal?: boolean;
+  useZodProjs?: boolean;
+  /** Profections: the profected point token and every point it can profect. */
+  profectFrom?: string;
+  profectFromOptions?: readonly EphemerisTimeLordMenuOption[];
+  /** Profections: the list's whole binding, kept when the lane writes one field. */
+  binding?: Readonly<Record<string, unknown>>;
+  useExactOa?: boolean;
+  /** Circumambulation: the shared significator and the list drawer's choices. */
+  significatorId?: string;
+  significators?: readonly CircumambulationSignificatorItem[];
+}>;
+/** The point a lane currently runs from: its AriesMorinus glyph when it has
+ * one, its name and an optional shorter name (daemon-owned, as the lane menu's
+ * choice shows it). */
+export type EphemerisTimeLordFromPoint = Readonly<{ glyph?: string; label: string; shortLabel?: string; labelKey?: string }>;
+export type EphemerisTimeLordPayload = Readonly<{
+  periods: readonly EphemerisTimeLordPeriod[];
+  fromPoint?: EphemerisTimeLordFromPoint | null;
+  subLevels?: readonly EphemerisTimeLordSubLevel[];
+  contacts?: readonly EphemerisTimeLordContact[];
+  planetColors?: EphemerisTimeLordPlanetColors;
+  rulerGlyphs?: EphemerisTimeLordRulerGlyphs;
+  menu?: EphemerisTimeLordMenu;
+}>;
+
+export function fetchEphemerisTimeLordPeriods(
+  documentId: string,
+  technique: EphemerisTimeLordTechnique,
+  signal?: AbortSignal,
+): Promise<EphemerisTimeLordPayload> {
+  return ephemerisDocumentJson(
+    `${daemonBaseUrl()}/api/workspace/document/${encodeURIComponent(documentId)}/ephemeris-time-lords?technique=${technique}`,
+    "ephemeris time lords",
     signal,
   );
 }
@@ -8731,6 +9280,19 @@ export async function storeEphemerisViewState(
  * The document carries no chart session; GenericTableView fetches
  * /api/tables/{tableId}?documentId=<doc> and renders daemon-owned rows.
  */
+/** The Primary Directions launcher's chart: activate the radix's open
+ * PDs-in-Chart chart, or open one at the radix branch's PD time. */
+export async function workspaceLaunchPdInChart(
+  docId: string,
+  signal?: AbortSignal,
+): Promise<WorkspaceOpenResult> {
+  return workspacePost<WorkspaceOpenResult>(
+    "/api/workspace/pd-in-chart/launch",
+    { docId },
+    signal,
+  );
+}
+
 export async function workspaceOpenTable(
   parentRadixId: string,
   tableId: string,
@@ -8789,6 +9351,17 @@ export async function workspaceUpdateAscensionalEventPlaceFromMap(
     { documentId, lon, lat, placeName },
     signal,
   );
+}
+
+/** The circumambulation significator on the radix owning `documentId`
+ * (null = Asc): the one truth the Circumambulation list and the ephemeris
+ * lane read. */
+export async function workspaceSetCircumambulationSignificator(
+  documentId: string,
+  significator: DirectionCustomSignificator | null,
+  signal?: AbortSignal,
+): Promise<{ documentId: string; significator: DirectionCustomSignificator | null; documents: DaemonDocumentSummary[] }> {
+  return workspacePost("/api/workspace/circumambulation-significator", { documentId, significator }, signal);
 }
 
 export async function workspaceUpdateTableBinding(
@@ -9253,7 +9826,7 @@ export type PdSpeculumMomentResult = WorkspaceOpenResult & {
  * and the Astrolabe of that radix follow; the visible one's snapshot returns. */
 export async function workspaceSetPdSpeculumMoment(params: {
   docId: string;
-  unit?: "day" | "month" | "year";
+  unit?: "day" | "week" | "month" | "year";
   delta?: number;
   date?: string;
 }): Promise<PdSpeculumMomentResult> {
@@ -9276,8 +9849,36 @@ export type WorkspaceNavigateKeyResult = {
    * attached so the skin paints from the POST result and skips the second
    * snapshot GET. See WorkspaceNavigateResult.snapshot. */
   snapshot?: ChartRenderSnapshot;
+  /** A chart-time Astrolabe's step (`astrolabe` asked): the plate at the new
+   * moment, as `fetchAstrolabe` answers it, and no `snapshot`. */
+  astrolabe?: AstrolabeGeometry | PolarAzimuthalGeometry;
+  /** The step's live surfaces when no `snapshot` carries them. */
+  liveSurfaces?: Record<string, import("@/lib/live-surfaces").LiveSurfaceResult>;
   /** Daemon handler timing for the step trace: navigation, live surfaces, total. */
   stepTiming?: { navigateMs: number; liveSurfacesMs: number; handlerMs: number };
+};
+
+/** The plate query of a chart-time Astrolabe key step (`fetchAstrolabe`'s,
+ * for the moment the step reaches). */
+export type AstrolabeStepQuery = {
+  documentId: string;
+  name: string;
+  source?: string;
+  projection?: AstrolabeProjection;
+  lattice?: boolean;
+  fullSphere?: boolean;
+  panorama?: boolean;
+  asterisms?: boolean;
+  starField?: AstrolabeStarField;
+  /** Comma-separated catalogue codes marked with rim leaders. */
+  marked?: string;
+  pdOverlay?: boolean;
+  pdFocus?: string | null;
+  reteFacts: boolean;
+  /** The base plate's star epoch (a step onto another brings its stars). */
+  baseStarEpoch?: number;
+  /** The ids of the base plate's polar ring objects (`fetchAstrolabe`). */
+  baseRing?: string[];
 };
 
 export async function workspaceAstrocartLayerNow(documentId: string): Promise<WorkspaceOpenResult> {
@@ -9305,10 +9906,11 @@ export async function workspaceNavigateKey(
   liveSurfaces: LiveSurfaceRequest[] = [],
   dashboardVisible = true,
   signal?: AbortSignal,
+  astrolabe?: AstrolabeStepQuery,
 ): Promise<WorkspaceNavigateKeyResult> {
   return workspacePost<WorkspaceNavigateKeyResult>(
     "/api/workspace/navigate-key",
-    { docId, key, shift, alt, repeat, includeSnapshot, liveSurfaces, dashboardVisible },
+    { docId, key, shift, alt, repeat, includeSnapshot, liveSurfaces, dashboardVisible, ...(astrolabe ? { astrolabe } : {}) },
     signal,
     "native-preferred",
   );
@@ -9376,10 +9978,14 @@ export async function workspaceSynastryComposite(
 // ---------------------------------------------------------------------------
 
 export type DaemonEvent =
+  | { type: "dev.frame-rehearsal"; module: string; runId: string; plan?: Record<string, unknown> }
   | { type: "chart.events.changed"; documentIds: string[] }
-  | { type: "chart.event-tags.changed"; tagCatalog: { id: string; name: string; lastUsed?: number }[]; catalogVersion: number }
+  | { type: "tags.changed"; tagCatalog: Tag[]; catalogVersion: number }
+  | { type: "library.tags.changed"; charts: Record<string, Tag[]> }
+  | { type: "library.collections.changed" }
   | { type: "daemon.ready" }
-  | { type: "style.draft.changed"; action: string; draftId?: string | null; revision?: number | null }
+  | { type: "style.draft.changed"; action: string; draftId?: string | null; revision?: number | null;
+      clientId?: string | null; draft?: import("@/lib/style-lab/client").StyleLabDraft | null }
   | { type: "documents.changed"; tree: DaemonDocumentSummary[] }
   | {
       type: "document.changed";
@@ -9408,7 +10014,7 @@ export type DaemonEvent =
       refreshMode?: string | null;
       styleOnly?: boolean;
       listDataChanged?: boolean;
-      retainedListTarget?: "aspect-list" | "speculum" | null;
+      retainedListTarget?: "aspect-list" | "speculum" | "outer-ring" | null;
       listDataDomain?: ListDataDomain | null;
       retainedListDataKey?: string;
       secondaryProgressionsDataKey?: string;
@@ -9527,9 +10133,11 @@ export function subscribeWorkspaceEvents(handlers: {
 // Product identity, release metadata, and attribution are daemon-owned. The
 // current Help manual is native React content backed by the workspace manifest.
 
-export type AboutLegacyContributor = {
-  name: string;
-  contributionKey: string;
+/** One group in the inline Morinus credit: a locale role key or a release line. */
+export type AboutMorinusCredit = {
+  names: string[];
+  roleKey?: string;
+  version?: string;
 };
 
 export type AboutPayload = {
@@ -9550,7 +10158,10 @@ export type AboutPayload = {
   creditsHeadingKey: string;
   licenseNameKey: string;
   contributorsHeadingKey: string;
-  legacyContributors: AboutLegacyContributor[];
+  contributors: string[];
+  morinusCreditsKey: string;
+  morinusCreditKey: string;
+  morinusCredits: AboutMorinusCredit[];
 };
 
 export async function fetchAbout(signal?: AbortSignal): Promise<AboutPayload> {

@@ -3,6 +3,9 @@
 
 import { create } from "zustand";
 import { useChartEventsStore } from "./chart-events-store";
+import { useEphemerisEventMarksRevisions } from "./ephemeris-event-marks-store";
+import { patchCachedChartPickerRowTags } from "@/lib/chart-picker/rows-cache";
+import { notifyChartCollectionsChanged } from "@/lib/chart-picker/collections-events";
 
 import {
   subscribeWorkspaceEvents,
@@ -35,6 +38,7 @@ import {
 
 import { snapshotHouseVisibility, withHouseVisibility } from "@/lib/chart/house-visibility";
 import { publishStyleDraftChange } from "@/lib/style-lab/draft-events";
+import { deliverFrameRehearsal } from "@/lib/graphics/rehearsal";
 
 // ---------------------------------------------------------------------------
 // Daemon-mirrored workspace tree (slice 3).
@@ -55,7 +59,7 @@ export type DaemonWorkspaceOptionsChange = {
   refreshMode: string;
   styleOnly: boolean;
   listDataChanged: boolean;
-  retainedListTarget?: "aspect-list" | "speculum" | null;
+  retainedListTarget?: "aspect-list" | "speculum" | "outer-ring" | null;
   /** The one chart input this change alters, when the daemon knows it. */
   listDataDomain?: ListDataDomain | null;
   retainedListDataKey?: string;
@@ -88,6 +92,8 @@ export type DaemonWorkspaceState = {
   /** Bumps when a radix branch's primary-direction time moves
    * (`pd_branch.changed`); the directed speculum reads that time. */
   pdBranchRevision: number;
+  /** Latest PD time per radix id, from `pd_branch.changed`. */
+  pdBranchMoments: Record<string, string>;
   /** Bumps whenever a session.changed carries rebuilt child ids — child
    * surfaces subscribe to this to live-refresh their charts (step C). */
   lastSessionChange: {
@@ -103,6 +109,8 @@ export type DaemonWorkspaceState = {
     /** Late daemon echo of a completed step burst's final cursor. Surfaces
      * already refreshed on the burst's completion edge (lib/chart/step-burst). */
     stepEcho: boolean;
+    /** The changed document's cursor after the change, when the event carries it. */
+    displayDatetime?: string | null;
     /** Monotonic counter so identical successive events still trigger. */
     seq: number;
   } | null;
@@ -191,7 +199,7 @@ export type DaemonWorkspaceState = {
     refreshMode?: string | null;
     styleOnly?: boolean;
     listDataChanged?: boolean;
-    retainedListTarget?: "aspect-list" | "speculum" | null;
+    retainedListTarget?: "aspect-list" | "speculum" | "outer-ring" | null;
     listDataDomain?: ListDataDomain | null;
     retainedListDataKey?: string;
     secondaryProgressionsDataKey?: string;
@@ -341,6 +349,7 @@ export const useDaemonWorkspaceStore = create<DaemonWorkspaceState>()((set, get)
   connection: "connecting",
   lastSessionChange: null,
   pdBranchRevision: 0,
+  pdBranchMoments: {},
   listDataRevisionByDocument: {},
   radixListDataRevisionByDocument: {},
   _settleRadixStepRevisions: () => {
@@ -545,6 +554,7 @@ export const useDaemonWorkspaceStore = create<DaemonWorkspaceState>()((set, get)
           commandEcho: change.commandEcho === true,
           stepEcho: change.changeReason === "step"
             && isSettledStepEcho(change.docId, change.displayDatetime),
+          displayDatetime: change.displayDatetime,
           seq,
         },
       };
@@ -582,12 +592,12 @@ export const useDaemonWorkspaceStore = create<DaemonWorkspaceState>()((set, get)
             : state.lastHouseFreeListOptionsChange,
         lastAspectListOptionsChange:
           listDataChanged &&
-          (!change.retainedListTarget || change.retainedListTarget === "aspect-list")
+          (!change.retainedListTarget || change.retainedListTarget === "aspect-list" || change.retainedListTarget === "outer-ring")
             ? optionsChange
             : state.lastAspectListOptionsChange,
         lastSpeculumOptionsChange:
           listDataChanged &&
-          (!change.retainedListTarget || change.retainedListTarget === "speculum")
+          (!change.retainedListTarget || change.retainedListTarget === "speculum" || change.retainedListTarget === "outer-ring")
             ? optionsChange
             : state.lastSpeculumOptionsChange,
         secondaryProgressionsDataKey:
@@ -714,14 +724,28 @@ function scheduleDeferredWorkspaceEventFlush(): void {
 function handleEvent(event: DaemonEvent): void {
   const store = useDaemonWorkspaceStore.getState();
   switch (event.type) {
-    case "chart.event-tags.changed":
+    case "dev.frame-rehearsal":
+      deliverFrameRehearsal(event);
+      break;
+    case "tags.changed":
       useChartEventsStore.getState().applyTagCatalog(event.tagCatalog, event.catalogVersion);
+      useEphemerisEventMarksRevisions.getState().bump();
+      break;
+    case "library.tags.changed":
+      patchCachedChartPickerRowTags(event.charts);
+      useChartEventsStore.getState().applyLibraryTags(event.charts);
+      useEphemerisEventMarksRevisions.getState().bump();
+      break;
+    case "library.collections.changed":
+      notifyChartCollectionsChanged();
       break;
     case "style.draft.changed":
-      publishStyleDraftChange({ draftId: event.draftId ?? null, revision: event.revision ?? null });
+      publishStyleDraftChange({ draftId: event.draftId ?? null, revision: event.revision ?? null,
+        action: event.action, clientId: event.clientId ?? null, draft: event.draft ?? null });
       break;
     case "chart.events.changed":
       useChartEventsStore.getState().invalidate(event.documentIds);
+      useEphemerisEventMarksRevisions.getState().bump(event.documentIds);
       break;
     case "daemon.ready":
       recordStartupPerfOnce("daemon-ws-ready-event");
@@ -748,7 +772,10 @@ function handleEvent(event: DaemonEvent): void {
     case "pd_branch.changed":
       // A radix branch's PD time moved: followers re-derived in the daemon.
       invalidateDocumentSnapshots(event.pdChartIds);
-      useDaemonWorkspaceStore.setState((state) => ({ pdBranchRevision: state.pdBranchRevision + 1 }));
+      useDaemonWorkspaceStore.setState((state) => ({
+        pdBranchRevision: state.pdBranchRevision + 1,
+        pdBranchMoments: { ...state.pdBranchMoments, [event.radixId]: event.momentDatetime },
+      }));
       break;
     case "active_document.changed":
       if (hasPendingWorkspaceSnapshotCommand()) {
@@ -840,7 +867,7 @@ function handleEvent(event: DaemonEvent): void {
         // active-doc tick only when that document is actually in the touched set.
         const specialistActive = housesOnly && store.documents.some(doc =>
           doc.documentId === store.activeDocumentId
-          && ["square_chart", "mundane_chart", "astrolabe", "astrolog_sphere"].includes(doc.launcherKind ?? ""));
+          && ["astrolabe", "astrolog_sphere"].includes(doc.launcherKind ?? ""));
         if ((!styleOnly || specialistActive) && touchedIds.length > 0) {
           const activeTouched =
             store.activeDocumentId != null && touchedIds.includes(store.activeDocumentId);

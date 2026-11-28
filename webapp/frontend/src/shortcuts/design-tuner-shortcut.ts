@@ -5,12 +5,13 @@
 
 import { useEffect } from "react";
 
-import { DESIGN_TUNERS_ENABLED, useDesignTunerStore } from "@/stores/design-tuner-store";
+import { useDesignTunerStore } from "@/stores/design-tuner-store";
 
-/** Shift+Cmd+D (Shift+Ctrl+D off macOS) toggles the in-frame design tuners. */
+/** Shift+Cmd+D (Shift+Ctrl+D off macOS) toggles the in-frame design tuners.
+ * Every build listens: release builds have only the Typography panel, the
+ * other tuners also require DESIGN_TUNERS_ENABLED. */
 export function useDesignTunerShortcut(): void {
   useEffect(() => {
-    if (!DESIGN_TUNERS_ENABLED) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.repeat || event.altKey || !event.shiftKey) return;
       if (!(event.metaKey || event.ctrlKey) || event.code !== "KeyD") return;

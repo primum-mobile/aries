@@ -15,7 +15,8 @@ import pd_point_selection
 from .file_transaction import exclusive_file_transaction
 
 _READ_ONLY = {'pddefaultdirection', 'pdkeycoeff', 'pdFixStarCatalog',
-              'pdFixStarMaxSelected', 'arabicPartNames', 'pdAsteroidCatalog', 'userPresets'}
+              'pdFixStarMaxSelected', 'arabicPartNames', 'pdAsteroidCatalog', 'userPresets',
+              'pointDefaults'}
 
 
 def snapshot(settings: dict, opts) -> dict:

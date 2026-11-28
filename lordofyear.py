@@ -8,6 +8,7 @@ import astrology
 import chart
 import houses
 import revolutions
+import untimed_chart
 import util
 
 
@@ -242,8 +243,11 @@ def _get_cursor_tuple(target_chart, display_datetime):
 
 
 def get_term_lord(radix, target_chart, options, display_datetime=None, cursor_jd=None):
-	"""Return (sign_idx, planet_id) for the circumambulation term lord at cursor time."""
-	if radix is None:
+	"""Return (sign_idx, planet_id) for the circumambulation term lord at cursor time.
+
+	None for an untimed radix: the Ascendant's circumambulation through the
+	bounds is a primary direction (untimed_chart)."""
+	if radix is None or untimed_chart.technique_unsupported_reason(radix, 'primary_directions'):
 		return None
 	try:
 		import circumambulation
@@ -286,8 +290,11 @@ def get_term_lord(radix, target_chart, options, display_datetime=None, cursor_jd
 
 
 def get_lord_of_year(radix, target_chart, options, display_datetime=None, cursor_jd=None):
-	"""LOY = count solar returns elapsed before cursor, advance ASC by n*30°."""
-	if radix is None:
+	"""LOY = count solar returns elapsed before cursor, advance ASC by n*30°.
+
+	None for an untimed radix: the profected Ascendant is unknown
+	(untimed_chart technique 'lord_of_year')."""
+	if radix is None or untimed_chart.technique_unsupported_reason(radix, 'lord_of_year'):
 		return None
 
 	try:
