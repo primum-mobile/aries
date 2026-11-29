@@ -3749,6 +3749,7 @@ class OptionsPatchPayload(BaseModel):
     # lesson) — keep in sync with set_options' group branches.
     almutens: Optional[dict] = None
     firdaria: Optional[dict] = None
+    timeLords: Optional[dict] = None
     eclipses: Optional[dict] = None
     #   fixedStars -> _apply_fixed_stars (which-stars SE-catalog picker:
     #   selectedCodes set; options.fixstars key set + alias map + rebuildFixStars)

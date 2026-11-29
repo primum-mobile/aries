@@ -5413,7 +5413,13 @@ class OptionsService:
             if allowed is bool:
                 value = bool(raw)
             else:
-                value = str(raw or '').strip().lower() if attr != 'profections_profect_from' else str(raw or '').strip()
+                raw_str = str(raw or '').strip()
+                if attr == 'profections_profect_from':
+                    value = raw_str
+                elif attr == 'zr_releaser':
+                    value = raw_str if zodiacalreleasing.is_arabic_part_releaser_token(raw_str) else raw_str.lower()
+                else:
+                    value = raw_str.lower()
                 if isinstance(allowed, frozenset) and value not in allowed:
                     continue
                 if attr == 'zr_releaser' and (

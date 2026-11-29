@@ -733,7 +733,12 @@ fn arch() -> &'static str {
 #[cfg(test)]
 fn normalize_update_version(version: &str) -> String {
     if let Some((base, beta)) = version.rsplit_once('b') {
-        if beta.bytes().all(|byte| byte.is_ascii_digit())
+        let beta_parts_valid = !beta.is_empty()
+            && beta.split('.').count() <= 2
+            && beta
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()));
+        if beta_parts_valid
             && base.split('.').count() == 3
             && base
                 .split('.')
@@ -1319,6 +1324,7 @@ mod tests {
     #[test]
     fn updater_version_is_valid_semver_for_legacy_beta_label() {
         assert_eq!(normalize_update_version("1.0.0b1"), "1.0.0-beta.1");
+        assert_eq!(normalize_update_version("1.0.0b13.1"), "1.0.0-beta.13.1");
         assert_eq!(normalize_update_version("1.0.0"), "1.0.0");
     }
 

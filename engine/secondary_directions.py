@@ -82,7 +82,9 @@ SECONDARY_ROW_OPTION_FIELDS = (
 
 def _glyph_table_identity():
     """Glyph tables serialized into row fields (promGlyph/sigGlyph/aspectGlyph)."""
-    table = common.common
+    table = getattr(common, 'common', None)
+    if table is None:
+        return None
     return [
         list(table.Planets), list(table.Aspects), list(table.Signs1),
         list(table.Signs2), table.Chiron, table.fortune,
