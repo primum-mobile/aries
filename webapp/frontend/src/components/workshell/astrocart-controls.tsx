@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -380,6 +381,8 @@ export function AstrocartControls({
   ) => Promise<AstrocartPrintAtlas | null>;
 }) {
   const t = useT();
+  // Desktop: the sidebar's corner X closes this view; the phone keeps its own.
+  const mobile = useMobileLayout();
   const tf = useTFallback();
   const locale = useLocale();
   const [configuration, setConfiguration] =
@@ -1007,16 +1010,31 @@ export function AstrocartControls({
       data-astrocart-controls-pane=""
     >
       <header className={LIST_PANE_CLASSES.compactHeader}>
-        <div className={LIST_PANE_CLASSES.titleGroup}>
-          <h2 className={LIST_PANE_CLASSES.title}>
-            {t("astrocart.config.title")}
-          </h2>
-          {saving || appearanceSaving ? (
-            <LoaderCircle
-              aria-label={t("astrocart.config.applying")}
-              className="size-3.5 animate-spin text-muted-foreground"
-            />
+        <div className={LIST_PANE_CLASSES.titleLeading}>
+          {/* The surface's home view: on the phone its X hides the sidebar;
+              on the desktop the sidebar's corner X does. */}
+          {mobile ? (
+            <Button
+              type="button"
+              {...LIST_BUTTON_PROPS.icon}
+              onClick={onClose}
+              aria-label={t("astrocart.config.close")}
+              title={t("astrocart.config.close")}
+            >
+              <X aria-hidden />
+            </Button>
           ) : null}
+          <div className={LIST_PANE_CLASSES.titleGroup}>
+            <h2 className={LIST_PANE_CLASSES.title}>
+              {t("astrocart.config.title")}
+            </h2>
+            {saving || appearanceSaving ? (
+              <LoaderCircle
+                aria-label={t("astrocart.config.applying")}
+                className="size-3.5 animate-spin text-muted-foreground"
+              />
+            ) : null}
+          </div>
         </div>
         <div className="flex items-center gap-0.5">
           <Button
@@ -1028,15 +1046,6 @@ export function AstrocartControls({
             title={t("astrocart.config.resetMapView")}
           >
             <RotateCcw aria-hidden />
-          </Button>
-          <Button
-            type="button"
-            {...LIST_BUTTON_PROPS.icon}
-            onClick={onClose}
-            aria-label={t("astrocart.config.close")}
-            title={t("astrocart.config.close")}
-          >
-            <X aria-hidden />
           </Button>
         </div>
       </header>

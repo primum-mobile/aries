@@ -68,7 +68,7 @@ export function PdPositionsView({ documentId, sourceName, chart, onClose }: Prop
   const unavailable = untimedUnavailable(payload);
   return (
     <RetainedPaneShell title={t("table.pd_positions")} sourceName={payload?.sourceName ?? sourceName}
-      closeLabel={t("pdPositions.close")} onClose={onClose} closePosition="leading" closeAppearance="list"
+      closeLabel={t("pdPositions.close")} onClose={onClose} closeAppearance="list"
       toolbar={payload && !unavailable ? <DirectedSignificatorsExport payload={payload} /> : null}>
       {unavailable ? null : (
         <div className={`${LIST_PANE_CLASSES.controlRow} border-b border-border px-[var(--aries-pane-header-padding-x)] py-[var(--aries-pane-header-padding-y)]`}>

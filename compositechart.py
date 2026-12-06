@@ -281,8 +281,8 @@ def _materialize_full_chart_state(comp, abovehor=None):
 		abovehor,
 	)
 	comp.calcSyzygy()
-	comp.calcArabicParts()
 	comp.rebuildFixStars()
+	comp.calcLots()
 	comp.calcMidPoints()
 	comp.rebuildRiseSet()
 	comp.zodpars = zodpars.ZodPars(comp.planets, comp.obl[0])

@@ -43,6 +43,8 @@ MENU_LABEL_KEYS: dict[str, str] = {
     "Harmonic number": "chartmenu.harmonicNumber",
     "Simple Chart": "chartmenu.simpleChart",
     "Dodecatemoria": "chartmenu.dodecatemoria",
+    "Ascensional times": "chartmenu.ascensionalTimes",
+    "Planetary years": "chartmenu.planetaryYears",
     "Arabic parts": "chartmenu.arabicParts",
     "Antiscia": "chartmenu.antiscia",
     "Contra-antiscia": "chartmenu.contraAntiscia",

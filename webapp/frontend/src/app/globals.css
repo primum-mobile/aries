@@ -119,7 +119,13 @@
   --aries-astrocart-map-eclipse-center-color: var(--aries-signal);
   --aries-astrocart-map-eclipse-center-opacity: 0.96;
   --aries-astrocart-map-eclipse-center-width: 2px;
+  --aries-astrocart-map-eclipse-contact-radius: 2.5px;
+  --aries-astrocart-map-eclipse-curve-opacity: 0.9;
+  --aries-astrocart-map-eclipse-curve-width: 0.8px;
   --aries-astrocart-map-eclipse-fill-opacity: 0.9;
+  --aries-astrocart-map-eclipse-graticule-color: #59616a;
+  --aries-astrocart-map-eclipse-graticule-opacity: 0.5;
+  --aries-astrocart-map-eclipse-graticule-width: 0.4px;
   --aries-astrocart-map-eclipse-halo-color: rgba(8,11,15,0.92);
   --aries-astrocart-map-eclipse-label-halo-width: 1.3px;
   --aries-astrocart-map-eclipse-label-opacity: 1;
@@ -129,15 +135,18 @@
   --aries-astrocart-map-eclipse-limit-dash-on: 3px;
   --aries-astrocart-map-eclipse-limit-opacity: 0.78;
   --aries-astrocart-map-eclipse-limit-width: 1.2px;
+  --aries-astrocart-map-eclipse-magnitude-color: #4f8cff;
   --aries-astrocart-map-eclipse-maximum-radius: 4.5px;
   --aries-astrocart-map-eclipse-maximum-stroke-width: 2px;
   --aries-astrocart-map-eclipse-outline-color: #c8c2b5;
   --aries-astrocart-map-eclipse-outline-opacity: 0.24;
   --aries-astrocart-map-eclipse-outline-width: 0.8px;
+  --aries-astrocart-map-eclipse-rise-set-color: #c9a7ff;
   --aries-astrocart-map-eclipse-shadow-blur: 3px;
   --aries-astrocart-map-eclipse-shadow-color: rgba(5,6,7,0.34);
   --aries-astrocart-map-eclipse-shadow-opacity: 0.92;
   --aries-astrocart-map-eclipse-shadow-width: 12px;
+  --aries-astrocart-map-eclipse-time-color: #2ecc71;
   --aries-astrocart-map-fallback-asc-color: #2ecc71;
   --aries-astrocart-map-fallback-dsc-color: #f39c12;
   --aries-astrocart-map-fallback-ic-color: #8e44ad;
@@ -1295,6 +1304,8 @@ html {
   --aries-font-size-base: 12px;
   --aries-font-size-reading: 13px;
   --aries-font-line-height-reading: 20px;
+  /* Line height of the empty-workspace splash text, independent of the face leading. */
+  --aries-font-line-height-splash: 1.55;
   /* Per-typeface text setting (lib/typeface-text.ts): neutral shipped values;
      a face's baked values go in a :root[data-ui-face="<slug>"] rule, and the
      Typeface dev panel tunes the current face live. */
@@ -1357,6 +1368,9 @@ html {
   --aries-inspector-padding-bottom: 16px;
   --aries-inspector-heading-gap: 8px;
   --aries-inspector-row-gap: 2px;
+  /* The inspector Speculum's row line height, independent of the face leading;
+   * a table is read down columns and across rows, so it needs more air than prose. */
+  --aries-inspector-speculum-leading: 1.55;
   --aries-inspector-column-gap: 16px;
   --aries-inspector-label-width: 88px;
   --aries-inspector-section-gap: calc(var(--aries-section-gap) * 2 / 5);
@@ -1419,6 +1433,13 @@ html {
   --aries-titlebar-padding-x: 8px;
   --aries-titlebar-title-padding-x: 8px;
   --aries-titlebar-cluster-gap: 4px;
+  /* The right sidebar's corner X: a close mark, smaller and dimmer than the
+   * titlebar glyphs, and the gap that sets the List glyph apart from it. */
+  --aries-sidebar-close-icon-size: 12px;
+  --aries-sidebar-close-tone: 20%;
+  --aries-sidebar-corner-gap: 8px;
+  /* Between the titlebar's glyph groups: chart, sidebar, Settings. */
+  --aries-titlebar-group-gap: 14px;
   --aries-ui-scale: 1;
   --aries-sidebar-row-height: 30px;
   --aries-list-font-size-dense: var(--aries-font-size-small);
@@ -1463,6 +1484,9 @@ html {
   --aries-search-sign-glyph-size: 14px;
   --aries-search-ingress-arrow-size: 13px;
   --aries-search-marker-size: 9px;
+  /* Each side of a From / To cell holds one glyph and one two-letter marker
+     (R, SD, SR). The column never gets narrower than that. */
+  --aries-search-side-slot-min: calc(var(--aries-search-glyph-size) + var(--aries-control-gap-compact) + var(--aries-search-marker-size) * 1.4);
   /* Chart modules (aspect matrix, dashboard grid, declination scale, Moon
      list): one line colour, hairline rules and a heavier frame/axis. */
   --aries-chart-module-rule-width: 1px;
@@ -1813,6 +1837,7 @@ html {
   --aries-material-state-background: initial;
   --aries-titlebar-text: color-mix(in srgb, var(--aries-text-primary) 84%, var(--aries-background));
   --aries-titlebar-icon: color-mix(in srgb, var(--aries-text-primary) 44%, var(--aries-background));
+  --aries-sidebar-close-icon: color-mix(in srgb, var(--aries-text-primary) var(--aries-sidebar-close-tone), var(--aries-background));
   --aries-titlebar-icon-active: color-mix(in srgb, var(--aries-text-primary) 82%, var(--aries-background));
   --aries-titlebar-icon-hover: color-mix(in srgb, var(--aries-text-primary) 88%, var(--aries-background));
   --aries-statusbar-text: color-mix(in srgb, var(--aries-text-primary) 42%, var(--aries-surface));
@@ -1926,6 +1951,21 @@ html {
   --radius: var(--aries-radius-md);
 
   color-scheme: dark;
+}
+
+/* Baked per-typeface text settings; lib/typeface-text.ts TYPEFACE_BAKED holds
+ * the same values, and the Typography panel resets a face to them. */
+:root[data-ui-face="hershey-simplex"] {
+  --aries-font-face-word-spacing: -0.14em;
+  --aries-font-face-leading: 0.9;
+}
+:root[data-ui-face="system-ui"] {
+  --aries-font-face-tracking: 0.005em;
+  --aries-font-face-word-spacing: -0.05em;
+}
+:root[data-ui-face="kosugi-aries"] {
+  --aries-font-face-tracking: 0.09em;
+  --aries-font-face-word-spacing: 0.15em;
 }
 
 html[data-theme-ready="pending"],
@@ -2052,6 +2092,14 @@ html[data-theme-ready="pending"] body {
   word-break: normal;
 }
 
+.aries-inspector-speculum-table {
+  line-height: var(--aries-inspector-speculum-leading);
+}
+
+.aries-splash-text {
+  line-height: var(--aries-font-line-height-splash);
+}
+
 .aries-inspector-speculum-compact-angle,
 .aries-inspector-speculum-degree-angle,
 .aries-inspector-speculum-compact-speed,
@@ -2141,6 +2189,19 @@ html[data-theme-ready="pending"] body {
   z-index: 30;
   height: auto;
   max-height: none;
+}
+
+/* Search full screen: the right pane spreads over the chart frame. The chart
+ * column keeps its size and stays mounted, unpainted, as above. */
+.right-pane-split:has(> aside[data-right-pane-full]) > .bottom-pane-column {
+  visibility: hidden;
+}
+
+.right-pane-split > aside[data-right-pane-full] {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  border-left-width: 0;
 }
 
 .bottom-pane-column > [data-bottom-pane-cap] {
@@ -3190,6 +3251,23 @@ html[data-theme-ready="pending"] body {
   padding-inline-start: 0;
 }
 
+/* Midpoints: the slash at 80% in the muted text colour, the longitude's sign
+ * glyph at 80%.
+ * Each content box keeps 1em of the row's text (1.25 of its own 0.8em), so the
+ * row stays one row unit; the width reserve follows the smaller glyphs. */
+.aries-pane-doc-tile[data-doc-tile="midpoints"] td.aries-pane-doc-pair-slash {
+  color: var(--aries-text-muted);
+}
+
+.aries-pane-doc-tile[data-doc-tile="midpoints"] td:is(.aries-pane-doc-pair-slash, .aries-pane-sign) > :is(.aries-pane-doc-c, .aries-pane-reserve) {
+  font-size: 0.8em;
+}
+
+.aries-pane-doc-tile[data-doc-tile="midpoints"] td:is(.aries-pane-doc-pair-slash, .aries-pane-sign) > .aries-pane-doc-c {
+  height: 1.25em;
+  line-height: 1.25em;
+}
+
 /* lead: the Speculum body column's alignment (right, against the first value). */
 .aries-pane-doc-table td.aries-pane-doc-lead {
   text-align: right;
@@ -3997,13 +4075,11 @@ html[data-theme-ready="pending"] body {
    * one (no thumb, an empty gutter). A list that cannot overflow sideways
    * opts out with `aries-list-scroller--native` (x axis hidden instead)
    * and keeps the native macOS overlay scrollbar. */
-  :root:not([data-aries-os="windows"]) .aries-list-scroller:not(.aries-list-scroller--native)::-webkit-scrollbar,
-  :root:not([data-aries-os="windows"]) .aries-search-results-scroller::-webkit-scrollbar {
+  :root:not([data-aries-os="windows"]) .aries-list-scroller:not(.aries-list-scroller--native)::-webkit-scrollbar {
     height: 0;
   }
 
-  :root:not([data-aries-os="windows"]) .aries-list-scroller:not(.aries-list-scroller--native)::-webkit-scrollbar:horizontal,
-  :root:not([data-aries-os="windows"]) .aries-search-results-scroller::-webkit-scrollbar:horizontal {
+  :root:not([data-aries-os="windows"]) .aries-list-scroller:not(.aries-list-scroller--native)::-webkit-scrollbar:horizontal {
     display: none;
   }
 
@@ -4228,6 +4304,77 @@ aside[data-right-pane-module] {
   --sidebar-width: 0px;
   --right-pane-width: 0px;
   --bottom-pane-height: 0px;
+}
+
+/* Right sidebar band trial (development builds; dev panel "Sidebar band",
+ * src/stores/sidebar-band-store.ts). The desktop aside carries
+ * data-sidebar-band; the phone never does. Off is the shipped band.
+ *
+ * The shared header layer marks itself: .aries-pane-header (the pane's top
+ * header, whose top padding sits under the band), .aries-pane-title-row and
+ * .aries-pane-title (the title the band can hold). Only a pane's first header
+ * takes part: a header nested in another, or after one, keeps its layout.
+ *
+ * "pull": the band stays; the header's own top padding goes.
+ * "title": the band's room goes to the pane. The title line moves up into
+ * it, between the corner glyphs and the titlebar glyph cluster
+ * (--titlebar-right-reserve, written on <html> only when the cluster's width
+ * changes, never during a drag); the row's trailing tools wrap to the next
+ * line. Search, Calendar and Chart Style have no title row and keep the band,
+ * as does the Inspector while it shows a hovered object. */
+aside[data-sidebar-band="pull"] .aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header),
+aside[data-sidebar-band="title"] .aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header) {
+  padding-top: 0;
+}
+aside[data-sidebar-band="title"]:not([data-right-pane-module="transit-search"], [data-right-pane-module="calendar"], [data-right-pane-module="chart-style"]) {
+  padding-top: 0;
+}
+aside[data-sidebar-band="title"] [data-inspector-view="region"] {
+  padding-top: var(--titlebar-pane-pad-top);
+}
+aside[data-sidebar-band="title"] :is(.aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header).aries-pane-title-row, .aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header) > .aries-pane-title-row) {
+  flex-wrap: wrap;
+}
+aside[data-sidebar-band="title"] :is(.aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header) > .aries-pane-title, .aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header) > .aries-pane-title-row > .aries-pane-title) {
+  flex: 0 0 100%;
+  box-sizing: border-box;
+  min-height: var(--titlebar-h);
+  flex-wrap: wrap;
+  align-content: center;
+  transform: translateY(var(--titlebar-content-offset-y));
+}
+aside[data-sidebar-band="title"] :is(.aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header).aries-pane-header--inspector > .aries-pane-title, .aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header).aries-pane-header--inspector > .aries-pane-title-row > .aries-pane-title) {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+aside[data-sidebar-band="title"] :is(.aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header) > .aries-pane-title, .aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header) > .aries-pane-title-row > .aries-pane-title) {
+  padding-left: max(0px, calc((var(--aries-pane-header-padding-x) - (var(--morinus-header-btn-w) - var(--morinus-header-icon-size)) / 2 + 1 * (var(--morinus-header-btn-w) + var(--aries-titlebar-cluster-gap))) - var(--aries-pane-header-padding-x)));
+  padding-right: max(0px, calc(var(--titlebar-right-reserve, 0px) - var(--aries-pane-header-padding-x)));
+}
+aside[data-sidebar-band="title"] > [data-sidebar-corner-glyphs="2"] ~ * :is(.aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header) > .aries-pane-title, .aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header) > .aries-pane-title-row > .aries-pane-title) {
+  padding-left: max(0px, calc((var(--aries-pane-header-padding-x) - (var(--morinus-header-btn-w) - var(--morinus-header-icon-size)) / 2 + 2 * (var(--morinus-header-btn-w) + var(--aries-titlebar-cluster-gap))) - var(--aries-pane-header-padding-x)));
+}
+aside[data-sidebar-band="title"] :is(.aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header).aries-pane-header--compact > .aries-pane-title, .aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header).aries-pane-header--compact > .aries-pane-title-row > .aries-pane-title) {
+  padding-left: max(0px, calc((var(--aries-pane-header-padding-x) - (var(--morinus-header-btn-w) - var(--morinus-header-icon-size)) / 2 + 1 * (var(--morinus-header-btn-w) + var(--aries-titlebar-cluster-gap))) - var(--aries-pane-header-compact-padding-x)));
+  padding-right: max(0px, calc(var(--titlebar-right-reserve, 0px) - var(--aries-pane-header-compact-padding-x)));
+}
+aside[data-sidebar-band="title"] > [data-sidebar-corner-glyphs="2"] ~ * :is(.aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header).aries-pane-header--compact > .aries-pane-title, .aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header).aries-pane-header--compact > .aries-pane-title-row > .aries-pane-title) {
+  padding-left: max(0px, calc((var(--aries-pane-header-padding-x) - (var(--morinus-header-btn-w) - var(--morinus-header-icon-size)) / 2 + 2 * (var(--morinus-header-btn-w) + var(--aries-titlebar-cluster-gap))) - var(--aries-pane-header-compact-padding-x)));
+}
+aside[data-sidebar-band="title"] :is(.aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header).aries-pane-header--inspector > .aries-pane-title, .aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header).aries-pane-header--inspector > .aries-pane-title-row > .aries-pane-title) {
+  padding-left: max(0px, calc((var(--aries-pane-header-padding-x) - (var(--morinus-header-btn-w) - var(--morinus-header-icon-size)) / 2 + 1 * (var(--morinus-header-btn-w) + var(--aries-titlebar-cluster-gap))) - var(--aries-inspector-padding-x)));
+  padding-right: max(0px, calc(var(--titlebar-right-reserve, 0px) - var(--aries-inspector-padding-x)));
+}
+aside[data-sidebar-band="title"] > [data-sidebar-corner-glyphs="2"] ~ * :is(.aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header).aries-pane-header--inspector > .aries-pane-title, .aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header).aries-pane-header--inspector > .aries-pane-title-row > .aries-pane-title) {
+  padding-left: max(0px, calc((var(--aries-pane-header-padding-x) - (var(--morinus-header-btn-w) - var(--morinus-header-icon-size)) / 2 + 2 * (var(--morinus-header-btn-w) + var(--aries-titlebar-cluster-gap))) - var(--aries-inspector-padding-x)));
+}
+aside[data-sidebar-band="title"] :is(.aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header).aries-pane-header--notes > .aries-pane-title, .aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header).aries-pane-header--notes > .aries-pane-title-row > .aries-pane-title) {
+  padding-left: max(0px, calc((var(--aries-pane-header-padding-x) - (var(--morinus-header-btn-w) - var(--morinus-header-icon-size)) / 2 + 1 * (var(--morinus-header-btn-w) + var(--aries-titlebar-cluster-gap))) - calc(var(--aries-notes-padding) + var(--aries-notes-gap))));
+  padding-right: max(0px, calc(var(--titlebar-right-reserve, 0px) - calc(var(--aries-notes-padding) + var(--aries-notes-gap))));
+}
+aside[data-sidebar-band="title"] > [data-sidebar-corner-glyphs="2"] ~ * :is(.aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header).aries-pane-header--notes > .aries-pane-title, .aries-pane-header:not(.aries-pane-header .aries-pane-header, .aries-pane-header ~ * .aries-pane-header).aries-pane-header--notes > .aries-pane-title-row > .aries-pane-title) {
+  padding-left: max(0px, calc((var(--aries-pane-header-padding-x) - (var(--morinus-header-btn-w) - var(--morinus-header-icon-size)) / 2 + 2 * (var(--morinus-header-btn-w) + var(--aries-titlebar-cluster-gap))) - calc(var(--aries-notes-padding) + var(--aries-notes-gap))));
 }
 
 /* While the sash is dragged, <html> carries data-sidebar-resizing (set
@@ -5177,6 +5324,32 @@ aside[data-right-pane-module] {
 }
 .is-tauri.is-macos {
   --titlebar-left-controls-x: 84px;
+}
+
+/* Desktop title over the chart field.
+ * The row spans from the left navigator's edge to the right sidebar's edge,
+ * and never reaches under the left controls or the right glyph cluster (the
+ * reserves, measured from those clusters by workspace-content.tsx). The field
+ * edges are registered, non-inherited lengths, so a drag restyles only this
+ * row, and they animate with the sidebars on the shell's own duration and
+ * easing. Drags and first paint move them without a transition, as the
+ * sidebars do. */
+@property --titlebar-field-left { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --titlebar-field-right { syntax: "<length>"; inherits: false; initial-value: 0px; }
+[data-aries-titlebar-title-row][data-title-over-field] {
+  left: max(var(--titlebar-field-left), var(--titlebar-left-reserve, 0px));
+  right: max(var(--titlebar-field-right), var(--titlebar-right-reserve, 0px));
+  transition: --titlebar-field-left var(--aries-motion-shell-duration) var(--aries-motion-shell-ease);
+}
+[data-aries-titlebar-title-row][data-title-over-field][data-right-track-transitioning] {
+  transition:
+    --titlebar-field-left var(--aries-motion-shell-duration) var(--aries-motion-shell-ease),
+    --titlebar-field-right var(--aries-motion-shell-duration) var(--aries-motion-shell-ease);
+}
+[data-sidebar-resizing] [data-aries-titlebar-title-row],
+[data-right-pane-resizing] [data-aries-titlebar-title-row],
+[data-initial-settle] [data-aries-titlebar-title-row] {
+  transition: none !important;
 }
 
 /* Launcher shortcuts are hover/focus information, not a permanent column.

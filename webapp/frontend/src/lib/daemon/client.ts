@@ -3551,10 +3551,14 @@ export type TransitSearchDefaults = {
   significatorIds: string[];
   aspects: string[];
   includeSignChanges: boolean;
+  signChangeIngresses: boolean;
+  signChangeSynodic: boolean;
   promittorMotion: TransitSearchMotionFilter;
   significatorMotion: TransitSearchMotionFilter;
   moonPhase: MoonPhaseFilter;
   lunationOrb: number;
+  /** Lunation and eclipse contacts to the chart's points (off after the Transit Calendar). */
+  lunationContacts?: boolean;
   partFilter: string;
   defaultOffsetMonths: number;
   defaultRangeMonths: number;
@@ -3590,6 +3594,8 @@ export type TransitSearchCatalog = {
   builtinSignificatorIds: string[];
   partIds: string[];
   aspects: TransitSearchAspect[];
+  /** Transit Calendar contents and range defaults (options `search` group). */
+  searchOptions: OptionsSearch;
   presets: TransitSearchPresets;
   defaults: TransitSearchDefaults;
   timeDisplay: EventTimeDisplayMeta;
@@ -3661,6 +3667,9 @@ export type TransitSearchRequest = {
   significatorIds: string[];
   aspects: string[];
   includeSignChanges: boolean;
+  /** Parts of Ingress/Synodic; each defaults to on. */
+  signChangeIngresses?: boolean;
+  signChangeSynodic?: boolean;
   includeTemporal?: boolean;
   includeOrbTemporal?: boolean;
   partFilter?: string;
@@ -3670,6 +3679,7 @@ export type TransitSearchRequest = {
   significatorMotion?: TransitSearchMotionFilter;
   moonPhase?: MoonPhaseFilter;
   lunationOrb?: number;
+  lunationContacts?: boolean;
   limit?: number;
   persistSettings?: boolean;
   ownerScope?: string;
@@ -3764,6 +3774,8 @@ export async function runTransitSearch(
       significatorIds: params.significatorIds,
       aspects: params.aspects,
       includeSignChanges: params.includeSignChanges,
+      signChangeIngresses: params.signChangeIngresses ?? true,
+      signChangeSynodic: params.signChangeSynodic ?? true,
       includeTemporal: (params.includeTemporal ?? false) || (params.includeOrbTemporal ?? false),
       includeOrbTemporal: params.includeOrbTemporal ?? false,
       partFilter: params.partFilter ?? "",
@@ -3773,6 +3785,7 @@ export async function runTransitSearch(
       significatorMotion: params.significatorMotion ?? "",
       moonPhase: params.moonPhase ?? "",
       lunationOrb: params.lunationOrb ?? 3,
+      lunationContacts: params.lunationContacts !== false,
       limit: params.limit ?? 500,
       persistSettings: params.persistSettings ?? true,
     },
@@ -4055,6 +4068,8 @@ function transitSearchRequestBody(params: TransitSearchRequest) {
     significatorIds: params.significatorIds,
     aspects: params.aspects,
     includeSignChanges: params.includeSignChanges,
+    signChangeIngresses: params.signChangeIngresses ?? true,
+    signChangeSynodic: params.signChangeSynodic ?? true,
     includeTemporal: (params.includeTemporal ?? false) || (params.includeOrbTemporal ?? false),
     includeOrbTemporal: params.includeOrbTemporal ?? false,
     partFilter: params.partFilter ?? "",
@@ -4064,6 +4079,7 @@ function transitSearchRequestBody(params: TransitSearchRequest) {
     significatorMotion: params.significatorMotion ?? "",
     moonPhase: params.moonPhase ?? "",
     lunationOrb: params.lunationOrb ?? 3,
+    lunationContacts: params.lunationContacts !== false,
     limit: params.limit ?? 500,
     persistSettings: params.persistSettings ?? true,
     ownerScope: params.ownerScope ?? "search",
@@ -5224,6 +5240,7 @@ export type OptionsDisplay = {
   astrocart_show_house_lines: boolean;
   astrocart_show_zodiac_lines: boolean;
   astrocart_show_country_labels: boolean;
+  astrocart_show_eclipse_details: boolean;
   // Fixed-length bool vectors — per-index labels/glyphs come from the catalog.
   transcendental: boolean[]; // 3: U/N/P (catalog.transcendentalLabels)
   aspect: boolean[]; // 12: per-aspect draw toggle (catalog.aspectLabels)
@@ -5614,6 +5631,20 @@ export type OptionsEclipses = {
   prenatal_eclipse_mode: "solar_only" | "solar_and_lunar";
 };
 
+/** Search defaults shared by the Search pane and Settings
+ * (options_service._read_search / _apply_search). */
+export type OptionsSearch = {
+  search_calendar_aspects: boolean;
+  search_calendar_ingresses: boolean;
+  search_calendar_synodic: boolean;
+  search_calendar_lunations: boolean;
+  search_calendar_eclipses: boolean;
+  search_calendar_heliacal: boolean;
+  search_default_offset_months: number;
+  search_default_range_months: number;
+  search_lifetime_years: number;
+};
+
 // One Swiss-Ephemeris fixed-star catalog row (fixstarsdlg.FixStarCatalog,
 // fixstarsdlg.py:16-114). `code` is the catalog nomenclature (the
 // options.fixstars key); lon/lat are pre-formatted display strings, lonValue/
@@ -5747,51 +5778,41 @@ export type OptionsRevolutions = {
   revsidereal_marr_planet: boolean;
 };
 
-/** One stored Arabic part (options.arabicparts row) as the daemon reads it
- * through the arabicparts.ArabicParts slot helpers
- * (options_service._read_planets_points). `formula` is the rendered display
- * string (the wx dialog's Formula column). */
-/** One refdeg slot as the daemon stores it (arabicpartsdlg.py parts_refdeg
- * shapes): a DE absolute degree (int), a legacy lot-name reference (string),
- * or an embedded formula [a, b, c, subRefdeg]. Opaque to the skin — values
- * round-trip to the Python brain untouched. */
-export type ArabicRefSlot = number | string | unknown[];
+/** A lot formula term: a point id (`planet:venus`, `house-cusp:9`,
+ * `point:syzygy`, `fixstar:alTau`), `ruler:<term>`, `degree:<n>` or
+ * `lot:<name>`. */
+export type LotTerm = string;
+export type LotTerms = [LotTerm, LotTerm, LotTerm];
 
+/** Picker section of a formula point, in display order. */
+export type ArabicPartTermGroup = "planets" | "asteroids" | "cusps" | "points" | "fixstars";
+
+/** One lot as options_service._read_planets_points reads it. The formula
+ * texts are the daemon's: base, at night and for a woman (null when the
+ * same as the base). */
 export type ArabicPartMeta = {
   index: number;
   name: string;
-  formula: string;
-  diurnal: boolean;
   active: boolean;
-  gendered: boolean;
-  hasFemaleFormula: boolean;
-  hasNocturnalFormula: boolean;
-  /** Raw calculator state (A/B/C integer codes + refdeg triplet) so the
-   * editor can prefill without re-deriving anything. */
-  codes: number[];
-  refdeg: ArabicRefSlot[];
-  femaleCodes: number[] | null;
-  femaleRefdeg: ArabicRefSlot[] | null;
-  nocturnalCodes: number[] | null;
-  nocturnalRefdeg: ArabicRefSlot[] | null;
-  nocturnalFormula: string | null;
-  /** Embedded-formula pack other lots' RE pickers reference this row by
-   * (arabicpartsdlg.py:1453-1457). Opaque. */
-  embed: unknown[];
+  terms: LotTerms;
+  nightTerms: LotTerms | null;
+  femaleTerms: LotTerms | null;
+  reverseAtNight: boolean;
+  reverseForFemale: boolean;
+  formula: string;
+  nightFormula: string | null;
+  femaleFormula: string | null;
 };
 
-/** Full lot-formula editor state (options_service._build_part_from_fields /
- * preview_arabic_part). The Python brain owns all validation + formatting. */
+/** One lot from the editor (options_service._lot_from_fields /
+ * preview_arabic_part). The daemon validates and formats. */
 export type ArabicPartSpec = {
   name: string;
-  codes: number[];
-  refdeg: ArabicRefSlot[];
-  diurnal: boolean;
-  gendered: boolean;
-  femaleCodes?: number[] | null;
-  femaleRefdeg?: ArabicRefSlot[] | null;
-  nocturnalCodes?: number[] | null;
-  nocturnalRefdeg?: ArabicRefSlot[] | null;
+  terms: LotTerms;
+  nightTerms: LotTerms | null;
+  femaleTerms: LotTerms | null;
+  reverseAtNight: boolean;
+  reverseForFemale: boolean;
   active?: boolean;
 };
 
@@ -5929,12 +5950,10 @@ export type OptionsCatalog = {
   // Planets/Points choice catalogs (mtexts labels; options_service)
   nodeModes: EnumChoice[]; // meannode as 1=Mean / 0=True
   syzygyModes: EnumChoice[]; // syzmoon 0..2
-  // Lot-formula calculator catalogs (options_service._arabic_part_terms —
-  // mtexts.partstxts/conv, the wx A/B/C combo oracle). kind marks tokens that
-  // unlock the inline RE/DE sub-controls.
-  arabicPartTerms: { value: number; label: string; kind: "" | "RE" | "DE" }[];
-  zodiacSigns: string[]; // 12 DE sign-picker labels
-  lotOfFortuneName: string; // synthetic LoF row title / RE row-0 label
+  // Points a lot formula can name (options_service._arabic_part_terms).
+  arabicPartTerms: { value: LotTerm; label: string; group: ArabicPartTermGroup }[];
+  zodiacSigns: string[]; // 12 sign labels for a degree term
+  lotOfFortuneName: string; // Fortune row title
   // Relationship / eclipse / firdaria / almuten dialog choice catalogs
   // (options_service._read_catalog; compositeoptsdlg / firdariadlg / eclipse radio).
   compositeMethods: EnumChoice[]; // composite_method 0..2 (ASC method)
@@ -6190,6 +6209,7 @@ export type OptionsPayload = {
   firdaria: OptionsFirdaria;
   timeLords: OptionsTimeLords;
   eclipses: OptionsEclipses;
+  search: OptionsSearch;
   fixedStars: OptionsFixedStars;
   asteroids: OptionsAsteroids;
   relationshipCharts: OptionsRelationshipCharts;
@@ -6259,6 +6279,8 @@ export type OptionsPatch = {
   /** Eclipse chart-moment radio (options_service._apply_eclipses —
    * morin._set_eclipse_chart_moment_mode, morin.py:958-976). */
   eclipses?: Partial<OptionsEclipses>;
+  /** Search defaults (options_service._apply_search). */
+  search?: Partial<OptionsSearch>;
   /** Fixed-stars which-stars picker (options_service._apply_fixed_stars —
    * fixstarsdlg.FixStarsDlg.check, fixstarsdlg.py:501-549). selectedCodes
    * becomes the options.fixstars key set (retained codes keep their orb, new
@@ -6304,19 +6326,17 @@ export type OptionsPatch = {
   > & {
     partsActive?: { index: number; active: boolean }[];
     removeIndex?: number;
-    /** Lot-formula calculator intents (options_service._apply_planets_points):
-     * addPart appends one row (wx OnAdd), updatePart rewrites one row by index
-     * (wx OnModify/_onLiveEdit), removeAll deletes every user part keeping the
-     * synthetic LoF (wx OnRemoveAll). */
+    /** Lot intents (options_service._apply_planets_points): addPart appends
+     * one lot, updatePart rewrites one by index (a rename follows into every
+     * lot that names it), removeAll deletes every lot but Fortune. */
     addPart?: ArabicPartSpec;
     updatePart?: ArabicPartSpec & { index: number };
     removeAll?: boolean;
   };
 };
 
-/** Parse + format a candidate lot formula in the Python brain — the wx
- * calculator's live Formula column (POST /api/options/arabic-parts/preview).
- * Never assembled in TypeScript. */
+/** Formula text of an unsaved lot from the daemon
+ * (POST /api/options/arabic-parts/preview). */
 export async function previewArabicPart(
   spec: Omit<ArabicPartSpec, "name"> & { name?: string },
   signal?: AbortSignal,
@@ -6337,8 +6357,7 @@ export async function previewArabicPart(
   };
 }
 
-/** Export text byte-compatible with the wx OnExport JSON file — serialized by
- * Python (GET /api/options/arabic-parts/export). */
+/** The lots as an export file (GET /api/options/arabic-parts/export). */
 export async function exportArabicParts(): Promise<string> {
   const response = await daemonFetch(`${daemonBaseUrl()}/api/options/arabic-parts/export`, {
     cache: "no-store",
@@ -6349,9 +6368,9 @@ export async function exportArabicParts(): Promise<string> {
   return await response.text();
 }
 
-/** Append parts from a JSON export with wx OnImport semantics (duplicates/
- * invalid skipped, name refs resolved server-side). Returns the refreshed
- * options payload plus imported/skipped/unresolved counts. */
+/** Append lots from an export file, new or old format (a taken name or an
+ * unreadable formula is skipped). Returns the refreshed options payload plus
+ * imported/skipped/unresolved counts. */
 export async function importArabicParts(
   parts: unknown[],
 ): Promise<OptionsPayload & { imported: number; skipped: number; unresolved: number }> {
@@ -6930,8 +6949,6 @@ export type DaemonDocumentSummary = {
   // Solar-eclipse path overlay carried by astrocart docs opened via
   // "Show Eclipse Path on Map" (morin.py:16211-16227 wx twin).
   eclipseEvent?: { jdUt: number; retflag: number } | null;
-  ascensionalEventJd?: number | null;
-  ascensionalEventPlace?: Record<string, unknown> | null;
   ascensionalApplyPrecession?: boolean | null;
   // RUNTIME session gate keyed by skin dispatch id (workspace_service
   // ._enabled_actions, the wx-free twin of morin._workspace_navigation_state).
@@ -6992,8 +7009,8 @@ export type ShortcutEntry = {
   /** Display chord/glyph(s) for the key, e.g. "T", "⌘ F", "⇧ + ← / →". */
   keys: string;
   label: string;
-  /** Desktop overlay section title (TIME STEP / CHART MODES / VIEW / WORKSPACE),
-   * sourced from shortcut_registry.SHORTCUT_HELP_GROUPS — NOT an invented scope. */
+  /** Help section id from shortcut_registry.py (WORKSPACE, CHART MODES,
+   * TIME STEP, VIEW, or a view group such as ASTROLABE); never shown as text. */
   group: string;
   /** Skin dispatch id when this row maps to a launcher (CHART MODES rows). */
   commandId?: string;
@@ -8026,6 +8043,8 @@ export type SpotlightPreview = {
   primary: string;
   secondary: string;
   searchExactPlaceName?: boolean;
+  /** A place on its own: Enter moves the active chart there at the same moment. */
+  relocate?: boolean;
   geocodedPlace?: SpotlightPlaceSelection;
   parsed: SpotlightParsedDateTime | null;
   chart?: SpotlightChartMatch;
@@ -8059,6 +8078,24 @@ export async function spotlightExecute(
     { text, action, chart, place },
     signal,
   );
+}
+
+export type RelocateState = { canRelocate: boolean; place: PlaceCandidate | null };
+
+/** What the Relocate window opens on: the active chart's place and whether it can move. */
+export async function relocateState(signal?: AbortSignal): Promise<RelocateState> {
+  const response = await daemonFetch(`${daemonBaseUrl()}/api/relocate/state`, { cache: "no-store", signal });
+  if (!response.ok) throw new Error(`relocate state failed: ${response.status}`);
+  return (await response.json()) as RelocateState;
+}
+
+/** The Relocate window: the active chart moves to a picked place at the same moment. */
+export async function relocateActiveChart(
+  text: string,
+  place?: SpotlightPlaceSelection,
+  signal?: AbortSignal,
+): Promise<WorkspaceOpenResult> {
+  return workspacePost<WorkspaceOpenResult>("/api/relocate/execute", { text, place }, signal);
 }
 
 export async function workspaceState(signal?: AbortSignal): Promise<WorkspaceStatePayload> {
@@ -8736,8 +8773,8 @@ export type EphemerisLunation = {
   sarosMember?: number;
   /** The engine eclipse's moment (the Eclipse list row's eventJd), which seeds its Saros series. */
   eclipseJd?: number;
-  /** A central solar eclipse's engine retflag, present only when it has a
-   * central path (the Eclipse list's "Show eclipse path on map"). */
+  /** A solar eclipse's engine retflag, present for every solar eclipse
+   * (the Eclipse list's "Show eclipse path on map"). */
   eclipsePathRetflag?: number;
   /** Exact daemon row; see EphemerisStation.provisional. */
   provisional?: never;
@@ -9306,53 +9343,6 @@ export async function workspaceOpenTable(
   );
 }
 
-export async function workspaceOpenAscensionalTransits(
-  parentRadixId: string,
-  sourceDocumentId?: string | null,
-  signal?: AbortSignal,
-): Promise<WorkspaceOpenResult> {
-  return workspacePost<WorkspaceOpenResult>(
-    "/api/workspace/open-ascensional-transits",
-    { parentRadixId, sourceDocumentId: sourceDocumentId ?? null },
-    signal,
-  );
-}
-
-export type WorkspaceAscensionalEventPlaceResult = {
-  documentId: string;
-  displayDatetime: string | null;
-  ascensionalEventJd?: number | null;
-  ascensionalEventPlace?: Record<string, unknown> | null;
-  documents: DaemonDocumentSummary[];
-  snapshot?: ChartRenderSnapshot;
-};
-
-export async function workspaceUpdateAscensionalEventPlace(
-  documentId: string,
-  place: Record<string, unknown>,
-  signal?: AbortSignal,
-): Promise<WorkspaceAscensionalEventPlaceResult> {
-  return workspacePost(
-    "/api/workspace/ascensional-event-place",
-    { documentId, place },
-    signal,
-  );
-}
-
-export async function workspaceUpdateAscensionalEventPlaceFromMap(
-  documentId: string,
-  lon: number,
-  lat: number,
-  placeName: string,
-  signal?: AbortSignal,
-): Promise<WorkspaceAscensionalEventPlaceResult> {
-  return workspacePost(
-    "/api/workspace/ascensional-event-place/from-map",
-    { documentId, lon, lat, placeName },
-    signal,
-  );
-}
-
 /** The circumambulation significator on the radix owning `documentId`
  * (null = Asc): the one truth the Circumambulation list and the ephemeris
  * lane read. */
@@ -9723,6 +9713,8 @@ export type WorkspaceApplyDragConversionResult = {
   affectedDocumentIds: string[];
   activeDocumentId: string | null;
   documents: DaemonDocumentSummary[];
+  /** The new chart's first frame, when the conversion applied. */
+  snapshot?: ChartRenderSnapshot;
 };
 
 /**
@@ -10014,7 +10006,7 @@ export type DaemonEvent =
       refreshMode?: string | null;
       styleOnly?: boolean;
       listDataChanged?: boolean;
-      retainedListTarget?: "aspect-list" | "speculum" | "outer-ring" | null;
+      retainedListTarget?: "aspect-list" | "speculum" | "outer-ring" | "search" | null;
       listDataDomain?: ListDataDomain | null;
       retainedListDataKey?: string;
       secondaryProgressionsDataKey?: string;

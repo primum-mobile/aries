@@ -97,3 +97,10 @@ echo "daemon:   $DAEMON_STATE http://127.0.0.1:${DAEMON_PORT}"
 if [ "$FRONTEND_STATE" != "up" ] || [ "$DAEMON_STATE" != "up" ] || [ "$TAURI_STATE" != "up" ]; then
   exit 1
 fi
+
+# Prove the running smoke has every edit: the daemon reloaded after the newest
+# backend source and the app window shows no build or runtime error.
+PROJECT_DIR="$(cd "$APP_DIR/../.." && pwd)"
+cd "$PROJECT_DIR"
+exec webapp/.venv/bin/python -m webapp.daemon.dev_smoke_status \
+  --daemon-port "$DAEMON_PORT" --frontend-port "$PORT"

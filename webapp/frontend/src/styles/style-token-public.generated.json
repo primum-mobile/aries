@@ -5,8 +5,8 @@
     "inventory": "src/styles/style-token-inventory.generated.json"
   },
   "counts": {
-    "public": 1156,
-    "editable": 1148,
+    "public": 1168,
+    "editable": 1160,
     "blockedByCoupling": 8,
     "supportingDerived": 13
   },
@@ -1102,6 +1102,10 @@
         "--sidebar-width",
         "--sidebar-width-icon",
         "--right-pane-width",
+        "--titlebar-field-left",
+        "--titlebar-field-right",
+        "--titlebar-left-reserve",
+        "--titlebar-right-reserve",
         "--right-pane-min-content-width",
         "--right-pane-preferred-width",
         "--bottom-pane-height",
@@ -3364,6 +3368,84 @@
       }
     },
     {
+      "semanticId": "renderer.astrocart.metric.mapEclipseContactRadius",
+      "cssVar": "--aries-astrocart-map-eclipse-contact-radius",
+      "label": "Astrocartography map eclipse contact radius",
+      "description": "Astrocartography map eclipse contact radius design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "scope": "chart",
+      "type": "number",
+      "unit": "px",
+      "default": "2.5px",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.metric.mapEclipseContactRadius; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrocartography renderer parity tests."
+      ],
+      "bounds": {
+        "min": 1,
+        "max": 16,
+        "step": 0.5
+      }
+    },
+    {
+      "semanticId": "renderer.astrocart.metric.mapEclipseCurveOpacity",
+      "cssVar": "--aries-astrocart-map-eclipse-curve-opacity",
+      "label": "Astrocartography map eclipse curve opacity",
+      "description": "Astrocartography map eclipse curve opacity design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "scope": "chart",
+      "type": "number",
+      "unit": "",
+      "default": "0.9",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.metric.mapEclipseCurveOpacity; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrocartography renderer parity tests."
+      ],
+      "bounds": {
+        "min": 0,
+        "max": 1,
+        "step": 0.01
+      }
+    },
+    {
+      "semanticId": "renderer.astrocart.metric.mapEclipseCurveWidth",
+      "cssVar": "--aries-astrocart-map-eclipse-curve-width",
+      "label": "Astrocartography map eclipse curve width",
+      "description": "Astrocartography map eclipse curve width design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "scope": "chart",
+      "type": "number",
+      "unit": "px",
+      "default": "0.8px",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.metric.mapEclipseCurveWidth; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrocartography renderer parity tests."
+      ],
+      "bounds": {
+        "min": 0.25,
+        "max": 8,
+        "step": 0.25
+      }
+    },
+    {
       "semanticId": "renderer.astrocart.metric.mapEclipseFillOpacity",
       "cssVar": "--aries-astrocart-map-eclipse-fill-opacity",
       "label": "Astrocartography map eclipse fill opacity",
@@ -3387,6 +3469,79 @@
         "min": 0,
         "max": 1,
         "step": 0.01
+      }
+    },
+    {
+      "semanticId": "renderer.astrocart.color.mapEclipseGraticuleColor",
+      "cssVar": "--aries-astrocart-map-eclipse-graticule-color",
+      "label": "Astrocartography map eclipse graticule color",
+      "description": "Astrocartography map eclipse graticule color color resolved once for the complete renderer paint.",
+      "tier": "renderer-palette",
+      "scope": "chart",
+      "type": "color",
+      "unit": "",
+      "default": "#59616a",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.color.mapEclipseGraticuleColor; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Review Astrocartography foreground/background contrast after changing this role."
+      ]
+    },
+    {
+      "semanticId": "renderer.astrocart.metric.mapEclipseGraticuleOpacity",
+      "cssVar": "--aries-astrocart-map-eclipse-graticule-opacity",
+      "label": "Astrocartography map eclipse graticule opacity",
+      "description": "Astrocartography map eclipse graticule opacity design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "scope": "chart",
+      "type": "number",
+      "unit": "",
+      "default": "0.5",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.metric.mapEclipseGraticuleOpacity; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrocartography renderer parity tests."
+      ],
+      "bounds": {
+        "min": 0,
+        "max": 1,
+        "step": 0.01
+      }
+    },
+    {
+      "semanticId": "renderer.astrocart.metric.mapEclipseGraticuleWidth",
+      "cssVar": "--aries-astrocart-map-eclipse-graticule-width",
+      "label": "Astrocartography map eclipse graticule width",
+      "description": "Astrocartography map eclipse graticule width design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "scope": "chart",
+      "type": "number",
+      "unit": "px",
+      "default": "0.4px",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.metric.mapEclipseGraticuleWidth; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrocartography renderer parity tests."
+      ],
+      "bounds": {
+        "min": 0.25,
+        "max": 8,
+        "step": 0.25
       }
     },
     {
@@ -3619,6 +3774,27 @@
       }
     },
     {
+      "semanticId": "renderer.astrocart.color.mapEclipseMagnitudeColor",
+      "cssVar": "--aries-astrocart-map-eclipse-magnitude-color",
+      "label": "Astrocartography map eclipse magnitude color",
+      "description": "Astrocartography map eclipse magnitude color color resolved once for the complete renderer paint.",
+      "tier": "renderer-palette",
+      "scope": "chart",
+      "type": "color",
+      "unit": "",
+      "default": "#4f8cff",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.color.mapEclipseMagnitudeColor; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Review Astrocartography foreground/background contrast after changing this role."
+      ]
+    },
+    {
       "semanticId": "renderer.astrocart.metric.mapEclipseMaximumRadius",
       "cssVar": "--aries-astrocart-map-eclipse-maximum-radius",
       "label": "Astrocartography map eclipse maximum radius",
@@ -3744,6 +3920,27 @@
       }
     },
     {
+      "semanticId": "renderer.astrocart.color.mapEclipseRiseSetColor",
+      "cssVar": "--aries-astrocart-map-eclipse-rise-set-color",
+      "label": "Astrocartography map eclipse rise set color",
+      "description": "Astrocartography map eclipse rise set color color resolved once for the complete renderer paint.",
+      "tier": "renderer-palette",
+      "scope": "chart",
+      "type": "color",
+      "unit": "",
+      "default": "#c9a7ff",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.color.mapEclipseRiseSetColor; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Review Astrocartography foreground/background contrast after changing this role."
+      ]
+    },
+    {
       "semanticId": "renderer.astrocart.metric.mapEclipseShadowBlur",
       "cssVar": "--aries-astrocart-map-eclipse-shadow-blur",
       "label": "Astrocartography map eclipse shadow blur",
@@ -3841,6 +4038,27 @@
         "max": 40,
         "step": 0.25
       }
+    },
+    {
+      "semanticId": "renderer.astrocart.color.mapEclipseTimeColor",
+      "cssVar": "--aries-astrocart-map-eclipse-time-color",
+      "label": "Astrocartography map eclipse time color",
+      "description": "Astrocartography map eclipse time color color resolved once for the complete renderer paint.",
+      "tier": "renderer-palette",
+      "scope": "chart",
+      "type": "color",
+      "unit": "",
+      "default": "#2ecc71",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.color.mapEclipseTimeColor; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Review Astrocartography foreground/background contrast after changing this role."
+      ]
     },
     {
       "semanticId": "renderer.astrocart.color.mapFallbackAscColor",
@@ -11703,6 +11921,32 @@
       }
     },
     {
+      "semanticId": "app.type.lineHeightSplash",
+      "cssVar": "--aries-font-line-height-splash",
+      "label": "Splash line height",
+      "description": "Line height of the empty-workspace splash text, independent of the typeface leading.",
+      "tier": "component",
+      "scope": "app",
+      "type": "number",
+      "unit": "",
+      "default": "1.55",
+      "effectiveAuthority": "css-root",
+      "editTarget": "webapp/frontend/src/app/globals.css :root --aries-font-line-height-splash",
+      "affectedSurfaces": [
+        "empty workspace splash"
+      ],
+      "inheritanceMode": "concrete-css-default",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Verify the splash in Hershey Simplex and the system face after changing this role."
+      ],
+      "bounds": {
+        "min": 1,
+        "max": 2,
+        "step": 0.05
+      }
+    },
+    {
       "semanticId": "app.type.sizeArabicAcademic",
       "cssVar": "--aries-font-size-arabic",
       "label": "Academic Arabic text size",
@@ -13182,6 +13426,32 @@
       "dependencies": [
         "--aries-section-gap"
       ]
+    },
+    {
+      "semanticId": "app.inspector.layout.speculumLeading",
+      "cssVar": "--aries-inspector-speculum-leading",
+      "label": "Inspector speculum line height",
+      "description": "Line height of the inspector Speculum rows, independent of the typeface leading.",
+      "tier": "component",
+      "scope": "app",
+      "type": "number",
+      "unit": "",
+      "default": "1.55",
+      "effectiveAuthority": "css-root",
+      "editTarget": "webapp/frontend/src/app/globals.css :root --aries-inspector-speculum-leading",
+      "affectedSurfaces": [
+        "inspector speculum rows"
+      ],
+      "inheritanceMode": "concrete-css-default",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Verify the Speculum in Hershey Simplex and the system face after changing this role."
+      ],
+      "bounds": {
+        "min": 1,
+        "max": 2,
+        "step": 0.05
+      }
     },
     {
       "semanticId": "app.inspector.statusDotSize",
@@ -20276,6 +20546,32 @@
       "bounds": {
         "min": 0,
         "max": 20,
+        "step": 1
+      }
+    },
+    {
+      "semanticId": "app.shell.titlebarGroupGap",
+      "cssVar": "--aries-titlebar-group-gap",
+      "label": "Titlebar group gap",
+      "description": "Spacing that sets Settings and the Inspector glyph apart from the trailing titlebar's chart and sidebar glyphs, which share one pitch.",
+      "tier": "component",
+      "scope": "app",
+      "type": "number",
+      "unit": "px",
+      "default": "14px",
+      "effectiveAuthority": "css-root",
+      "editTarget": "webapp/frontend/src/app/globals.css :root --aries-titlebar-group-gap",
+      "affectedSurfaces": [
+        "workspace titlebar actions"
+      ],
+      "inheritanceMode": "concrete-css-default",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Keep it wider than the action gap so the groups read apart, while preserving room for the centered title."
+      ],
+      "bounds": {
+        "min": 4,
+        "max": 32,
         "step": 1
       }
     },

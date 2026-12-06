@@ -1024,15 +1024,23 @@ class WorkspaceService:
             _CHART_VISUAL_AT,
         ):
             return mode
-        if session.get("launcher_kind") == "ascensional_transits":
-            return _CHART_VISUAL_AT
         return _CHART_VISUAL_ZODIAC
 
     def _is_mdo_visual_session(self, session: Optional[dict]) -> bool:
         return self._chart_visual_mode(session) in _MDO_VISUAL_MODES
 
+    def _shows_transits_in_mundo(self, document_id: str, session: dict) -> bool:
+        """An event chart shown in mundo in the focused view: its left and right
+        arrows step by one degree of MDO, Shift by a minute, Option by a second."""
+        return (comparison_purpose(session) == "event"
+                and self.presentation_for_view(document_id, session)["coordinateMode"] == "ascensional")
+
     def _is_at_visual_session(self, session: Optional[dict]) -> bool:
-        return self._chart_visual_mode(session) == _CHART_VISUAL_AT
+        """True when the session shows Ascensional Transits: an event chart in mundo."""
+        if self._chart_visual_mode(session) == _CHART_VISUAL_AT:
+            return True
+        return (isinstance(session, dict) and comparison_purpose(session) == "event"
+                and presentation_for_session(session, options_service.options)["coordinateMode"] == "ascensional")
 
     def broadcast_options_changed(
         self,
@@ -1055,8 +1063,36 @@ class WorkspaceService:
         session's ``on_session_change``; this is the single top-level signal the
         frontend listens to in order to re-pull options + re-render."""
         self._republish_bottom_pane_gates()
+        self._manager.broadcast_threadsafe(self.options_changed_event(
+            refreshed_document_ids,
+            refresh_mode,
+            house_visibility=house_visibility,
+            house_visibility_revision=house_visibility_revision,
+            style_only=style_only,
+            list_data_changed=list_data_changed,
+            retained_list_target=retained_list_target,
+            list_data_domain=list_data_domain,
+            inspector_data_changed=inspector_data_changed,
+            origin=origin,
+        ))
+
+    def options_changed_event(
+        self,
+        refreshed_document_ids=None,
+        refresh_mode=None,
+        *,
+        house_visibility: Optional[bool] = None,
+        house_visibility_revision: Optional[int] = None,
+        style_only: bool = False,
+        list_data_changed: bool = True,
+        retained_list_target: Optional[str] = None,
+        list_data_domain: Optional[str] = None,
+        inspector_data_changed: bool = False,
+        origin: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """The ``options.changed`` payload for the current options and theme."""
         theme_state = options_service.get_theme_state()
-        self._manager.broadcast_threadsafe({
+        return {
             "type": "options.changed",
             "refreshedDocumentIds": list(refreshed_document_ids or []),
             "refreshMode": refresh_mode or "recalc",
@@ -1079,7 +1115,7 @@ class WorkspaceService:
             "paletteHash": theme_state["paletteHash"],
             "styleHash": theme_state["styleHash"],
             **({"origin": origin} if origin else {}),
-        })
+        }
 
     def _republish_bottom_pane_gates(self) -> None:
         """An options change that moves a bottom-pane table gate (fixed stars
@@ -1227,8 +1263,6 @@ class WorkspaceService:
             title_key = None
         elif session.get(ASTROCART_TECHNIQUE_SESSION_KEY) == astrocart_spec.TECHNIQUE_LEWIS_CCG:
             title_key = "astrocart.dynamic.lewis_ccg"
-        elif session.get("launcher_kind") == "ascensional_transits":
-            title_key = "toolbar.ascensionalTransits"
         elif feature_kind == 'converse_transits':
             retained = (session.get('supplementary_binding') or {}).get('retained_state') or {}
             if bool(retained.get('converse_enabled', True)):
@@ -1338,8 +1372,6 @@ class WorkspaceService:
             # Solar-eclipse path overlay carried by astrocart docs opened via
             # "Show Eclipse Path on Map" (morin.py:16211-16227 wx twin).
             "eclipseEvent": session.get("eclipse_event_payload"),
-            "ascensionalEventJd": session.get("ascensional_event_jd"),
-            "ascensionalEventPlace": session.get("ascensional_event_place_payload"),
             "ascensionalFilterToActiveMoment": session.get("ascensional_filter_to_active_moment"),
             "ascensionalApplyPrecession": ascensional_apply_precession(session),
             # RUNTIME session gate (has_chart / solar_available / composite
@@ -2165,6 +2197,7 @@ class WorkspaceService:
                 items.extend(multiwheel_items)
                 items.append({"type": "separator"})
             items.extend(self._duplicate_chart_items(doc_id, session, include_parallel=True))
+            items.extend(self._radix_view_items(doc_id, session))
 
             converse_item = self._converse_transit_mode_item(doc_id, session)
             if converse_item is not None:
@@ -2854,6 +2887,12 @@ class WorkspaceService:
                     binding_payload=payload.get("binding") if isinstance(payload.get("binding"), dict) else None,
                 )
 
+            if action_id == "workspace.open_astrolabe":
+                return self.open_astrolabe(str(payload.get("documentId") or ""))
+
+            if action_id == "workspace.open_ephemeris":
+                return self.open_ephemeris(str(payload.get("documentId") or ""))
+
             if action_id == "workspace.set_harmonic_number":
                 doc_id = str(payload.get("documentId") or "")
                 division_number = payload.get("divisionNumber", payload.get("harmonicNumber"))
@@ -3017,14 +3056,6 @@ class WorkspaceService:
                 doc_id = str(payload.get("documentId") or "")
                 return self.extract_all_relationship_participants(doc_id)
 
-            if action_id == "workspace.open_ascensional_view":
-                doc_id = str(payload.get("documentId") or "")
-                if untimed_forces_zodiacal(self._controller.session(doc_id) or {}):
-                    return self._untimed_not_applied(documentId=doc_id)
-                return self.open_ascensional_transits(
-                    doc_id, presentation_only=True,
-                )
-
             if action_id == "workspace.set_chart_presentation":
                 doc_id = str(payload.get("documentId") or "")
                 if (isinstance(payload.get("patch"), dict)
@@ -3163,6 +3194,23 @@ class WorkspaceService:
             "label": "Derived Charts",
             "children": self._strip_redundant_separators(children),
         }
+
+    def _radix_view_items(self, document_id: str, session: dict) -> list[dict]:
+        """Astrolabe and Graphic Ephemeris under this chart tab: they draw the
+        branch radix at this tab's moment (``_view_launch_moment``)."""
+        if session.get("chart_session") is None or self._is_cursor_view_session(session):
+            return []
+        try:
+            self._owning_radix_document_id(document_id)
+        except ValueError:
+            return []
+        return [
+            {"type": "separator"},
+            {"type": "item", "label": "Astrolabe", "labelKey": "sidebar.action.astrolabe",
+             "actionId": "workspace.open_astrolabe", "payload": {"documentId": document_id}},
+            {"type": "item", "label": "Graphic Ephemeris", "labelKey": "sidebar.action.ephemeris",
+             "actionId": "workspace.open_ephemeris", "payload": {"documentId": document_id}},
+        ]
 
     def _duplicate_chart_items(
         self,
@@ -4178,7 +4226,6 @@ class WorkspaceService:
             "ephemeris": has_chart,
             "directions": has_chart and pd_ok,
             "transit-search": has_chart,
-            "ascensional-transits": has_chart and horizon_ok and allowed("exact_transit", session),
             # A bottom-pane table unavailable for this chart: its launcher and
             # Tables menu row are greyed (no reason, no jump).
             **self._bottom_pane_table_gate(session),
@@ -4635,7 +4682,8 @@ class WorkspaceService:
         if not is_plain_radix_session(session):
             return False
         chrt = getattr(cs, 'chart', None) or session.get('chart') or getattr(cs, 'radix', None)
-        return getattr(chrt, 'htype', None) == export_chart_json.chart_mod.Chart.RADIX
+        chart_mod = export_chart_json.chart_mod
+        return getattr(chrt, 'htype', None) in (chart_mod.Chart.RADIX, chart_mod.Chart.HORARY)
 
     def _ensure_root_radix_step_session(self, session: Optional[dict]):
         """Install DirtyRadixSession semantics for file-backed radix stepping.
@@ -4648,13 +4696,18 @@ class WorkspaceService:
         cs = session.get('chart_session') if session is not None else None
         if not self._is_root_radix_step_session(session, cs):
             return cs
-        if isinstance(cs, horary_session.DirtyRadixSession):
+        if isinstance(cs, (horary_session.DirtyRadixSession, horary_session.HorarySession)):
             return cs
         chrt = getattr(cs, 'chart', None) or session.get('chart') or getattr(cs, 'radix', None)
         if chrt is None:
             return cs
         document_id = str(session.get('document_id') or '')
-        promoted = horary_session.DirtyRadixSession(
+        session_class = (
+            horary_session.HorarySession
+            if getattr(chrt, 'htype', None) == export_chart_json.chart_mod.Chart.HORARY
+            else horary_session.DirtyRadixSession
+        )
+        promoted = session_class(
             chrt,
             chart_snapshot_service.options,
             on_change=self._controller.on_session_change,
@@ -4978,7 +5031,7 @@ class WorkspaceService:
             return None
         if session.get('supplementary_feature_kind') is not None:
             return display_dt
-        if session.get('launcher_kind') in ('transits', 'ascensional_transits'):
+        if session.get('launcher_kind') == 'transits':
             return display_dt
         if session.get('pd_in_chart_binding'):
             # A PD chart's displayed date is the directed moment from the
@@ -5183,6 +5236,25 @@ class WorkspaceService:
                 # the same swap used by a normal biwheel hover.
                 return chart_snapshot_service.options, rings[0], rings[index]
             return chart_snapshot_service.options, primary, comparison
+
+    def inspector_parallel_transit_chart(self, document_id: str):
+        """The transit chart the Parallel Transit ring draws, or None.
+
+        Built exactly as ``document_snapshot`` builds it (a single wheel with
+        the toggle on), so a hovered ring item resolves against the sky the
+        ring shows. It is not a comparison chart: no other consumer sees it."""
+        with self._lock:
+            session = self.session_for_view(document_id)
+            if session is None or not session.get('parallel_transits_enabled'):
+                return None
+            cs = session.get('chart_session')
+            live = getattr(cs, 'chart', None) or session.get('chart')
+            if cs is None or live is None:
+                return None
+            _primary, comparison, _rings = self._resolve_wheel_charts(session, cs, live)
+            if comparison is not None:
+                return None
+            return self._build_parallel_transit_overlay(cs)
 
     _INSPECTOR_MOMENT_CACHE_SIZE = 16
 
@@ -5705,7 +5777,7 @@ class WorkspaceService:
             prepared_frames = {}
             legacy_payload = None
             if (presentation["coordinateMode"] == "ascensional"
-                    and self._is_mdo_visual_session(session) and not session.get('ascensional_presentation_only')):
+                    and self._is_mdo_visual_session(session)):
                 from webapp.daemon.mundane_chart_service import MundaneChartService, effective_display_options
                 legacy_payload = MundaneChartService()._build_visual_mode(
                     session, effective_display_options(effective_options(chart_snapshot_service.options, presentation)),
@@ -6566,27 +6638,24 @@ class WorkspaceService:
             # cursor of its own (never as a chart at the view's moment).
             parent = self._controller.session(session.get("parent_document_id"))
             return self._serializable_chart_ref_for_session(parent) if parent is not None else None
-        source_id = session.get("ascensional_source_document_id") or session.get("parent_document_id")
-        if source_id and (session.get("chart_projection") == "ascensional" or session.get("supplementary_feature_kind") or session.get("pd_in_chart_binding")):
+        source_id = session.get("parent_document_id")
+        if source_id and (session.get("supplementary_feature_kind") or session.get("pd_in_chart_binding")):
             source = self._controller.session(source_id)
-            source_ref = (self._serializable_chart_ref_for_session(source) if source and source is not session else None) or session.get("ascensional_source_ref")
+            source_ref = self._serializable_chart_ref_for_session(source) if source and source is not session else None
             if source_ref is not None:
                 cs = session.get("chart_session")
                 return {
                     "path": source_ref.get("path", ""),
                     "view_document_key": session.get("restored_view_key", session["document_id"]),
                     "view_recipe": {
-                        "kind": "projection" if session.get("chart_projection") == "ascensional" else "pd" if session.get("pd_in_chart_binding") else "derived",
+                        "kind": "pd" if session.get("pd_in_chart_binding") else "derived",
                         "source": source_ref,
-                        "presentation_only": bool(session.get("ascensional_presentation_only")),
                         "ascensional_apply_precession": ascensional_apply_precession(session),
                         "feature_kind": session.get("supplementary_feature_kind"),
                         "binding": copy.deepcopy(session.get("supplementary_binding")),
                         "pd_binding": copy.deepcopy(session.get("pd_in_chart_binding")),
-                        "chart_record": chartfile.chart_to_dict(cs.chart, include_events=False) if cs is not None and not session.get("supplementary_binding") and not session.get("pd_in_chart_binding") and not session.get("compound_kind") else None,
                         "display_datetime": getattr(cs, "display_datetime", None),
                         "view_mode": getattr(cs, "view_mode", None),
-                        "following_source": bool(session.get("chart_projection_following_source", True)),
                         "parallel_transits_enabled": bool(session.get("parallel_transits_enabled", False)),
                     },
                     "chart_presentation": stored_presentation(session),
@@ -6730,8 +6799,11 @@ class WorkspaceService:
             if not source_id:
                 return None
             if recipe.get("kind") == "projection":
-                result = self.open_ascensional_transits(source_id, presentation_only=bool(recipe.get("presentation_only")), publish=False)
-            elif recipe.get("kind") == "derived":
+                # Workspaces saved with an Ascensional Transits tab: that tab
+                # was its source chart in mundo, so the source takes the view.
+                self._show_in_mundo(source_id, recipe)
+                return source_id
+            if recipe.get("kind") == "derived":
                 result = self.open_document(kind="supplementary", parent_document_id=source_id,
                     feature_kind=FEATURE_TO_PUBLIC_KIND.get(recipe.get("feature_kind"), recipe.get("feature_kind")), binding_payload=recipe.get("binding"),
                     when_iso=_display_tuple_to_iso(recipe.get("display_datetime")))
@@ -6749,17 +6821,13 @@ class WorkspaceService:
             session = self._controller.session(document_id) if document_id else None
             if session is None:
                 return None
-            if recipe.get("kind") == "projection":
-                session["ascensional_apply_precession"] = bool(recipe.get("ascensional_apply_precession", not recipe.get("presentation_only", False)))
-            elif "ascensional_apply_precession" in recipe:
+            if "ascensional_apply_precession" in recipe:
                 session["ascensional_apply_precession"] = bool(recipe["ascensional_apply_precession"])
             session["restored_view_key"] = ref.get("view_document_key", document_id)
             session["parallel_transits_enabled"] = bool(recipe.get("parallel_transits_enabled", False))
             cs = session.get("chart_session")
-            if recipe.get("kind") == "pd" or (recipe.get("kind") == "projection" and not recipe.get("following_source", True)):
-                binding = recipe.get("binding")
+            if recipe.get("kind") == "pd":
                 pd_binding = recipe.get("pd_binding")
-                source_cs = self._controller.session(source_id)["chart_session"]
                 display_dt = recipe.get("display_datetime")
                 when = _display_to_datetime(display_dt)
                 if pd_binding and when:
@@ -6769,20 +6837,6 @@ class WorkspaceService:
                     session["pd_in_chart_binding"] = copy.deepcopy(pd_binding)
                     if built:
                         cs.change_chart(built[0], display_datetime=display_dt, change_reason="restore")
-                elif binding and when:
-                    public_kind = FEATURE_TO_PUBLIC_KIND.get(recipe.get("feature_kind"), recipe.get("feature_kind"))
-                    built = supplementary_service.build_result(radix=source_cs.radix,
-                        kind=public_kind, when=when, binding_payload=binding)
-                    cs.change_chart(built["chart"], display_datetime=display_dt, change_reason="restore")
-                    session["supplementary_binding"] = built["binding"].to_payload()
-                elif recipe.get("chart_record"):
-                    # An independently stepped ordinary sky uses its saved inputs,
-                    # never the source chart's display date. Synthetic techniques
-                    # always take their own binding/PD/compound route above.
-                    restored_chart = chartfile.dict_to_chart(recipe["chart_record"], cs.options)
-                    cs.change_chart(restored_chart, display_datetime=display_dt, change_reason="restore")
-                if recipe.get("kind") == "projection":
-                    session["chart_projection_following_source"] = False
             if cs is not None and recipe.get("view_mode") is not None:
                 cs.view_mode = int(recipe["view_mode"])
             if isinstance(ref.get("chart_presentation"), dict):
@@ -6862,7 +6916,7 @@ class WorkspaceService:
             return False
         if ref.get("view_document_key"):
             return ref["view_document_key"] == session.get("restored_view_key", session.get("document_id"))
-        if session.get("compound_kind") or session.get("chart_projection") or session.get("supplementary_feature_kind"):
+        if session.get("compound_kind") or session.get("supplementary_feature_kind"):
             return False
         if str(session.get("fpath", "") or "") != str(ref.get("path", "") or ""):
             return False
@@ -7181,6 +7235,24 @@ class WorkspaceService:
             chart_mod = export_chart_json.chart_mod
             if is_child_chart and getattr(chrt, "htype", None) == chart_mod.Chart.TRANSIT:
                 record["type"] = "radix"
+            if (
+                not is_child_chart
+                and session.get('implicit_horary')
+                and getattr(chrt, "htype", None) == chart_mod.Chart.HORARY
+            ):
+                # Here and Now and typed moments are horary only by origin:
+                # Save writes a radix, and the live chart becomes that radix.
+                record["type"] = "radix"
+                for live in {id(c): c for c in (
+                    chrt,
+                    getattr(cs, 'chart', None),
+                    getattr(cs, 'radix', None),
+                    getattr(cs, '_initial_chart', None),
+                    session.get('chart'),
+                ) if c is not None}.values():
+                    if getattr(live, "htype", None) == chart_mod.Chart.HORARY:
+                        live.htype = chart_mod.Chart.RADIX
+            session.pop('implicit_horary', None)
             if save_as and not is_child_chart and original_note_id and original_note_id != record['id']:
                 notes_service.library().fork(
                     original_note_id, record['id'], source_title=original_note_title,
@@ -7781,11 +7853,12 @@ class WorkspaceService:
                 mark_phase("root_load", phase_started_at)
                 phase_started_at = time.perf_counter()
                 chart_mod = export_chart_json.chart_mod
-                session_factory = (
-                    horary_session.DirtyRadixSession
-                    if getattr(radix, "htype", None) == chart_mod.Chart.RADIX
-                    else None
-                )
+                # A saved radix or horary steps its own moment: the first
+                # step stars it, Space returns, Save keeps the new moment.
+                session_factory = {
+                    chart_mod.Chart.RADIX: horary_session.DirtyRadixSession,
+                    chart_mod.Chart.HORARY: horary_session.HorarySession,
+                }.get(getattr(radix, "htype", None))
                 open_kwargs = {}
                 if session_factory is not None:
                     open_kwargs["session_factory"] = session_factory
@@ -8040,8 +8113,6 @@ class WorkspaceService:
             if document.parent_document_id != parent_document_id:
                 continue
             session = self._controller.session(document.document_id) or {}
-            if session.get("launcher_kind") == "ascensional_transits":
-                continue
             if session.get(ASTROCART_TECHNIQUE_SESSION_KEY):
                 # Map-owned technique tabs (Lewis CCG) never answer a generic
                 # launcher recall for their stepping kind.
@@ -9347,6 +9418,24 @@ class WorkspaceService:
             safe_stem = "aries"
         return f"{safe_stem[:180]}.pdf"
 
+    @staticmethod
+    def _astrocart_eclipse_caption(eclipse_event: Any) -> str:
+        """The map's eclipse caption for the print atlas overview, from the
+        same eclipse-path collection the live map shows; empty without one."""
+        if not isinstance(eclipse_event, dict) or eclipse_event.get("jdUt") is None:
+            return ""
+        from webapp.daemon.tables_service import eclipse_path_geojson_with_caption
+
+        try:
+            geojson = eclipse_path_geojson_with_caption(
+                options_service.options,
+                float(eclipse_event["jdUt"]),
+                int(eclipse_event.get("retflag") or 0) or None,
+            )
+        except Exception:
+            return ""
+        return str((geojson.get("properties") or {}).get("caption") or "")
+
     def export_astrocart_pdf_for_document(
         self,
         document_id: str,
@@ -9430,6 +9519,9 @@ class WorkspaceService:
             source_name = str(self._chart_label(radix, "Radix"))
             map_document = self._controller.state.find_document(document_id)
             chart_title = str(map_document.title) if map_document is not None else source_name
+            eclipse_event = copy.deepcopy(
+                (self._controller.session(document_id) or {}).get("eclipse_event_payload")
+            )
             catalog, spec, charts = self._astrocart_effective_spec_locked(document_id, radix)
             if (
                 expected_spec_key is not None
@@ -9520,6 +9612,7 @@ class WorkspaceService:
                 dynamic_source_charts=charts,
             )
             style = astrocart_service.display_style_for_chart(radix)
+        eclipse_caption = self._astrocart_eclipse_caption(eclipse_event)
         resolved_chart_date = str(chart_date or "").strip()
         if not resolved_chart_date:
             try:
@@ -9539,6 +9632,7 @@ class WorkspaceService:
             "client_name": source_name,
             "chart_date": resolved_chart_date,
             "subtitle": str(subtitle or ""),
+            "eclipse_caption": eclipse_caption,
             "localized_labels": copy.deepcopy(localized_labels or {}),
             "selection_summary": str(selection_summary or ""),
             "selection": normalized_selection,
@@ -10582,6 +10676,11 @@ class WorkspaceService:
                 dirty=False,
                 session_factory=horary_session.HorarySession,
             )
+            interpretation = getattr(chrt, 'interpretation', None)
+            if document is not None and not (
+                isinstance(interpretation, dict) and interpretation.get('discipline') == 'horary'
+            ):
+                self._controller.session(document.document_id)["implicit_horary"] = True
             self._remember_recent_chart(chrt, "")
             self._manager.broadcast_threadsafe({
                 "type": "documents.changed",
@@ -10630,6 +10729,26 @@ class WorkspaceService:
             return session.get('parent_document_id')
         return target_id
 
+    def spotlight_current_place(self) -> Optional[dict[str, Any]]:
+        """The place of the chart a place-only Spotlight entry moves."""
+        with self._lock:
+            target_id = self._spotlight_current_document_id()
+            session = self._controller.session(target_id) if target_id else None
+            if session is None:
+                return None
+            cs = session.get('chart_session')
+            chrt = getattr(cs, 'chart', None) if cs is not None else session.get('chart')
+            place = getattr(chrt, 'place', None)
+            if place is None:
+                return None
+            return {
+                "name": str(getattr(place, 'place', '') or ''),
+                "lon": float(place.lon),
+                "lat": float(place.lat),
+                "altitude": int(getattr(place, 'altitude', 0) or 0),
+                "tzid": str(getattr(getattr(chrt, 'time', None), 'tzid', '') or ''),
+            }
+
     def spotlight_active_display_datetime(self) -> Optional[tuple[int, int, int, int, int, int]]:
         """Return the active session cursor tuple used by ambient current updates."""
         with self._lock:
@@ -10657,13 +10776,15 @@ class WorkspaceService:
                 return None
             return tuple(parts[:6])
 
-    def spotlight_current_supported(self, *, temporal: bool = True) -> bool:
+    def spotlight_current_supported(self, *, temporal: bool = True, relocate: bool = False) -> bool:
         """Whether the active session can accept a wx Spotlight Current Chart update.
 
-        Do not promote a clean root radix here. Wx only targets sessions that are
-        already steppable; a pure radix falls through to the default transit
-        open path instead of being mutated in place. An Astrolabe can move its
-        own signified cursor even when its source is a clean root radix.
+        A typed moment does not target a clean root radix: wx only targets
+        sessions that are already steppable, so a pure radix falls through to
+        the default transit open path. A place on its own (``relocate``) does
+        target it: the radix moves to that place at the same moment as a step
+        (step-dirty, Space resets). An Astrolabe can move its own signified
+        cursor even when its source is a clean root radix.
         """
         with self._lock:
             active_id = self._controller.active_document_id()
@@ -10673,6 +10794,8 @@ class WorkspaceService:
             target_id = self._spotlight_current_document_id()
             session = self._controller.session(target_id) if target_id else None
             cs = session.get('chart_session') if session is not None else None
+            if relocate and self._is_root_radix_step_session(session, cs):
+                return True
             return self._spotlight_current_session_supported(session, cs)
 
     @staticmethod
@@ -10705,8 +10828,6 @@ class WorkspaceService:
         if session.get('pd_in_chart_binding'):
             return True
         if feature_kind in ('transits', 'converse_transits') or launcher_kind == 'transits':
-            return True
-        if launcher_kind == 'ascensional_transits':
             return True
         if (feature_kind is None and getattr(cs, 'navigation_units', None)
             and cs.chart is not getattr(cs, 'radix', None)):
@@ -12038,6 +12159,8 @@ class WorkspaceService:
             )
 
             # Swap in place (same machinery as _astrocart_set_place_of_birth).
+            # The applied type is the user's choice, kept by Save.
+            session.pop('implicit_horary', None)
             session['chart'] = new_chart
             session['chart_id'] = record.get('id', '') or getattr(new_chart, 'chart_id', '')
             session['base_title'] = str(record.get('name', '') or '')
@@ -13279,7 +13402,9 @@ class WorkspaceService:
                 session_factory=horary_session.HorarySession,
             )
             if document is not None:
-                self._controller.session(document.document_id)["here_now_origin"] = True
+                here_now = self._controller.session(document.document_id)
+                here_now["here_now_origin"] = True
+                here_now["implicit_horary"] = True
             # Here-and-Now is an unsaved ephemeral HORARY chart; wx remembers it
             # in the recent list at OPEN time (morin.py:14928), so it shows in
             # Recent Charts before the user closes it.
@@ -14500,7 +14625,14 @@ class WorkspaceService:
                         chrt = session.get("chart")
             if not table_id:
                 raise ValueError(f"document {document_id!r} has no table id")
-            if table_id in _DIRECTED_SIGNIFICATOR_TABLE_IDS:
+            # The table whose builder makes the rows. A PDs-in-Chart chart's
+            # own Speculum (its bottom pane and Inspector) is its directed
+            # speculum, as open_table opens it; the table keeps its id.
+            build_table_id = table_id
+            if (table_id == "positions" and session.get("launcher_kind") != "table"
+                    and session.get("pd_in_chart_binding")):
+                build_table_id = "pd_speculum"
+            if build_table_id in _DIRECTED_SIGNIFICATOR_TABLE_IDS:
                 # Directed significators are a function of the radix and a
                 # signed arc, never of a projected layer's own houses.
                 source_id, source_session, source_cs = self._pd_speculum_source(document_id)
@@ -14595,6 +14727,7 @@ class WorkspaceService:
                 "host_document_id": aspect_context.get("hostDocumentId", document_id),
                 "aspect_context": aspect_context,
                 "table_id": table_id,
+                "build_table_id": build_table_id,
                 "binding": binding,
                 "current_datetime": current_datetime,
                 "chart_anchor_datetime": chart_anchor_datetime,
@@ -15383,22 +15516,57 @@ class WorkspaceService:
             session_label=resolved_session_label,
         )
 
+    def _branch_radix_chart(self, document_id: str):
+        """The natal chart an Astrolabe or Graphic Ephemeris draws: its
+        branch radix (a relationship composite is its own radix), never the
+        subchart it is opened under, which is cast at its own moment."""
+        return self._parent_radix(self._owning_radix_document_id(document_id))
+
+    def _view_launch_moment(self, parent_id: str) -> Optional[datetime.datetime]:
+        """The moment of the tab an Astrolabe or Graphic Ephemeris opens
+        under, as a civil time in the radix's own zone; None for the branch
+        radix itself, which has no moment of its own (wall clock or PD time).
+
+        A PDs-in-Chart chart's moment is its displayed date, already on the
+        radix clock; any other subchart's is its cursor's instant.
+        Caller holds the lock."""
+        from webapp.daemon.astrolabe_service import _radix_local_datetime
+
+        try:
+            if self._owning_radix_document_id(parent_id) == parent_id:
+                return None
+        except ValueError:
+            return None
+        session = self._controller.session(parent_id) or {}
+        cs = session.get("chart_session")
+        if cs is None:
+            return None
+        if session.get("pd_in_chart_binding"):
+            return _display_to_datetime(getattr(cs, "display_datetime", None))
+        jd = getattr(cs, "cursor_jd", None)
+        if jd is None:
+            return None
+        civil, bc = _radix_local_datetime(self._branch_radix_chart(parent_id), float(jd))
+        return None if bc else _display_to_datetime(civil)
+
     def open_astrolabe(self, parent_radix_id: str) -> dict:
         """Open the planispheric astrolabe as a lightweight view-only child.
 
-        Each open turns the rete to the radix branch's PD time, or to the
-        wall-clock arc before the branch has one; its arc is then that branch
-        time, moved by any chart or speculum that moves it.
+        It always draws the branch radix. The tab it opens under supplies only
+        its time: the sidebar launcher opens it under the radix, a tab's
+        context menu under that tab. Under the radix each open turns the rete
+        to the radix branch's PD time, or to the wall-clock arc before the
+        branch has one. Under a subchart tab the rete turns to that tab's
+        moment, which becomes the branch's PD time. Its arc is then that
+        branch time, moved by any chart or speculum that moves it.
 
-        Like the other sub-charts, it owns a time cursor of its own: a
-        ChartSession copied from its source chart, as the Ascensional Transits
-        projection's is (open_ascensional_transits). In chart time its keys,
-        its rete drag and Spotlight dates move that cursor; the source chart's
-        cursor, chart and dirty state never change. When the source chart
-        changes it hands the Astrolabe its chart and absolute moment
-        (``_follow_view_source``, the controller's child cascade), and the
-        Astrolabe hands its own to any document below it. Primary-direction
-        time reads the source chart and the radix branch's PD time as before.
+        Like the other sub-charts, it owns a time cursor of its own. In
+        chart time its keys, its rete drag and Spotlight dates move that
+        cursor; the parent tab's cursor, chart and dirty state never change.
+        When the parent tab changes it hands the Astrolabe its moment
+        (``_follow_view_parent``, the controller's child cascade): under the
+        radix the radix chart itself, under a subchart the radix's sky at the
+        subchart's moment. The Astrolabe hands its own to any document below it.
         It is still an instrument tab, not a wheel: it never joins Side by side
         or a multi-wheel and keeps its view-only tab summary.
 
@@ -15409,6 +15577,8 @@ class WorkspaceService:
             center = self._astrolabe_source_chart(parent_radix_id)
             # Read before opening, so a stale rete arc never seeds the branch.
             branch_time = self._pd_branch_cursor(parent_radix_id)
+            # Under a subchart tab the Astrolabe opens at that tab's moment.
+            launch_moment = self._view_launch_moment(parent_radix_id)
             parent_session = self._controller.session(parent_radix_id) or {}
             parent_fpath = parent_session.get('fpath', '')
             source_name = getattr(center, 'name', '') or 'Radix'
@@ -15432,9 +15602,9 @@ class WorkspaceService:
                     if session.get('chart_session') is not None and source_cs is not None:
                         # Opening copies the source chart's moment; nothing is
                         # written to the source.
-                        session['parent_refresh_handler'] = self._follow_view_source
+                        session['parent_refresh_handler'] = self._follow_view_parent
                         session['option_refresh_handler'] = self._refresh_view_for_options
-                        self._follow_view_source(session, source_session, change_reason="normal")
+                        self._follow_view_parent(session, source_session, change_reason="normal")
                 # Like the other sub-charts, a fresh Astrolabe opens on the wall
                 # clock; Space (or the navbar reset) turns it back to birth.
                 from webapp.daemon.astrolabe_service import wall_clock_arc
@@ -15446,6 +15616,10 @@ class WorkspaceService:
                 # branch's PD time is neither read nor moved.
                 if self._astrolabe_chart_time():
                     pass
+                elif launch_moment is not None:
+                    # Opened under a subchart tab: the rete, and with it the
+                    # branch's one PD time, turns to that tab's moment.
+                    self._set_pd_branch_cursor(parent_radix_id, launch_moment)
                 elif branch_time is not None:
                     # The radix branch already has a PD time: the rete shows it.
                     self._set_pd_branch_cursor(parent_radix_id, branch_time)
@@ -15466,14 +15640,53 @@ class WorkspaceService:
                 "documents": self._tree_payload(),
             }
 
+    def _follow_view_parent(self, session: dict, source: dict, change_reason: Optional[str] = None) -> bool:
+        """An Astrolabe receives the time of the tab it sits under. Under the
+        branch radix it follows the radix (``_follow_view_source``). Under a
+        subchart it shows the radix's sky at that tab's moment and steps on
+        the radix's civil ladder; the subchart's own chart is never drawn."""
+        source_id = source.get("document_id")
+        moment = self._view_launch_moment(str(source_id)) if source_id else None
+        if moment is None:
+            return self._follow_view_source(session, source, change_reason)
+        radix_session = self._controller.session(self._owning_radix_document_id(str(source_id))) or {}
+        if not self._follow_view_source(session, radix_session, change_reason):
+            return False
+        cs = session["chart_session"]
+        sky = self._radix_sky_chart(cs.radix, moment, cs.options, full=cs._navigation_requires_full_chart())
+        display = _datetime_to_display(moment)
+        cs._initial_chart = sky
+        cs._initial_display_datetime = display
+        cs.change_chart(sky, display_datetime=display,
+                        change_reason=change_reason or getattr(source.get("chart_session"), "_last_change_reason", "normal"))
+        cs._initial_cursor_jd = cs.cursor_jd
+        session["render_cache"] = None
+        return True
+
+    @staticmethod
+    def _radix_sky_chart(radix, when: datetime.datetime, options, *, full: bool):
+        """The sky over the radix place at a civil moment on the radix clock,
+        built as a radix tab's own time step builds it (``navigate_relative``)."""
+        from engine import pd_in_chart
+
+        zone = pd_in_chart._display_time(radix, when)
+        chart_mod = export_chart_json.chart_mod
+        time_obj = chart_mod.Time(
+            when.year, when.month, when.day, when.hour, when.minute, when.second,
+            zone.bc, zone.cal, zone.zt, zone.plus, zone.zh, zone.zm, zone.daylightsaving,
+            radix.place, full, tzid=getattr(zone, "tzid", ""), tzauto=getattr(zone, "tzauto", False),
+        )
+        sky = chart_mod.Chart(radix.name, radix.male, time_obj, radix.place, radix.htype, '', options, full)
+        untimed_chart.mark_derived(sky, radix)
+        return sky
+
     def _follow_view_source(self, session: dict, source: dict, change_reason: Optional[str] = None) -> bool:
         """An own-cursor view (the Astrolabe) receives
         its source chart's chart and absolute moment.
 
         The ``parent_refresh_handler`` the controller's child cascade calls
         when the source chart changes (``_rebuild_child_session``), the same
-        contract as the Ascensional Transits projection's
-        (``_refresh_ascensional_projection``): the source's calculated chart is
+        contract as other followers: the source's calculated chart is
         taken as it is, never re-derived, so following costs no chart build.
         The view's own steps keep the source's step grammar: its stepper
         (progressions, returns, profections) or the civil ladder. Space then
@@ -15519,11 +15732,17 @@ class WorkspaceService:
         (False)."""
         if mode in ("display-overlay", "display-text", "pd-in-chart", "solar-arc"):
             return False
-        source = self._controller.session(session.get("parent_document_id")) or {}
+        parent_id = session.get("parent_document_id")
+        source = self._controller.session(parent_id) or {}
         cs, source_cs = session.get("chart_session"), source.get("chart_session")
-        if cs is None or source_cs is None or cs.display_datetime != source_cs.display_datetime:
+        if cs is None or source_cs is None:
             return False
-        return self._follow_view_source(session, source, change_reason="options")
+        moment = self._view_launch_moment(str(parent_id)) if parent_id else None
+        at_source = (cs.display_datetime == source_cs.display_datetime if moment is None
+                     else tuple(cs.display_datetime or ()) == tuple(_datetime_to_display(moment)))
+        if not at_source:
+            return False
+        return self._follow_view_parent(session, source, change_reason="options")
 
     @staticmethod
     def _is_astrolabe_session(session: Optional[dict]) -> bool:
@@ -15643,22 +15862,21 @@ class WorkspaceService:
             return self._astrolabe_source_chart(document_id)
 
     def _astrolabe_source_chart(self, document_id: str):
-        """Match the live chart used by Astrolabe geometry, including a
-        derived source rather than silently substituting its natal anchor.
-        In chart time that is the Astrolabe's own chart at its own cursor; in
-        primary-direction time the source chart's, which the rete directs.
+        """The live chart used by Astrolabe geometry. In chart time that is
+        the Astrolabe's own chart at its own cursor; in primary-direction time
+        the branch radix, which the rete directs. A subchart the Astrolabe
+        sits under only supplies its moment (``_view_launch_moment``): it is
+        cast at its own moment, so a rete directed from it would misdate
+        every arc.
         """
         own = self._controller.session(document_id) or {}
         own_cs = own.get('chart_session') if self._is_astrolabe_session(own) else None
         if own_cs is not None and own_cs.chart is not None and self._astrolabe_chart_time():
             return own_cs.chart
-        parent_id = self._timed_chart_parent_document_id(document_id)
-        session = self.session_for_view(parent_id) or {}
-        cs = session.get('chart_session')
-        source = getattr(cs, 'chart', None) if cs is not None else session.get('chart')
-        if source is None:
-            raise ValueError("astrolabe has no source chart")
-        return source
+        try:
+            return self._branch_radix_chart(document_id)
+        except ValueError as exc:
+            raise ValueError("astrolabe has no source chart") from exc
 
     def astrolabe_view_state_for_document(self, document_id: str) -> dict:
         """Return Astrolabe state for the view document's radix.
@@ -16287,16 +16505,18 @@ class WorkspaceService:
         per-radix view state (camera/mode/planets/grid — morin.py:5364-5426) from
         the document state routes."""
         with self._lock:
+            from engine import pd_in_chart
+
             center = self._parent_radix(parent_radix_id)
             parent_session = self._controller.session(parent_radix_id) or {}
             parent_fpath = parent_session.get('fpath', '')
             source_name = getattr(center, 'name', '') or 'Radix'
-            # The plate opens centred on the launch cursor: a timed chart's own
-            # cursor, the wall clock from a root radix (policy-time-architecture).
-            launch_cs = parent_session.get('chart_session')
-            launch_jd = getattr(launch_cs, 'cursor_jd', None) if launch_cs is not None else None
-            if launch_jd is None or self._controller._launch_cursor_defaults_to_wall_clock(launch_cs):
-                launch_jd = ephemeris_service.wall_clock_jd()
+            # The plate draws the branch radix and opens centred on the moment
+            # of the tab it opens under; under the radix, on the wall clock
+            # (policy-time-architecture).
+            launch_moment = self._view_launch_moment(parent_radix_id)
+            launch_jd = (pd_in_chart.event_jd_for_display_datetime(center, launch_moment)
+                         if launch_moment is not None else ephemeris_service.wall_clock_jd())
             # ...at the standard zoom, whatever span the last plate was left at.
             ephemeris_service.center_state_for_radix(
                 center, float(launch_jd), EPHEMERIS_DEFAULT_SPAN_DAYS,
@@ -16398,266 +16618,23 @@ class WorkspaceService:
             radix = self._parent_radix(parent_id)
             ephemeris_service.store_state_for_radix(radix, state)
 
-    def open_ascensional_transits(
-        self,
-        parent_radix_id: str,
-        *,
-        source_document_id: Optional[str] = None,
-        publish: bool = True,
-        presentation_only: bool = False,
-    ) -> dict:
-        """Open a separate Ascensional/MDO chart, retaining the source's semantics."""
-        with self._lock:
-            parent_session = self._controller.session(parent_radix_id)
-            if parent_session is None:
-                raise ValueError(f"unknown parent document {parent_radix_id!r}")
-            target_id = str(source_document_id or parent_radix_id)
-            target_session = self._controller.session(target_id)
-            if target_session is None or target_session.get("chart_session") is None:
-                target_id = str(parent_radix_id)
-                target_session = parent_session
-            cs = target_session.get("chart_session")
-            if cs is None or getattr(cs, "chart", None) is None:
-                raise ValueError(f"document {target_id!r} has no chart session")
-            radix = getattr(cs, "radix", None) or target_session.get("chart") or getattr(cs, "chart", None)
-            if radix is None:
-                raise ValueError("document has no radix for Ascensional Transits")
-            if not presentation_only and getattr(getattr(radix, "time", None), "bc", False):
-                raise ValueError("Ascensional Transits are not available for BC charts")
+    def _show_in_mundo(self, document_id: str, recipe: dict) -> None:
+        """Show a chart in mundo for a saved Ascensional Transits tab or event.
 
-            source_id = target_id
-            existing = next((
-                candidate for candidate in self._controller._runtime.values()
-                if candidate.get("launcher_kind") == "ascensional_transits"
-                and bool(candidate.get("ascensional_presentation_only")) == presentation_only
-                and (candidate.get("document_id") == source_id
-                     or candidate.get("ascensional_source_document_id") == source_id)
-            ), None)
-            if existing is not None:
-                target_id = existing["document_id"]
-                if self._is_at_visual_session(existing):
-                    self._sync_ascensional_session_metadata(existing)
-                self._controller.activate_document(target_id)
-                result = {
-                    "documentId": target_id,
-                    "activeDocumentId": target_id,
-                    "documents": self._tree_payload(),
-                    "reused": True,
-                    "reclickBehavior": "recall_existing",
-                    "chartVisualMode": self._chart_visual_mode(existing),
-                }
-                return self._attach_full_snapshot(result, target_id, overlay_render_mode="full") if publish else result
-
-            source_session = target_session
-            binding_payload = copy.deepcopy(source_session.get("supplementary_binding"))
-            binding = (
-                supplementary_adapter.SupplementaryBinding.from_payload(binding_payload)
-                if binding_payload else None
-            )
-            document = self._controller.open_document(
-                cs.chart,
-                radix=radix,
-                session_label=mtexts.txts.get("AscensionalTransits", "Ascensional transits"),
-                parent_document_id_override=source_id,
-                launcher_kind="ascensional_transits",
-                supplementary_binding=binding,
-                view_mode=cs.view_mode,
-                display_datetime=cs.display_datetime,
-                display_anchor_chart=cs.display_anchor_chart,
-                navigation_units=cs.navigation_units,
-                navigation_title_label=cs.navigation_title_label,
-                comparison_chart=source_session.get("comparison_chart"),
-                dirty=False,
-            )
-            target_id = document.document_id
-            target_session = self._controller.session(target_id)
-            # The controller normally seeds a child's comparison from its parent.
-            # This chart starts with exactly the source's existing role pair.
-            target_session["comparison_chart"] = source_session.get("comparison_chart")
-            target_session["ascensional_source_document_id"] = source_id
-            target_session["ascensional_source_ref"] = self._serializable_chart_ref_for_session(source_session)
-            target_session["parent_refresh_handler"] = self._refresh_ascensional_projection
-            target_session["ascensional_presentation_only"] = presentation_only
-            if presentation_only:
-                target_session["chart_presentation"] = stored_presentation(source_session)
-                target_session["chart_presentation"]["coordinateMode"] = "ascensional"
-            target_session["chart_projection"] = "ascensional"
-            target_session["chart_projection_following_source"] = True
-            for key in (
-                "compound_kind", "synastry_pair", "synastry_center_ref", "synastry_partner_ref",
-                "composite_variant",
-                "comparison_name", "comparison_layout", "show_radix_comparison",
-                "planetary_return_type", "solar_average_max_birthday", "return_average_kind",
-                "parallel_transits_enabled",
-                "option_refresh_handler",
-            ):
-                if key in source_session:
-                    target_session[key] = source_session[key]
-            for key in ("relationship_participants", "relationship_participant_states", "relationship_participant_refs"):
-                if key in source_session:
-                    target_session[key] = list(source_session[key])
-            for key in ("pd_in_chart_binding", "parent_source_datetime"):
-                if key in source_session:
-                    target_session[key] = copy.deepcopy(source_session[key])
-            cs = target_session["chart_session"]
-            if binding is not None:
-                cs._stepper = SupplementaryStepper(
-                    controller=self._controller, session=target_session, cs=cs,
-                    radix=radix, feature_kind=binding.feature_kind,
-                )
-
-            primary, comparison = self._select_render_charts(target_session, cs, cs.chart)
-            has_radix_live_pair = (
-                getattr(cs, "radix", None) is not None
-                and getattr(cs, "chart", None) is not None
-                and getattr(cs, "chart", None) is not getattr(cs, "radix", None)
-            )
-            feature_kind = target_session.get("supplementary_feature_kind")
-            visual_mode = (
-                _CHART_VISUAL_MDO
-                if presentation_only or target_session.get("compound_kind") == "synastry" or feature_kind in _PROGRESSION_FEATURE_KINDS
-                else
-                _CHART_VISUAL_AT
-                if comparison is not None or has_radix_live_pair
-                else _CHART_VISUAL_MDO
-            )
-            target_session["chart_visual_mode"] = visual_mode
-            target_session["ascensional_filter_to_active_moment"] = True
-            target_session["ascensional_apply_precession"] = bool(
-                source_session.get("ascensional_apply_precession", initial_precession(target_session)))
-            if visual_mode == _CHART_VISUAL_AT:
-                self._sync_ascensional_session_metadata(target_session)
-            else:
-                target_session["ascensional_event_jd"] = None
-                target_session["ascensional_event_place"] = None
-                target_session["ascensional_event_place_payload"] = None
-            target_session["render_cache"] = None
-            self._controller.activate_document(target_id)
-            tree = self._tree_payload()
-            snapshot = None
-            if publish:
-                try:
-                    snapshot = self.document_snapshot(target_id, overlay_render_mode="full")
-                except (ValueError, RuntimeError):
-                    snapshot = None
-                self._manager.broadcast_threadsafe({
-                    "type": "documents.changed",
-                    "tree": tree,
-                })
-            result = {
-                "documentId": target_id,
-                "activeDocumentId": self._controller.active_document_id(),
-                "documents": tree,
-                "reused": False,
-                "reclickBehavior": "open_child",
-                "chartVisualMode": visual_mode,
-            }
-            if snapshot is not None:
-                result["snapshot"] = snapshot
-            return result
-
-    def _refresh_ascensional_projection(self, session: dict, source: dict) -> bool:
-        """Follow the immediate source's calculated chart without re-deriving it."""
-        cs, source_cs = session.get("chart_session"), source.get("chart_session")
-        if cs is None or source_cs is None or source_cs.chart is None:
-            return False
-        session["ascensional_source_document_id"] = source["document_id"]
-        for key in (
-            "supplementary_feature_kind", "comparison_chart", "compound_kind",
-            "synastry_pair", "synastry_center_ref", "synastry_partner_ref", "composite_variant",
-            "comparison_name", "comparison_layout", "show_radix_comparison",
-            "planetary_return_type", "solar_average_max_birthday", "return_average_kind",
-        ):
-            session[key] = source.get(key)
-        for key in ("relationship_participants", "relationship_participant_states", "relationship_participant_refs"):
-            session[key] = list(source[key]) if source.get(key) is not None else None
-        for key in ("supplementary_binding", "pd_in_chart_binding", "parent_source_datetime"):
-            session[key] = copy.deepcopy(source.get(key))
-        cs.radix = source_cs.radix
-        cs.display_anchor_chart = source_cs.display_anchor_chart
-        cs._initial_chart = source_cs.chart
-        cs._initial_display_datetime = source_cs.display_datetime
-        cs._initial_cursor_jd = source_cs.cursor_jd
-        feature_kind = session.get("supplementary_feature_kind")
-        cs._stepper = (SupplementaryStepper(
-            controller=self._controller, session=session, cs=cs,
-            radix=cs.radix, feature_kind=feature_kind,
-        ) if feature_kind else None)
-        paired = (source_cs.chart is not source_cs.radix
-                  or source.get("compound_kind") == "synastry")
-        session["chart_visual_mode"] = (
-            _CHART_VISUAL_AT if paired and comparison_purpose(session) == "event" and not session.get("ascensional_presentation_only") and feature_kind not in _PROGRESSION_FEATURE_KINDS
-            else _CHART_VISUAL_MDO
-        )
-        cs.change_chart(source_cs.chart, display_datetime=source_cs.display_datetime,
-                        change_reason=getattr(source_cs, "_last_change_reason", "normal"))
-        cs.cursor_jd = source_cs.cursor_jd
-        if self._is_at_visual_session(session):
+        In mundo on an event chart is the Ascensional Transits technique, so
+        the chart takes the saved tab's view and precession choice."""
+        session = self._controller.session(document_id)
+        if session is None or session.get("chart_session") is None or untimed_forces_zodiacal(session):
+            return
+        if "ascensional_apply_precession" in recipe:
+            session["ascensional_apply_precession"] = bool(recipe["ascensional_apply_precession"])
+        session.setdefault("ascensional_apply_precession", initial_precession(session))
+        presentation = stored_presentation(session)
+        presentation["coordinateMode"] = "ascensional"
+        session["chart_presentation"] = presentation
+        if comparison_purpose(session) == "event":
             self._sync_ascensional_session_metadata(session)
         session["render_cache"] = None
-        return True
-
-    def _ascensional_source_context(
-        self,
-        radix,
-        *,
-        source_document_id: Optional[str] = None,
-    ) -> tuple[datetime.datetime, Any | None]:
-        """Initial AT event time and chart-B place.
-
-        wx ``_open_ascensional_transits_session`` uses
-        ``_exact_transits_reference_datetime(radix=radix)``: the active
-        same-radix chart cursor seeds AT, but an unstepped root radix falls back
-        to wall clock. The web route has separate document ids for parentage and
-        source cursor, so keep that distinction explicit. For AT transposition
-        the source chart's place is chart B; chart A is always the radix.
-        """
-
-        def _from_session(session: Optional[dict]) -> Optional[tuple[datetime.datetime, Any | None]]:
-            if not isinstance(session, dict):
-                return None
-            cs = session.get("chart_session")
-            if cs is None:
-                return None
-            session_radix = getattr(cs, "radix", None) or getattr(cs, "chart", None)
-            if session_radix is not radix:
-                return None
-            root_like = getattr(cs, "chart", None) is getattr(cs, "radix", None)
-            display = self._workspace_runtime_cursor_datetime(
-                cs,
-                wall_clock_if_unset=bool(root_like),
-            )
-            source_dt = _display_to_datetime(display)
-            if source_dt is None:
-                return None
-            source_chart = getattr(cs, "chart", None)
-            source_place = getattr(source_chart, "place", None)
-            return source_dt, source_place
-
-        if source_document_id:
-            source_context = _from_session(self._controller.session(str(source_document_id)))
-            if source_context is not None:
-                return source_context
-
-        active_id = self._controller.active_document_id()
-        if active_id:
-            source_context = _from_session(self._controller.session(active_id))
-            if source_context is not None:
-                return source_context
-
-        return datetime.datetime.now(), getattr(radix, "place", None)
-
-    def _find_ascensional_transits_session(self, parent_radix_id: str, radix) -> Optional[dict]:
-        for session in self._controller._runtime.values():
-            if session.get("launcher_kind") != "ascensional_transits":
-                continue
-            if session.get("parent_document_id") != parent_radix_id:
-                continue
-            cs = session.get("chart_session")
-            session_radix = getattr(cs, "radix", None) if cs is not None else None
-            if session_radix is radix:
-                return session
-        return None
 
     def _sync_ascensional_session_metadata(self, session: dict) -> None:
         cs = session.get("chart_session") if isinstance(session, dict) else None
@@ -16692,80 +16669,6 @@ class WorkspaceService:
             )
         session.setdefault("ascensional_apply_precession", ascensional_apply_precession(session))
         session["render_cache"] = None
-
-    def update_ascensional_event_place(self, document_id: str, place_payload: dict[str, Any]) -> dict:
-        """Legacy route retained for older clients; AT now always uses Chart B place."""
-        with self._lock:
-            session = self._controller.session(document_id)
-            if session is None:
-                raise ValueError(f"unknown document {document_id!r}")
-            if session.get("launcher_kind") != "ascensional_transits" and not self._is_at_visual_session(session):
-                raise ValueError(f"document {document_id!r} is not Ascensional Transits")
-            cs = session.get("chart_session")
-            if cs is None or getattr(cs, "chart", None) is None:
-                raise ValueError(f"document {document_id!r} has no chart session")
-            self._sync_ascensional_session_metadata(session)
-            result = {
-                "documentId": document_id,
-                "displayDatetime": _display_tuple_to_iso(getattr(cs, "display_datetime", None)),
-                "ascensionalEventJd": session.get("ascensional_event_jd"),
-                "ascensionalEventPlace": session.get("ascensional_event_place_payload"),
-                "documents": self._tree_payload(),
-            }
-            try:
-                result["snapshot"] = self.document_snapshot(document_id, overlay_render_mode="full")
-            except (ValueError, RuntimeError):
-                pass
-            return result
-
-    def update_ascensional_event_place_from_map(
-        self,
-        document_id: str,
-        *,
-        lon: float,
-        lat: float,
-        place_name: str = "",
-    ) -> dict:
-        """Legacy map route retained for older clients; AT ignores place overrides."""
-        try:
-            resolved_name = self._astrocart_resolve_place_name(lon, lat, place_name)
-        except Exception:
-            resolved_name = (place_name or "").strip()
-        event_place = self._astrocart_place_from_lonlat(
-            lon,
-            lat,
-            place_name=resolved_name,
-        )
-        return self.update_ascensional_event_place(
-            document_id,
-            _ascensional_place_payload(event_place, source="map"),
-        )
-
-    @staticmethod
-    def _build_ascensional_transit_chart(radix, source_dt: datetime.datetime, event_place):
-        """Construct the event-time transit chart for an AT child.
-
-        Mirrors ``morin._build_ascensional_transit_chart``: the datetime tuple
-        is interpreted using the radix timezone convention, while the chart
-        place is the AT event place.
-        """
-        chart_mod = export_chart_json.chart_mod
-        rtime = radix.time
-        t = chart_mod.Time(
-            int(source_dt.year), int(source_dt.month), int(source_dt.day),
-            int(source_dt.hour), int(source_dt.minute), int(source_dt.second),
-            False, chart_mod.Time.GREGORIAN,
-            rtime.zt, rtime.plus, rtime.zh, rtime.zm, rtime.daylightsaving,
-            event_place, full=False,
-            tzid=getattr(rtime, "tzid", ""),
-            tzauto=getattr(rtime, "tzauto", False),
-        )
-        c = chart_factory.build_chart(
-            radix.name, radix.male, t, event_place,
-            chart_mod.Chart.TRANSIT, "", chart_snapshot_service.options,
-            full=False,
-        )
-        return c, t
 
     @staticmethod
     def _zodiacal_releasing_period_binding(session: dict) -> tuple | None:
@@ -17235,7 +17138,7 @@ class WorkspaceService:
                     "type": "documents.changed",
                     "tree": self._tree_payload(),
                 })
-            return self._drag_conversion_result(
+            result = self._drag_conversion_result(
                 applied,
                 action,
                 source_document_id,
@@ -17243,6 +17146,9 @@ class WorkspaceService:
                 affected_ids,
                 document_id,
             )
+            # The new chart's first frame rides on the answer, as an opened event's does, so
+            # the drop paints without waiting for the activation event and a second request.
+            return self._attach_full_snapshot(result, document_id) if applied else result
 
     def _drag_conversion_result(
         self,
@@ -17291,7 +17197,10 @@ class WorkspaceService:
             participants = [center_chart]
         participants = list(participants) + [partner_chart]
 
-        label = self._synastry_session_title(center_chart, partner_chart)
+        partner_name = self._drag_source_name(partner_session, partner_chart)
+        label = "%s + %s • %s" % (
+            self._chart_label(center_chart), partner_name or self._chart_label(partner_chart),
+            mtexts.txts.get("Synastry", "Synastry"))
         document = self._controller.open_document(
             center_chart,
             radix=center_chart,
@@ -17308,7 +17217,7 @@ class WorkspaceService:
         if session is None:
             return False, [], None
         session['compound_kind'] = 'synastry'
-        session['comparison_name'] = self._chart_label(partner_chart, "Comparison")
+        session['comparison_name'] = partner_name or self._chart_label(partner_chart, "Comparison")
         session['synastry_pair'] = (center_chart, partner_chart)
         session['relationship_participants'] = list(participants)
         session['relationship_participant_states'] = [True] * len(participants)
@@ -17437,7 +17346,24 @@ class WorkspaceService:
         if cs is not None:
             cs.cursor_jd = source_jd
             cs._initial_cursor_jd = source_jd
+        # The transit tab carries the dropped chart's name, as an opened event's transit does.
+        source_name = self._drag_source_name(source_session, source_chart, named_only=True)
+        if isinstance(session, dict) and source_name:
+            session['saved_event_name'] = source_name
+            self._controller._sync_runtime_title(session)
         return True, [document.document_id], document.document_id
+
+    @staticmethod
+    def _drag_source_name(session: Optional[dict], chrt, *, named_only: bool = False) -> str:
+        """The name a dragged chart lends the chart made from it: an event's saved name, else
+        the chart's own name ("" when it has none). ``named_only`` also gives "" for a derived
+        child without a saved name, whose chart name is only its technique label."""
+        saved = str((session or {}).get('saved_event_name') or '').strip()
+        if saved:
+            return saved
+        if named_only and (session or {}).get('supplementary_feature_kind'):
+            return ""
+        return (getattr(chrt, "name", "") or "").strip()
 
     @staticmethod
     def _session_chart(session: Optional[dict]):
@@ -18619,9 +18545,9 @@ class WorkspaceService:
             feature_kind = self._stepping_feature_kind(session)
             if self._is_cursor_view_session(session) and not self._view_steps(session):
                 return finish(False, was_dirty=was_dirty)
-            if (
+            if feature_kind not in _PROGRESSION_FEATURE_KINDS and (
                 self._is_mdo_visual_session(session)
-                and feature_kind not in _PROGRESSION_FEATURE_KINDS
+                or (normalized in ("left", "right") and self._shows_transits_in_mundo(document_id, session))
             ):
                 return self._navigate_ascensional_key(
                     document_id,

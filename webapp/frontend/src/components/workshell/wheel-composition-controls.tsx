@@ -89,10 +89,13 @@ export function WheelCompositionControls({ composition, profile, onChange, selec
     {rings.map((ring, index) => {
       const spec = WHEEL_RING_ARCHETYPES[ring.archetypeId];
       const core = ring.archetypeId === 'hub';
+      // The comparison chart's points draw whenever there is a second chart;
+      // the daemon keeps them on, so they have no switch and cannot be removed.
+      const required = core || ring.archetypeId === 'outerBodies';
       const compatible = spec.projections.includes(composition.projection);
       return <SortableRingRow key={ring.instanceId} id={ring.instanceId} fixed={core}>
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <input id={`${dragId}-${ring.instanceId}`} type="checkbox" checked={ring.enabled} aria-label={t(spec.labelKey)} disabled={core || !compatible || (!ring.enabled && !compatibleRingOrder({...composition, rings: rings.map(item => item.instanceId === ring.instanceId ? {...item, enabled: true} : item)}))}
+          <input id={`${dragId}-${ring.instanceId}`} type="checkbox" checked={ring.enabled} aria-label={t(spec.labelKey)} disabled={required || !compatible || (!ring.enabled && !compatibleRingOrder({...composition, rings: rings.map(item => item.instanceId === ring.instanceId ? {...item, enabled: true} : item)}))}
             onChange={event => onChange({...composition, rings: rings.map(item => item.instanceId === ring.instanceId ? {...item, enabled: event.target.checked} : item)})} />
           {onSelectRing ? <button type="button" aria-pressed={selectedRingId === ring.instanceId}
             className="min-w-0 flex-1 rounded-[var(--aries-radius-control-compact)] px-1 text-left hover:bg-[var(--aries-navbar-hover-bg)] aria-pressed:bg-[var(--aries-navbar-hover-bg)] aria-pressed:text-[color:var(--aries-inspector-title-color)]"
@@ -116,7 +119,7 @@ export function WheelCompositionControls({ composition, profile, onChange, selec
         {renderRingControls?.(ring)}
         <button type="button" title={t('wheelComposition.outward')} aria-label={t('wheelComposition.outward')} disabled={!moved(index, -1)} onClick={() => move(index, -1)}><ArrowUp size={14} /></button>
         <button type="button" title={t('wheelComposition.inward')} aria-label={t('wheelComposition.inward')} disabled={!moved(index, 1)} onClick={() => move(index, 1)}><ArrowDown size={14} /></button>
-        <button type="button" title={t('wheelComposition.remove')} aria-label={t('wheelComposition.remove')} disabled={core} onClick={() => onChange({...composition, rings: rings.filter(item => item.instanceId !== ring.instanceId)})}><Trash2 size={14} /></button>
+        <button type="button" title={t('wheelComposition.remove')} aria-label={t('wheelComposition.remove')} disabled={required} onClick={() => onChange({...composition, rings: rings.filter(item => item.instanceId !== ring.instanceId)})}><Trash2 size={14} /></button>
       </SortableRingRow>;
     })}
     </SortableContext>

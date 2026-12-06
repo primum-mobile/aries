@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import datetime
+import dataclasses
 import json
 import copy
 from engine import fixed_star_orbs, orb_policy
@@ -46,7 +47,9 @@ REPO_ROOT = Path(os.environ.get("ARIES_DAEMON_BASE_DIR", "").strip() or Path(__f
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-import arabicparts  # wx-free Arabic-part slot readers + formula formatter
+import chart_points
+import lot_files
+import lots
 import astrology  # wx-free swe_fixstar_ut for the PD fixed-star picker catalog
 import asteroids as asteroid_model
 import pd_point_selection
@@ -255,58 +258,11 @@ def _style_lab_system_preset_name(profile: Any) -> Optional[str]:
     return None
 
 
-def _jsonable_refdeg(trip) -> list:
-    """JSON-safe copy of a refdeg triplet: slots are ints, name strings, or
-    embedded-formula tuples (arabicpartsdlg.py parts_refdeg shapes) — tuples
-    become lists recursively so they survive the wire and round-trip back
-    through arabicparts._normalize_refdeg_value."""
-    out = []
-    for v in list(trip or (0, 0, 0))[:3]:
-        if isinstance(v, (list, tuple)):
-            packed = list(v[:3])
-            if len(v) > 3 and isinstance(v[3], (list, tuple)):
-                packed.append(_jsonable_refdeg(v[3]))
-            out.append(packed)
-        elif isinstance(v, str):
-            out.append(v)
-        else:
-            try:
-                out.append(int(v))
-            except Exception:
-                out.append(0)
-    while len(out) < 3:
-        out.append(0)
-    return out
-
-
-def _ensure_arabic_part_tokens() -> None:
-    """Port of ArabicPartsDlg._ensure_extra_tokens (arabicpartsdlg.py:1001-1028):
-    guarantee DE/RE/node labels exist in mtexts.partstxts + mtexts.conv before
-    the calculator catalog is built (defensive for older language tables)."""
-    if 'DE' not in mtexts.txts:
-        mtexts.txts['DE'] = u'DE'
-    if 'RE' not in mtexts.txts:
-        mtexts.txts['RE'] = u'RE'
-    need = [
-        (mtexts.txts['DE'], arabicparts.ArabicParts.DEG),
-        (mtexts.txts['DE'] + u'!', arabicparts.ArabicParts.DEGLORD),
-        (mtexts.txts['RE'], arabicparts.ArabicParts.RE),
-        (mtexts.txts['RE'] + u'!', arabicparts.ArabicParts.REFLORD),
-        (mtexts.txts['AscNode'], arabicparts.ArabicParts.ASCNODE),
-        (mtexts.txts['DescNode'], arabicparts.ArabicParts.DESCNODE),
-    ]
-    pts = list(mtexts.partstxts)
-    for label, _code in need:
-        if label not in pts:
-            pts.append(label)
-    mtexts.partstxts = tuple(pts)
-    for label, code in need:
-        if label not in mtexts.conv:
-            mtexts.conv[label] = code
-    try:
-        delattr(mtexts, '_conv_rev_cache')
-    except Exception:
-        pass
+def _refresh_lots(chrt) -> None:
+    """Recompute a chart's lots after a point they may read (a fixed star or
+    an asteroid) was rebuilt."""
+    if getattr(chrt, 'lots', None) is not None and callable(getattr(chrt, 'calcLots', None)):
+        chrt.calcLots()
 
 
 def _txt(key: str, fallback: str) -> str:
@@ -968,6 +924,9 @@ _DISPLAY_BOOL_FIELDS = (
     'astrocart_show_asc_circle', 'astrocart_show_mc_circle',
     'astrocart_show_house_lines', 'astrocart_show_zodiac_lines',
     'astrocart_show_country_labels',
+    # Eclipse detail lines on the map (time curves, loops, contacts, sub-solar
+    # point, umbral outlines, graticule): layer visibility only.
+    'astrocart_show_eclipse_details',
     # Aspect orb shown via line thickness (appearance1dlg.py:98-99/864/1069-1071)
     # -> options.py:400.
     'aspect_thickness_mode',
@@ -1110,6 +1069,7 @@ _DISPLAY_OVERLAY_ONLY_FIELDS = {
     'astrocart_show_house_lines',
     'astrocart_show_zodiac_lines',
     'astrocart_show_country_labels',
+    'astrocart_show_eclipse_details',
     'synodicmode',
     'solarconditionmode',
     'ascensional_readout',
@@ -1157,6 +1117,8 @@ _RETAINED_LIST_DATA_IGNORED_PAYLOAD_GROUPS = {
     'themeState',
     'catalog',
     'settingsRegistry',
+    # Search defaults only shape the next Transit Calendar or range request.
+    'search',
 }
 # Single-group patches that name their input domain on ``listDataDomain`` so
 # lists that never read that input keep their rows (quiet refresh).  Lists that do read it treat any domain other than one they
@@ -1173,6 +1135,27 @@ _LIST_DATA_DOMAIN_GROUPS = frozenset({
     'stepAlerts',
     'relationshipCharts',
 })
+# Search defaults (the ``search`` group). They change what the Transit
+# Calendar button and the range buttons request next, never a resident list.
+_SEARCH_CALENDAR_FIELDS = (
+    'search_calendar_aspects', 'search_calendar_ingresses', 'search_calendar_synodic',
+    'search_calendar_lunations', 'search_calendar_eclipses', 'search_calendar_heliacal',
+)
+_SEARCH_RANGE_FIELDS = {
+    'search_default_offset_months': (-2, -120, 120),
+    'search_default_range_months': (12, 1, 120),
+    'search_lifetime_years': (100, 1, 500),
+}
+
+
+def _clamped_int(value, default: int, low: int, high: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, number))
+
+
 # Numeric sliders (appearance1dlg.py:287-304). The legacy wx tablesize slider is
 # intentionally not exported in the webapp: current web table surfaces do not
 # consume it, and table density will get a separate retained-table sizing model.
@@ -4155,6 +4138,7 @@ class OptionsService:
                 'firdaria': self._read_firdaria(opts),
                 'timeLords': self._read_time_lords(opts),
                 'eclipses': self._read_eclipses(opts),
+                'search': self._read_search(opts),
                 'fixedStars': self._read_fixed_stars(opts),
                 'asteroids': self._read_asteroids(opts),
                 'relationshipCharts': self._read_relationship_charts(opts),
@@ -5063,17 +5047,7 @@ class OptionsService:
         ]
 
     def _active_arabic_part_names(self, opts) -> list:
-        """Mirror primarydirsdlg._get_active_arabic_part_names (:804-813):
-        every Arabic part flagged active (item[4] truthy)."""
-        names = []
-        for item in getattr(opts, 'arabicparts', []) or []:
-            try:
-                if len(item) > 4 and not bool(item[4]):
-                    continue
-                names.append(item[0])
-            except Exception:
-                continue
-        return names
+        return [lot.name for lot in lots.catalog(opts) if lot.active]
 
     def _sync_pd_arabic_part_selection(self, opts, enabled_attr: str, name_attr: str) -> None:
         choices = self._active_arabic_part_names(opts)
@@ -5478,6 +5452,36 @@ class OptionsService:
             'prenatal_eclipse_mode': prenatal_mode,
         }
 
+    @staticmethod
+    def _read_search(opts) -> dict:
+        """Search engine defaults shared by the Search pane and Settings.
+
+        The Transit Calendar contents decide what its button lists; the range
+        fields are the pane's default From/To span and the Lifetime length.
+        """
+        payload = {
+            field: bool(getattr(opts, field, getattr(opts, f'def_{field}', False)))
+            for field in _SEARCH_CALENDAR_FIELDS
+        }
+        for field, (default, low, high) in _SEARCH_RANGE_FIELDS.items():
+            payload[field] = _clamped_int(getattr(opts, field, default), default, low, high)
+        return payload
+
+    def _apply_search(self, opts, fields: dict) -> bool:
+        changed = False
+        for field, value in fields.items():
+            if field in _SEARCH_CALENDAR_FIELDS:
+                value = bool(value)
+            elif field in _SEARCH_RANGE_FIELDS:
+                default, low, high = _SEARCH_RANGE_FIELDS[field]
+                value = _clamped_int(value, default, low, high)
+            else:
+                continue
+            if getattr(opts, field, None) != value:
+                setattr(opts, field, value)
+                changed = True
+        return changed
+
     def _apply_eclipses(self, opts, fields: dict) -> bool:
         import options as _options
         changed = False
@@ -5711,6 +5715,7 @@ class OptionsService:
             rebuild_method = getattr(obj, 'rebuildAsteroids', None)
             if rebuild and callable(rebuild_method):
                 rebuild_method()
+                _refresh_lots(obj)
 
     def _apply_fixed_stars(self, opts, fields: dict) -> tuple[bool, bool]:
         """Apply the which-stars selection (fixstarsdlg.FixStarsDlg.check,
@@ -5836,6 +5841,7 @@ class OptionsService:
                 if callable(rebuild):
                     try:
                         rebuild()
+                        _refresh_lots(obj)
                     except Exception:
                         pass
 
@@ -6573,7 +6579,7 @@ class OptionsService:
             # pickers, arabicpartsdlg.py:1040-1056); `kind` marks the tokens
             # that unlock the inline RE / DE sub-controls
             # (_update_inline_refdeg_enabled, arabicpartsdlg.py:1491-1504).
-            'arabicPartTerms': self._arabic_part_terms(),
+            'arabicPartTerms': self._arabic_part_terms(opts),
             # DE sign picker labels (FormulaEditorDlg._signs,
             # arabicpartsdlg.py:1065-1067).
             'zodiacSigns': [
@@ -6619,21 +6625,26 @@ class OptionsService:
         }
 
     @staticmethod
-    def _arabic_part_terms() -> list:
-        _ensure_arabic_part_tokens()
-        ap = arabicparts.ArabicParts
+    def _arabic_part_terms(opts) -> list:
+        """The points a lot formula can name, grouped for the term picker:
+        planets, asteroids, house cusps in house order, other points, fixed
+        stars. Degrees, rulers and other lots are composed by the editor."""
+        groups = {
+            chart_points.PLANET_FAMILY: 'planets',
+            chart_points.ASTEROID_FAMILY: 'asteroids',
+            chart_points.ANGLE_FAMILY: 'cusps',
+            chart_points.CUSP_FAMILY: 'cusps',
+            chart_points.POINT_FAMILY: 'points',
+            chart_points.FIXED_STAR_FAMILY: 'fixstars',
+        }
+        points = chart_points.enabled_points(opts)
+        cusp_order = {chart_points.cusp_id(number): number for number in range(1, 13)}
         terms = []
-        for label in mtexts.partstxts:
-            try:
-                code = int(mtexts.conv[label])
-            except Exception:
-                continue
-            kind = ''
-            if code in (ap.RE, ap.REFLORD):
-                kind = 'RE'
-            elif code in (ap.DEG, ap.DEGLORD):
-                kind = 'DE'
-            terms.append({'value': code, 'label': str(label), 'kind': kind})
+        for group in ('planets', 'asteroids', 'cusps', 'points', 'fixstars'):
+            members = [point for point in points if groups[point.family] == group]
+            if group == 'cusps':
+                members.sort(key=lambda point: cusp_order[point.id])
+            terms += [{'value': point.id, 'label': point.label, 'group': group} for point in members]
         return terms
 
     def _read_colors(self, opts) -> dict:
@@ -7085,71 +7096,24 @@ class OptionsService:
         Arabic Parts). Scalars mirror the wx writers verbatim:
         morin.onNodes (morin.py:19846-19868), fortunedlg.check (:92-101),
         syzygydlg.check (:79-92), arabicpartsdlg.check (:2368-2381).
-        The parts list is read through the wx-free arabicparts.ArabicParts
-        slot helpers — the same readers PartsListCtrl.load uses
-        (arabicpartsdlg.py:396-446)."""
+        Each lot carries its terms (point ids, ``ruler:``, ``degree:``,
+        ``lot:``) and the formula text for day, night and a woman."""
         parts_payload = []
-        ap = arabicparts.ArabicParts
-        parts = list(getattr(opts, 'arabicparts', None) or [])
-        ref_names = arabicparts.make_ref_name_resolver(
-            parts,
-            lof_name=str(mtexts.txts.get('LotOfFortune', u'Fortuna')),
-        )
-        for index, item in enumerate(parts):
-            try:
-                name = str(item[ap.NAME])
-            except Exception:
-                continue
-            codes = arabicparts.normalize_formula_codes(
-                item[ap.FORMULA] if len(item) > ap.FORMULA else None)
-            trip = arabicparts.normalize_refdeg_triplet(ap.get_refdeg_triplet_base(item))
-            female_codes = None
-            female_trip = None
-            if ap.has_female_formula(item):
-                female_codes = list(arabicparts.normalize_formula_codes(item[ap.FEMALE_FORMULA]))
-                try:
-                    female_trip = _jsonable_refdeg(arabicparts.normalize_refdeg_triplet(item[ap.FEMALE_REFDEG]))
-                except Exception:
-                    female_trip = [0, 0, 0]
-            nocturnal_codes = None
-            nocturnal_trip = None
-            nocturnal_formula = None
-            if ap.has_nocturnal_formula(item):
-                n_codes, n_trip = ap.get_nocturnal_formula_triplet(item, codes, trip)
-                nocturnal_codes = [int(c) for c in arabicparts.normalize_formula_codes(n_codes)]
-                nocturnal_trip = _jsonable_refdeg(arabicparts.normalize_refdeg_triplet(n_trip))
-                nocturnal_formula = arabicparts.ArabicParts.format_formula_text(
-                    item,
-                    abovehorizon=False,
-                    ref_names=ref_names,
-                ) or ''
+        for index, lot in enumerate(lots.catalog(opts)):
+            night_terms = lots.active_formula(lot, False, True)[0]
+            female_terms = lots.active_formula(lot, True, False)[0]
             parts_payload.append({
                 'index': index,
-                'name': name,
-                # Base (male, diurnal-form) formula text, matching the wx
-                # dialog's Formula column (arabicpartsdlg.py:442).
-                'formula': arabicparts.ArabicParts.format_formula_text(
-                    item,
-                    ref_names=ref_names,
-                ) or '',
-                'diurnal': bool(arabicparts.ArabicParts.get_diurnal_flag(item)),
-                'active': bool(arabicparts.ArabicParts.is_active_item(item)),
-                'gendered': bool(arabicparts.ArabicParts.is_gendered_item(item)),
-                'hasFemaleFormula': bool(arabicparts.ArabicParts.has_female_formula(item)),
-                'hasNocturnalFormula': bool(arabicparts.ArabicParts.has_nocturnal_formula(item)),
-                # Raw calculator state, so the skin's editor can prefill
-                # without re-deriving anything (PartsListCtrl.load keeps the
-                # same per-row maps — arabicpartsdlg.py:396-446).
-                'codes': [int(c) for c in codes],
-                'refdeg': _jsonable_refdeg(trip),
-                'femaleCodes': female_codes,
-                'femaleRefdeg': female_trip,
-                'nocturnalCodes': nocturnal_codes,
-                'nocturnalRefdeg': nocturnal_trip,
-                'nocturnalFormula': nocturnal_formula,
-                # The embedded-formula pack other lots' RE pickers reference
-                # this row by (arabicpartsdlg.py:1453-1457).
-                'embed': list(arabicparts.embedded_formula_pack(codes, trip)[:3]) + [_jsonable_refdeg(trip)],
+                'name': lot.name,
+                'active': lot.active,
+                'terms': list(lot.formula),
+                'nightTerms': list(lot.night) if lot.night else None,
+                'femaleTerms': list(lot.female) if lot.female else None,
+                'reverseAtNight': lot.reverse_at_night,
+                'reverseForFemale': lot.reverse_for_female,
+                'formula': lots.formula_text(lot.formula, opts),
+                'nightFormula': lots.formula_text(night_terms, opts) if night_terms != lot.formula else None,
+                'femaleFormula': lots.formula_text(female_terms, opts) if female_terms != lot.formula else None,
             })
         return {
             'meannode': bool(getattr(opts, 'meannode', True)),
@@ -7202,85 +7166,80 @@ class OptionsService:
 
         parts_active = fields.get('partsActive')
         if isinstance(parts_active, list):
-            parts = list(getattr(opts, 'arabicparts', None) or [])
+            defs = list(lots.catalog(opts))
             for entry in parts_active:
-                if not isinstance(entry, dict):
-                    continue
                 try:
                     index = int(entry['index'])
                     active = bool(entry['active'])
                 except Exception:
                     continue
-                if not (0 <= index < len(parts)):
-                    continue
-                if bool(arabicparts.ArabicParts.is_active_item(parts[index])) == active:
-                    continue
-                parts[index] = self._rebuild_part_with_active(parts[index], active)
-                changed = True
+                if 0 <= index < len(defs) and defs[index].active != active:
+                    defs[index] = dataclasses.replace(defs[index], active=active)
+                    changed = True
             if changed:
-                opts.arabicparts = parts
+                opts.arabicparts = [lot.to_json() for lot in defs]
 
         if 'removeIndex' in fields and fields['removeIndex'] is not None:
-            parts = list(getattr(opts, 'arabicparts', None) or [])
+            defs = list(lots.catalog(opts))
             try:
                 index = int(fields['removeIndex'])
             except Exception:
                 index = -1
-            if 0 <= index < len(parts):
-                parts.pop(index)
-                opts.arabicparts = parts if parts else None
+            if 0 <= index < len(defs):
+                defs.pop(index)
+                opts.arabicparts = [lot.to_json() for lot in defs]
                 changed = True
                 removed = True
 
         if isinstance(fields.get('addPart'), dict):
-            # OnAdd (arabicpartsdlg.py:1783-1828): max-count gate, then the
-            # same row build PartsListCtrl.save serializes.
-            parts = list(getattr(opts, 'arabicparts', None) or [])
-            if 1 + len(parts) >= arabicparts.MAX_ARABICPARTS_NUM:
-                # MaxArabicPartsNum guard (:1785-1792); count includes LoF row.
+            defs = list(lots.catalog(opts))
+            if 1 + len(defs) >= lot_files.MAX_LOTS:
+                # The count includes the Fortune row.
                 raise ValueError(
                     str(mtexts.txts.get('MaxArabicPartsNum', 'Maximum number of parts is ')) +
-                    str(arabicparts.MAX_ARABICPARTS_NUM) + '!')
-            parts.append(self._build_part_from_fields(opts, fields['addPart']))
-            opts.arabicparts = parts
+                    str(lot_files.MAX_LOTS) + '!')
+            defs.append(self._lot_from_fields(opts, fields['addPart']))
+            opts.arabicparts = [lot.to_json() for lot in defs]
             changed = True
 
         if isinstance(fields.get('updatePart'), dict):
-            # OnModify (arabicpartsdlg.py:1830-1932) / _onLiveEdit (:2302-2353):
-            # rewrite the selected row from the full editor state.
             spec = fields['updatePart']
-            parts = list(getattr(opts, 'arabicparts', None) or [])
+            defs = list(lots.catalog(opts))
             try:
                 index = int(spec.get('index'))
             except Exception:
                 index = -1
-            if 0 <= index < len(parts):
-                parts[index] = self._build_part_from_fields(opts, spec, exclude_index=index)
-                opts.arabicparts = parts
+            if 0 <= index < len(defs):
+                lot = self._lot_from_fields(opts, spec, exclude_index=index)
+                old_name = defs[index].name
+                defs[index] = lot
+                if lot.name != old_name:
+                    defs = [lots.with_lot_renamed(other, old_name, lot.name) for other in defs]
+                    for fields_by_role in pd_point_selection.ROLE_FIELDS.values():
+                        names = getattr(opts, fields_by_role['partNames'], None)
+                        if names:
+                            setattr(opts, fields_by_role['partNames'],
+                                    [lot.name if name == old_name else name for name in names])
+                        if getattr(opts, fields_by_role['legacyName'], '') == old_name:
+                            setattr(opts, fields_by_role['legacyName'], lot.name)
+                opts.arabicparts = [item.to_json() for item in defs]
                 changed = True
 
         if fields.get('removeAll'):
-            # OnRemoveAll (arabicpartsdlg.py:2170-2217): delete every user part
-            # (LoF is synthetic and survives); marks the removed flag so
-            # topicals invalidate like single remove.
+            # Fortune is built in and stays.
             if getattr(opts, 'arabicparts', None):
-                opts.arabicparts = None
+                opts.arabicparts = []
                 changed = True
                 removed = True
 
         if isinstance(fields.get('importParts'), list):
-            # OnImport (arabicpartsdlg.py:2478-2660) via the extracted brain
-            # parser; appends to the existing list.
-            _ensure_arabic_part_tokens()
-            parts = list(getattr(opts, 'arabicparts', None) or [])
-            new_items, added, skipped, unresolved = arabicparts.parse_parts_json(
-                fields['importParts'], parts,
-                lof_name=str(mtexts.txts.get('LotOfFortune', u'Fortuna')))
+            stored = list(getattr(opts, 'arabicparts', None) or [])
+            new_items, added, skipped, unresolved = lot_files.import_file(fields['importParts'], stored)
             self._last_import_summary = {
                 'imported': added, 'skipped': skipped, 'unresolved': unresolved,
             }
             if new_items:
-                opts.arabicparts = parts + new_items
+                opts.arabicparts = stored + new_items
                 changed = True
 
         if removed and getattr(opts, 'topicals', None) is not None:
@@ -7289,107 +7248,59 @@ class OptionsService:
 
         return changed, removed
 
-    def _build_part_from_fields(self, opts, spec: dict, exclude_index: Optional[int] = None):
-        """Validate + build one options.arabicparts row from editor fields,
-        enforcing the wx calculator's rules: non-empty name (PartsListCtrl.OnAdd
-        arabicpartsdlg.py:276-278), 20-char cap (name ctrl SetMaxLength :1036),
-        unique name across every list row including the LoF title (checkName
-        :311-316; OnModify allows keeping its own name :1844-1850)."""
-        _ensure_arabic_part_tokens()
+    def _lot_from_fields(self, opts, spec: dict, exclude_index: Optional[int] = None):
+        """Validate one lot from the editor: a name (at most 20 characters)
+        no other lot or Fortune uses, and terms the editor can offer."""
         name = str(spec.get('name', '') or '').strip()[:20]
         if not name:
             raise ValueError(str(mtexts.txts.get('ArabicPartNameEmpty', 'The name must not be empty!')))
-        parts = list(getattr(opts, 'arabicparts', None) or [])
-        ap = arabicparts.ArabicParts
-        taken = {str(mtexts.txts.get('LotOfFortune', u'Fortuna'))}
-        for i, item in enumerate(parts):
-            if exclude_index is not None and i == exclude_index:
-                continue
-            try:
-                taken.add(str(item[ap.NAME]))
-            except Exception:
-                continue
-        if name in taken:
+        others = [lot.name for i, lot in enumerate(lots.catalog(opts)) if i != exclude_index]
+        if name in others or name == str(mtexts.txts.get('LotOfFortune', u'Fortuna')):
             raise ValueError(str(mtexts.txts.get('ArabicPartAlreadyExists', 'This Arabic Part already exists!')))
-
-        codes = self._coerce_part_codes(spec.get('codes'))
-        female_codes = spec.get('femaleCodes')
-        if female_codes is not None:
-            female_codes = self._coerce_part_codes(female_codes)
-        nocturnal_codes = spec.get('nocturnalCodes')
-        if nocturnal_codes is not None:
-            nocturnal_codes = self._coerce_part_codes(nocturnal_codes)
-        return arabicparts.build_part_tuple(
-            name, codes,
-            bool(spec.get('diurnal', False)),
-            spec.get('refdeg', (0, 0, 0)),
-            active=bool(spec.get('active', True)),
-            gendered=bool(spec.get('gendered', False)),
-            female_codes=female_codes,
-            female_refdeg=spec.get('femaleRefdeg', (0, 0, 0)),
-            nocturnal_codes=nocturnal_codes,
-            nocturnal_refdeg=spec.get('nocturnalRefdeg', (0, 0, 0)),
-        )
+        lot = self._lot_from_spec(spec, name)
+        for kind in lots.FORMULA_KINDS:
+            for term in getattr(lot, kind) or ():
+                self._check_editor_term(term, others)
+        return lot
 
     @staticmethod
-    def _coerce_part_codes(codes) -> list:
-        if not isinstance(codes, (list, tuple)) or len(codes) != 3:
-            raise ValueError('codes must be a 3-item list')
-        out = [int(c) for c in codes]
-        for c in out:
-            if c not in arabicparts.CODE_TO_NAME:
-                raise ValueError('unknown formula code: %r' % (c,))
-        return out
+    def _lot_from_spec(spec: dict, name: str):
+        return lots.from_json({
+            'name': name,
+            'formula': spec.get('terms'),
+            'night': spec.get('nightTerms'),
+            'female': spec.get('femaleTerms'),
+            'reverseAtNight': spec.get('reverseAtNight', False),
+            'reverseForFemale': spec.get('reverseForFemale', False),
+            'active': spec.get('active', True),
+        })
+
+    @staticmethod
+    def _check_editor_term(term: str, lot_names) -> None:
+        while term.startswith('ruler:'):
+            term = term[len('ruler:'):]
+        if term.startswith('degree:') or chart_points.family(term) is not None:
+            return
+        if term.startswith('lot:') and term[len('lot:'):] in lot_names:
+            return
+        raise ValueError('unknown formula term: %r' % (term,))
 
     def preview_arabic_part(self, spec: dict) -> dict:
-        """Parse + format a candidate formula without writing options — the
-        headless twin of the dialog's live Formula column
-        (PartsListCtrl._format_formula_text, arabicpartsdlg.py:110-111; the wx
-        dialog shows no computed longitude, so neither do we)."""
-        _ensure_arabic_part_tokens()
-        codes = self._coerce_part_codes(spec.get('codes'))
-        female_codes = spec.get('femaleCodes')
-        if female_codes is not None:
-            female_codes = self._coerce_part_codes(female_codes)
-        nocturnal_codes = spec.get('nocturnalCodes')
-        if nocturnal_codes is not None:
-            nocturnal_codes = self._coerce_part_codes(nocturnal_codes)
-        item = arabicparts.build_part_tuple(
-            str(spec.get('name', '') or 'Preview').strip() or 'Preview',
-            codes,
-            bool(spec.get('diurnal', False)),
-            spec.get('refdeg', (0, 0, 0)),
-            gendered=bool(spec.get('gendered', False)),
-            female_codes=female_codes,
-            female_refdeg=spec.get('femaleRefdeg', (0, 0, 0)),
-            nocturnal_codes=nocturnal_codes,
-            nocturnal_refdeg=spec.get('nocturnalRefdeg', (0, 0, 0)),
-        )
-        ap = arabicparts.ArabicParts
-        ref_names = arabicparts.make_ref_name_resolver(
-            getattr(self.options, 'arabicparts', None) or [],
-            lof_name=str(mtexts.txts.get('LotOfFortune', u'Fortuna')),
-        )
-        female_text = None
-        if ap.has_female_formula(item):
-            female_text = ap.format_formula_text(item, male=False, ref_names=ref_names)
-        nocturnal_text = None
-        if ap.has_nocturnal_formula(item):
-            nocturnal_text = ap.format_formula_text(item, abovehorizon=False, ref_names=ref_names)
+        """Formula text of an unsaved lot for day, night and a woman. No
+        options are written."""
+        lot = self._lot_from_spec(spec, str(spec.get('name', '') or '').strip() or 'Preview')
+        night_terms = lots.active_formula(lot, False, True)[0]
+        female_terms = lots.active_formula(lot, True, False)[0]
         return {
-            'formulaText': ap.format_formula_text(item, ref_names=ref_names) or '',
-            'femaleFormulaText': female_text,
-            'nocturnalFormulaText': nocturnal_text,
+            'formulaText': lots.formula_text(lot.formula, self.options),
+            'femaleFormulaText': lots.formula_text(female_terms, self.options) if female_terms != lot.formula else None,
+            'nocturnalFormulaText': lots.formula_text(night_terms, self.options) if night_terms != lot.formula else None,
         }
 
     def export_arabic_parts_text(self) -> str:
-        """JSON export text, byte-compatible with the wx OnExport file
-        (arabicpartsdlg.py:2426-2469) via arabicparts.parts_json_text."""
+        """The lots as a JSON export file."""
         with self._lock:
-            _ensure_arabic_part_tokens()
-            return arabicparts.parts_json_text(
-                getattr(self.options, 'arabicparts', None) or [],
-                lof_name=str(mtexts.txts.get('LotOfFortune', u'Fortuna')))
+            return json.dumps(lot_files.export(getattr(self.options, 'arabicparts', None)), ensure_ascii=False, indent=2)
 
     def import_arabic_parts(self, data: list) -> dict:
         """Apply a JSON import through the normal planetsPoints patch path so
@@ -7399,37 +7310,6 @@ class OptionsService:
         result = self.set_options({'planetsPoints': {'importParts': data}})
         result.update(self._last_import_summary)
         return result
-
-    @staticmethod
-    def _rebuild_part_with_active(item, active: bool):
-        """Rewrite one stored Arabic-part tuple with a new ACTIVE slot,
-        normalizing legacy 4-slot rows to the current 6/8-slot row exactly the
-        way PartsListCtrl.save rebuilds rows (arabicpartsdlg.py:462-474)."""
-        ap = arabicparts.ArabicParts
-        name = item[ap.NAME]
-        codes = ap._normalize_formula_triplet(
-            item[ap.FORMULA] if len(item) > ap.FORMULA else None)
-        diurnal = bool(ap.get_diurnal_flag(item))
-        trip = ap.get_refdeg_triplet_base(item)
-        try:
-            gendered = bool(item[ap.GENDERED]) if (
-                not ap.is_legacy_item(item) and len(item) > ap.GENDERED) else False
-        except Exception:
-            gendered = False
-        rebuilt = [name, tuple(codes), diurnal, tuple(trip), bool(active), gendered]
-        if ap.has_female_formula(item):
-            female_codes = ap._normalize_formula_triplet(item[ap.FEMALE_FORMULA])
-            try:
-                female_trip = ap._normalize_ref_triplet(item[ap.FEMALE_REFDEG])
-            except Exception:
-                female_trip = (0, 0, 0)
-            rebuilt.extend([tuple(female_codes), tuple(female_trip)])
-        if ap.has_nocturnal_formula(item):
-            while len(rebuilt) < ap.NOCTURNAL_FORMULA:
-                rebuilt.append(None if len(rebuilt) == ap.FEMALE_FORMULA else (0, 0, 0))
-            nocturnal_codes, nocturnal_trip = ap.get_nocturnal_formula_triplet(item, codes, trip)
-            rebuilt.extend([tuple(nocturnal_codes), tuple(nocturnal_trip)])
-        return tuple(rebuilt)
 
     def _read_theme_presets(self, opts=None, active_profile: Any = _ACTIVE_PROFILE_UNSET) -> list:
         presets = []
@@ -7583,6 +7463,8 @@ class OptionsService:
                 continue
             if group == 'eclipses' and set(fields).issubset({'prenatal_eclipse_mode'}):
                 continue
+            if group == 'search':
+                continue
             return True
         return False
 
@@ -7616,6 +7498,9 @@ class OptionsService:
     @staticmethod
     def _patch_retained_list_target(patch: dict) -> Optional[str]:
         """Narrow list invalidation when a patch has one known consumer."""
+        # The Search pane re-reads its defaults; no list rows change.
+        if set(patch) == {'search'}:
+            return 'search'
         if set(patch) == {'speculum'}:
             fields = patch.get('speculum')
             if isinstance(fields, dict) and fields:
@@ -7968,6 +7853,14 @@ class OptionsService:
                         # the retained list data key; no chart recalculates.
                         request_refresh('retained-data')
                     self._autosave_group(opts, group, fields, tl_changed)
+                elif group == 'search':
+                    search_changed = self._apply_search(opts, fields)
+                    changed |= search_changed
+                    if search_changed:
+                        request_refresh('ui-style')
+                        # Search defaults save at once, as the Search pane's
+                        # own settings do; there is no Apply.
+                        opts.saveSearch()
                 elif group == 'eclipses':
                     ecl_changed = self._apply_eclipses(opts, fields)
                     changed |= ecl_changed

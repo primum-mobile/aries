@@ -314,6 +314,17 @@ export const SETTINGS_SEARCH_FIELDS: Partial<Record<SettingsTabId, readonly Grou
     ["settings.asteroidAspectOrbs", "settings.conjunctionOrb", "settings.oppositionOrb"],
     ["settings.whichAsteroidsActive"],
   ],
+  search: [
+    ["search.transitCalendar",
+      "search.techCelestialWeather",
+      "search.calendarIngresses",
+      "search.calendarSynodic",
+      "search.techLunations",
+      "search.techEclipses",
+      "search.techHeliacalPhases",
+    ],
+    ["search.defaultDateRange", "search.offsetMonths", "search.rangeMonths", "search.lifetimeRangeYears"],
+  ],
   relationship: [
     ["settings.compositeConstruction"],
     ["settings.launcher", "settings.openFirst"],

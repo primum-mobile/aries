@@ -37,7 +37,17 @@ export type BiwheelBody = Readonly<{
   signGlyph?: string;
   signColor: string;
   retro: boolean;
+  /** An outer-ring item of the outer chart (asteroid, Lot): its name may be
+   * wider than a glyph, so the band's spread makes room for it. */
+  ring?: boolean;
 }>;
+
+/** Degrees a band's ring-item names need at radius r, beyond a glyph's own room. */
+function ringNameSep(points: readonly BiwheelBody[], r: number, font: string, size: number, measure: BiwheelMeasure): number {
+  let width = 0;
+  for (const pt of points) if (pt.ring && pt.glyphIsText) width = Math.max(width, measure(pt.glyph, font, size) * 1.05);
+  return width / r * (180 / Math.PI);
+}
 
 /** A Chart Style line paint, resolved by the renderer for one wheel role. */
 export type BiwheelLinePaint = Readonly<{ color: string; width: number; dash?: readonly number[]; opacity: number; lineCap?: CanvasLineCap }>;
@@ -243,7 +253,8 @@ function layoutClassic(input: BiwheelInput, p: BiwheelParams, measure: BiwheelMe
   const bodies: Array<BiwheelLayout["bodies"][number]> = [];
   const paintBand = (points: readonly BiwheelBody[], rOut: number, positions: boolean, minutes: boolean, numColor: string) => {
     const rows = [rOut - band * 0.17, rOut - band * 0.4, rOut - band * 0.6, rOut - band * 0.8];
-    const sep = Math.max(glyphSize * 1.05 / rows[0], textSize * 1.9 / rows[3]) * (180 / Math.PI);
+    const sep = Math.max(Math.max(glyphSize * 1.05 / rows[0], textSize * 1.9 / rows[3]) * (180 / Math.PI),
+      ringNameSep(points, rows[0], fonts.ui, glyphSize * 0.62, measure));
     const shown = spreadLongitudes(points.map((pt) => pt.lon), sep);
     points.forEach((pt, i) => {
       const lon = shown[i];
@@ -441,7 +452,8 @@ function layoutHamburg(input: BiwheelInput, p: BiwheelParams, measure: BiwheelMe
     const rows = [rG, ...stackRows.map((f) => stack + dir * textSize * f)];
     // Angular room each row needs at its own radius: glyph, degree, sign, minute.
     const widths = [size * 1.05, textSize * 1.7, signSize * 1.15, textSize * 1.5];
-    const sep = Math.max(...rows.map((r, k) => widths[k] / r)) * (180 / Math.PI);
+    const sep = Math.max(Math.max(...rows.map((r, k) => widths[k] / r)) * (180 / Math.PI),
+      ringNameSep(points, rows[0], fonts.ui, size * 0.62, measure));
     const shown = spreadLongitudes(points.map((pt) => pt.lon), sep);
     const rEnd = rG - dir * size * 0.62;
     const tick0 = R * 0.02;

@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import sys
 import threading
+import time
 from typing import Any
 
 
@@ -24,6 +25,19 @@ PYTHON_ROOTS = {"aries", "engine", "forecasting", "parsers", "rectification", "s
 RESOURCE_ROOTS = {"Res", "Data", "corpus"}
 IGNORED = {"__pycache__", "node_modules", ".venv", "target", ".tmp", ".git"}
 ROOT = Path(__file__).resolve().parents[2]
+# When this process, or its latest in-place reload, began reading sources.
+# `/health` reports it; `dev_smoke_status` compares it with the watched sources.
+LOADED_AT = time.time()
+# Set across the in-place re-exec. Every app window that reconnects soon after
+# gets one full options change, so open charts and lists refetch what the new
+# code serves.
+_RELOAD_ENV = "ARIES_DEV_RELOADED"
+RELOADED = os.environ.pop(_RELOAD_ENV, "") == "1"
+
+
+def just_reloaded(window: float = 60.0, now: float | None = None) -> bool:
+    """True while windows are still reconnecting after an in-place reload."""
+    return RELOADED and (time.time() if now is None else now) - LOADED_AT < window
 
 
 def enabled() -> bool:
@@ -67,6 +81,26 @@ def watch_directories(root: Path) -> list[Path]:
     if charts.is_dir():
         directories.append(charts)
     return directories
+
+
+def stale_sources(root: Path, loaded_at: float, grace: float = 0.5) -> list[tuple[Path, float]]:
+    """Watched backend sources changed after the daemon loaded, newest first."""
+    stale = []
+    for directory in watch_directories(root):
+        try:
+            entries = list(os.scandir(directory))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if not entry.is_file() or not reloads_daemon(root, entry.path):
+                    continue
+                mtime = entry.stat().st_mtime
+            except OSError:
+                continue
+            if mtime > loaded_at + grace:
+                stale.append((Path(entry.path), mtime))
+    return sorted(stale, key=lambda item: item[1], reverse=True)
 
 
 class Reloader:
@@ -129,6 +163,7 @@ def restore_workspace_before_serving(root: Path = ROOT) -> None:
 
 
 def reexec() -> None:
+    os.environ[_RELOAD_ENV] = "1"
     sys.stdout.flush()
     sys.stderr.flush()
     os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])

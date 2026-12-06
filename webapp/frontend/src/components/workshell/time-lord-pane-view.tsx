@@ -129,7 +129,6 @@ export function TimeLordPaneView({
         sourceName={sourceName}
         closeLabel={t("timelord.closeNamed", { name: label })}
         onClose={onClose}
-        closePosition="leading"
       >
         <div className="flex flex-1 items-center justify-center p-6 text-[length:var(--aries-font-size-base)] text-[color:var(--aries-text-muted)]">
           {error}
@@ -145,7 +144,6 @@ export function TimeLordPaneView({
         sourceName={sourceName}
         closeLabel={t("timelord.closeNamed", { name: label })}
         onClose={onClose}
-        closePosition="leading"
       >
         <div className="flex flex-1 items-center justify-center p-6 text-[length:var(--aries-font-size-base)] text-[color:var(--aries-text-muted)]">
           {t("timelord.loadingNamed", { name: label })}
@@ -161,7 +159,6 @@ export function TimeLordPaneView({
         sourceName={sourceName}
         closeLabel={t("timelord.closeNamed", { name: title })}
         onClose={onClose}
-        closePosition="leading"
       >
         <div className="flex flex-1 items-center justify-center p-6 text-center text-[length:var(--aries-font-size-base)] text-[color:var(--aries-text-muted)]">
           {payload.notes?.[0] ?? t("timelord.unavailableNamed", { name: title })}
@@ -176,7 +173,6 @@ export function TimeLordPaneView({
       sourceName={sourceName}
       closeLabel={t("timelord.closeNamed", { name: title })}
       onClose={onClose}
-      closePosition="leading"
       toolbar={
         <TextExportActions
           sourceName={sourceName}

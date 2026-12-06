@@ -51,6 +51,7 @@ class PlanetaryHours:
         ret, risetime, serr = astrology.swe_rise_trans(jd, astrology.SE_SUN, '', astrology.SEFLG_SWIEPH,
             rise_flags,
             lon, lat, float(altitude), 0.0, 0.0)
+        rise_found = self._found(ret)
 
 #		self.logCalc(risetime)#
         ret, settime, serr = astrology.swe_rise_trans(jd, astrology.SE_SUN, '', astrology.SEFLG_SWIEPH,
@@ -58,6 +59,9 @@ class PlanetaryHours:
             lon, lat, float(altitude), 0.0, 0.0)
 
 #		self.logCalc(settime)#
+        if not (rise_found and self._found(ret)):
+            self._no_sunrise_or_sunset()
+            return
 
         #swe_rise_trans calculates only forward!!
         #offs = lon*4.0/1440.0
@@ -72,6 +76,9 @@ class PlanetaryHours:
             ret, self.risetime, serr = astrology.swe_rise_trans(settime-1.0, astrology.SE_SUN, '', astrology.SEFLG_SWIEPH,
                 rise_flags,
                 lon, lat, float(altitude), 0.0, 0.0)
+            if not self._found(ret):
+                self._no_sunrise_or_sunset()
+                return
 
 #			self.logCalc(risetime)#
             self.settime = settime
@@ -96,6 +103,9 @@ class PlanetaryHours:
             ret, self.settime, serr = astrology.swe_rise_trans(
                 risetime-1.0, astrology.SE_SUN, '', astrology.SEFLG_SWIEPH,
                 set_flags, lon, lat, float(altitude), 0.0, 0.0)
+            if not self._found(ret):
+                self._no_sunrise_or_sunset()
+                return
 #			self.logCalc(settime)#
 
             #From GMT to Local
@@ -114,6 +124,24 @@ class PlanetaryHours:
 
         self.planetaryhour = PlanetaryHours.PHs[self.weekday][hr]#planetary day begins from sunrise(not from 0 hour and Planetary hours are not equal!!)
 #		print 'planetary hour is: %d' % self.planetaryhour#
+
+
+    @staticmethod
+    def _found(ret):
+        # Swiss returns -2 when the Sun does not rise or set. The extension
+        # hands it over as 4294967294, so the code is read signed.
+        ret = astrology.signed_swe_ret(ret)
+        return ret is not None and ret >= 0
+
+
+    def _no_sunrise_or_sunset(self):
+        # Polar day or polar night. There are no unequal hours without a
+        # sunrise and a sunset. The hour ruler is the ruler of the civil day.
+        self.risetime = None
+        self.settime = None
+        self.hrlen = None
+        self.daytime = None
+        self.planetaryhour = PlanetaryHours.PHs[self.weekday][0]
 
 
     def revTime(self, tjd):

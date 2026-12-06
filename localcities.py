@@ -599,8 +599,72 @@ def search(query, maxnum=10):
             rows_by_id[row['geonameid']] = row
         _rows_to_results(rows, results, seen, maxnum)
 
+    if not results and len(q) >= _NEAR_MIN_LENGTH:
+        # A one-letter slip ("newy york", "budapst") still finds the city.
+        rows = _search_one_edit_away(conn, q, limit)
+        for row in rows:
+            rows_by_id[row['geonameid']] = row
+        _rows_to_results(rows, results, seen, maxnum)
+
     _seed_geonames_cache(results, rows_by_id)
     return results[:maxnum]
+
+
+_NEAR_MIN_LENGTH = 5
+_NEAR_ALPHABET = 'abcdefghijklmnopqrstuvwxyz '
+
+
+def _one_edit_variants(text):
+    """Every text one deletion, swap, replacement or insertion away."""
+    splits = [(text[:i], text[i:]) for i in range(len(text) + 1)]
+    variants = set()
+    for left, right in splits:
+        if right:
+            variants.add(left + right[1:])
+            for ch in _NEAR_ALPHABET:
+                variants.add(left + ch + right[1:])
+        if len(right) > 1:
+            variants.add(left + right[1] + right[0] + right[2:])
+        for ch in _NEAR_ALPHABET:
+            variants.add(left + ch + right)
+    variants.discard(text)
+    return sorted(v.strip() for v in variants if v.strip())
+
+
+def _search_one_edit_away(conn, q, limit):
+    """Places whose name or alias is exactly one edit from the query, most
+    populous first. Exact equality keeps it indexed and precise."""
+    variants = _one_edit_variants(q)
+    rows_by_id = {}
+    chunk = 300
+    for start in range(0, len(variants), chunk):
+        part = variants[start:start + chunk]
+        marks = ','.join('?' * len(part))
+        found = conn.execute(
+            f"""
+            SELECT p.geonameid, p.name, p.longitude, p.latitude, p.country_code,
+                   p.admin1_code,
+                   c.name AS country_name, a.name AS admin1_name,
+                   p.elevation, p.timezone, p.population, p.admin_priority
+            FROM places p
+            LEFT JOIN countries c ON c.code = p.country_code
+            LEFT JOIN admin1 a ON a.code = CASE
+                WHEN p.country_code IS NOT NULL AND p.admin1_code IS NOT NULL THEN p.country_code || '.' || p.admin1_code
+                ELSE NULL
+            END
+            WHERE p.search_name IN ({marks})
+               OR p.search_ascii IN ({marks})
+               OR p.geonameid IN (SELECT geonameid FROM place_aliases WHERE alias IN ({marks}))
+            """,
+            (*part, *part, *part),
+        ).fetchall()
+        for row in found:
+            rows_by_id[row['geonameid']] = row
+    ranked = sorted(
+        rows_by_id.values(),
+        key=lambda row: (-(row['population'] or 0), row['admin_priority'] or 0, row['name']),
+    )
+    return ranked[:limit]
 
 
 def nearest(longitude, latitude):

@@ -394,7 +394,6 @@ export function InspectorPanel({ chart }: { chart: ChartRenderSnapshot | null })
   }, []);
   const hovered = useWorkspaceStore((s) => s.hoveredRegion);
   const pinned = useWorkspaceStore((s) => s.inspectorActiveRegion);
-  const setInspectorOpen = useFrameLayoutStore((s) => s.setInspectorOpen);
   const { documents, activeDocument: focusedDoc, lastSessionChange } = useDaemonWorkspaceView();
   const lastOptionsChange = useDaemonWorkspaceStore((s) => s.lastOptionsChange);
   // A clicked inspector target is a real focus, not a hover fallback. Keep it
@@ -438,12 +437,12 @@ export function InspectorPanel({ chart }: { chart: ChartRenderSnapshot | null })
   const passages = usePassages(region, activeDoc, chart, radixBranchId);
   const alerts = useAlerts(activeDoc, chart, lastSessionChange);
 
-  // Phone: the sheet is closed to see the whole wheel, not to discard the
-  // selection, so the pinned target stays for the next open. Desktop clears it.
+  // The Inspector is the sidebar's home. Phone: the sheet's close hides it
+  // and keeps the pinned target for the next open. Desktop: the sidebar's
+  // corner X hides it.
   const closeInspector = React.useCallback(() => {
-    if (!mobile) useWorkspaceStore.getState().setInspectorActiveRegion(null);
-    setInspectorOpen(false);
-  }, [mobile, setInspectorOpen]);
+    useWorkspaceStore.getState().closeInspector();
+  }, []);
 
   return (
     <InspectorTextSizeContext.Provider value={setTextSize}>
@@ -451,21 +450,24 @@ export function InspectorPanel({ chart }: { chart: ChartRenderSnapshot | null })
       <ContextMenuTrigger render={<aside
       data-aries-surface="inspector"
       data-inspector-text-size={textSize}
+      data-inspector-view={region ? "region" : "summary"}
       style={{
         "--aries-inspector-text-scale": textSize === "larger" ? 15 / 13 : textSize === "extra-large" ? 17 / 13 : 1,
       } as React.CSSProperties}
       className={cn("relative flex h-full w-full min-w-0 flex-col gap-0 overflow-y-auto bg-[var(--aries-inspector-background)]", INSPECTOR_VALUE_COLOR, TEXT_BASE)}
     >
-      <Button
-        type="button"
-        size="icon-sm"
-        variant="ghost"
-        onClick={closeInspector}
-        aria-label={t("inspector.closeInspector")}
-        className={cn("absolute right-[var(--aries-inspector-close-inset)] top-[var(--aries-inspector-close-inset)] z-10 hover:text-[color:var(--aries-inspector-title-color)]", INSPECTOR_INTERACTIVE_COLOR)}
-      >
-        <X className="size-[var(--aries-inspector-close-icon-size)]" />
-      </Button>
+      {mobile ? (
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          onClick={closeInspector}
+          aria-label={t("inspector.closeInspector")}
+          className={cn("absolute right-[var(--aries-inspector-close-inset)] top-[var(--aries-inspector-close-inset)] z-10 hover:text-[color:var(--aries-inspector-title-color)]", INSPECTOR_INTERACTIVE_COLOR)}
+        >
+          <X className="size-[var(--aries-inspector-close-icon-size)]" />
+        </Button>
+      ) : null}
       {region ? (
         <RegionPayload payload={payload} />
       ) : (
@@ -1332,9 +1334,11 @@ const InspectorIdentityHeader = React.memo(function InspectorIdentityHeader({
   accent: string | null;
   summary?: React.ReactNode;
 }) {
+  const mobile = useMobileLayout();
   return (
     <div className={cn(
-      "min-w-0 gap-x-[var(--aries-inspector-heading-gap)] pr-[var(--aries-inspector-close-reserve)]",
+      "min-w-0 gap-x-[var(--aries-inspector-heading-gap)]",
+      mobile && "pr-[var(--aries-inspector-close-reserve)]",
       signGlyph
         ? "grid grid-cols-[max-content_minmax(0,1fr)] items-center gap-y-[var(--aries-control-gap-compact)]"
         : "flex flex-wrap items-baseline",
@@ -2579,7 +2583,7 @@ function InspectorSpeculum({
         data-table-font={tableFont}
         aria-label={t("sidebar.action.table:positions")}
         className={cn(
-          "w-full max-w-full table-auto border-collapse leading-snug",
+          "aries-inspector-speculum-table w-full max-w-full table-auto border-collapse",
           TEXT_BASE,
         )}
       >
@@ -2694,6 +2698,7 @@ const InspectorSpeculumTableRow = React.memo(function InspectorSpeculumTableRow(
 
 function ChartSummary({ chart }: { chart: ChartRenderSnapshot | null }) {
   const t = useT();
+  const mobile = useMobileLayout();
   if (!chart) {
     return <div className={cn("px-[var(--aries-inspector-padding-x)] pb-[var(--aries-inspector-padding-bottom)]", INSPECTOR_MUTED_COLOR)}>{t("inspector.noChart")}</div>;
   }
@@ -2708,8 +2713,8 @@ function ChartSummary({ chart }: { chart: ChartRenderSnapshot | null }) {
   ].filter((value): value is string => Boolean(value));
 
   return (
-    <div className="flex flex-col gap-0 px-[var(--aries-inspector-padding-x)] pb-[var(--aries-inspector-padding-bottom)] pr-[var(--aries-inspector-summary-close-reserve)] pt-[var(--aries-inspector-padding-top)]" style={INSPECTOR_WRAP_STYLE}>
-      <div className={cn("font-semibold tracking-tight", INSPECTOR_TITLE_COLOR, INSPECTOR_TITLE_TEXT)}>{meta.name}</div>
+    <div data-inspector-summary="" className={cn("aries-pane-header aries-pane-header--inspector flex flex-col gap-0 px-[var(--aries-inspector-padding-x)] pb-[var(--aries-inspector-padding-bottom)] pt-[var(--aries-inspector-padding-top)]", mobile && "pr-[var(--aries-inspector-summary-close-reserve)]")} style={INSPECTOR_WRAP_STYLE}>
+      <div className={cn("aries-pane-title font-semibold tracking-tight", INSPECTOR_TITLE_COLOR, INSPECTOR_TITLE_TEXT)}>{meta.name}</div>
       {summaryLines.length ? (
         <div className="mt-[var(--aries-inspector-section-gap)] flex flex-col gap-[var(--aries-inspector-row-gap)]">
           {summaryLines.map((line, index) => (

@@ -3,13 +3,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 import astrology
-import chart_bodies
 import asteroids
 import fixstars
-import houses
-import planets
-import fortune
-import arabicparts
+import chart_points
 import mtexts
 import util
 import eclipses
@@ -264,9 +260,8 @@ class SearchCatalog(object):
 		)
 
 		for key, planet_index, label, family in planet_specs:
-			try:
-				lon = self.chart.planets.planets[planet_index].data[planets.Planet.LONG]
-			except Exception:
+			lon = chart_points.longitude(self.chart, 'planet:' + key)
+			if lon is None:
 				continue
 
 			self._add_object(
@@ -282,16 +277,8 @@ class SearchCatalog(object):
 				)
 			)
 
-		try:
-			if hasattr(self.chart, 'get_planet_body'):
-				chiron = self.chart.get_planet_body(astrology.SE_CHIRON)
-			else:
-				chiron = getattr(self.chart, 'chiron', None)
-			lon = chiron.data[planets.Planet.LONG]
-		except Exception:
-			chiron = None
-
-		if chiron is not None:
+		lon = chart_points.longitude(self.chart, 'planet:chiron')
+		if lon is not None:
 			self._add_object(
 				SearchObject(
 					'planet:chiron',
@@ -310,7 +297,7 @@ class SearchCatalog(object):
 			self._add_object(SearchObject(
 				'planet:apogee', mtexts.txts['Apogee'],
 				SearchObject.FAMILY_PLANET, SearchObject.SOURCE_PLANET,
-				apogee.data[planets.Planet.LONG], planet_index=apogee.pId,
+				chart_points.longitude(self.chart, 'planet:apogee'), planet_index=apogee.pId,
 				can_promittor=True, can_significator=True,
 			))
 
@@ -337,28 +324,11 @@ class SearchCatalog(object):
 
 
 	def _add_fixed_points(self):
-		try:
-			asc_lon = self.chart.houses.ascmc[houses.Houses.ASC]
-			mc_lon = self.chart.houses.ascmc[houses.Houses.MC]
-		except Exception:
-			asc_lon = None
-			mc_lon = None
-
-		try:
-			lof_lon = self.chart.fortune.fortune[fortune.Fortune.LON]
-		except Exception:
-			lof_lon = None
-
-		try:
-			syzygy_lon = self.chart.syzygy.lon
-		except Exception:
-			syzygy_lon = None
-
-		try:
-			eclipse_event, _eclipse_jd, eclipse_lon = eclipses.selected_prenatal_eclipse_point(self.chart)
-		except Exception:
-			eclipse_event = None
-			eclipse_lon = None
+		asc_lon = chart_points.longitude(self.chart, 'angle:asc')
+		mc_lon = chart_points.longitude(self.chart, 'angle:mc')
+		lof_lon = chart_points.longitude(self.chart, 'point:lof')
+		syzygy_lon = chart_points.longitude(self.chart, 'point:syzygy')
+		eclipse_lon = chart_points.longitude(self.chart, 'point:eclipse')
 
 		if asc_lon is not None:
 			self._add_object(
@@ -378,7 +348,7 @@ class SearchCatalog(object):
 				mtexts.txts['Dsc'],
 				SearchObject.FAMILY_ANGLE,
 				SearchObject.SOURCE_ANGLE,
-				util.normalize(float(asc_lon) + 180.0),
+				chart_points.longitude(self.chart, 'angle:dsc'),
 				can_significator=True,
 				unsupported_reason=self._untimed_reason('dsc'),
 			))
@@ -401,7 +371,7 @@ class SearchCatalog(object):
 				mtexts.txts['IC'],
 				SearchObject.FAMILY_ANGLE,
 				SearchObject.SOURCE_ANGLE,
-				util.normalize(float(mc_lon) + 180.0),
+				chart_points.longitude(self.chart, 'angle:ic'),
 				can_significator=True,
 				unsupported_reason=self._untimed_reason('ic'),
 			))
@@ -420,10 +390,7 @@ class SearchCatalog(object):
 					)
 				)
 
-		try:
-			vertex_lon = self.chart.houses.ascmc[houses.Houses.VERTEX]
-		except (AttributeError, IndexError, TypeError):
-			vertex_lon = None
+		vertex_lon = chart_points.longitude(self.chart, 'point:vertex')
 		if vertex_lon is not None:
 			self._add_object(SearchObject(
 				'point:vertex', mtexts.txts['Vertex'],
@@ -462,13 +429,9 @@ class SearchCatalog(object):
 
 
 	def _add_house_cusps(self):
-		cusps = getattr(getattr(self.chart, 'houses', None), 'cusps', ()) or ()
-		for number in (2, 3, 5, 6, 8, 9, 11, 12):
-			if number >= len(cusps):
-				continue
-			try:
-				longitude = float(cusps[number])
-			except (TypeError, ValueError):
+		for number in chart_points.CUSP_NUMBERS:
+			longitude = chart_points.longitude(self.chart, 'house-cusp:%d' % number)
+			if longitude is None:
 				continue
 			self._add_object(SearchObject(
 				'house-cusp:%d' % number,
@@ -505,24 +468,15 @@ class SearchCatalog(object):
 
 
 	def _add_arabic_parts(self):
-		if self.chart.parts is None or self.chart.parts.parts is None:
-			return
-
 		unsupported = self._untimed_reason('lot')
-		for idx, part in enumerate(self.chart.parts.parts):
-			try:
-				label = part[arabicparts.ArabicParts.NAME]
-				lon = part[arabicparts.ArabicParts.LONG]
-			except Exception:
-				continue
-
+		for idx, lot in enumerate(getattr(self.chart, 'lots', None) or ()):
 			self._add_object(
 				SearchObject(
 					'part:%03d' % idx,
-					label,
+					lot.name,
 					SearchObject.FAMILY_PART,
 					SearchObject.SOURCE_ARABIC_PART,
-					lon,
+					lot.lon,
 					can_promittor=False,
 					can_significator=True,
 					unsupported_reason=unsupported,

@@ -5,6 +5,7 @@
 
 import { TablePrecisionChoices, useTablePrecision } from "./table-precision-menu";
 import { formatTableDegrees } from "@/lib/table/angle-precision";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import * as React from "react";
 import { useRadixListRevision, useRetainedListOptionsRevision } from "./step-refresh";
 import { saveRectificationStep, useRectificationStep } from "./rectification-step";
@@ -2512,9 +2513,6 @@ function useVirtualRows(
   }, [scrollerRef]);
 
   React.useLayoutEffect(() => {
-    const scroller = scrollerRef.current;
-    if (!scroller) return undefined;
-
     let frame = 0;
     const measure = () => {
       frame = 0;
@@ -2540,17 +2538,41 @@ function useVirtualRows(
       if (frame) return;
       frame = requestAnimationFrame(measure);
     };
-
-    scheduleMeasure();
-    scroller.addEventListener("scroll", scheduleMeasure, { passive: true });
-    scroller.addEventListener(VIRTUAL_SCROLL_SYNC_EVENT, measureSync);
-    const resizeObserver =
-      typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleMeasure) : null;
-    resizeObserver?.observe(scroller);
+    let attached: HTMLDivElement | null = null;
+    let resizeObserver: ResizeObserver | null = null;
+    const attach = (scroller: HTMLDivElement) => {
+      attached = scroller;
+      scroller.addEventListener("scroll", scheduleMeasure, { passive: true });
+      scroller.addEventListener(VIRTUAL_SCROLL_SYNC_EVENT, measureSync);
+      resizeObserver =
+        typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleMeasure) : null;
+      resizeObserver?.observe(scroller);
+    };
+    let cancelled = false;
+    const scroller = scrollerRef.current;
+    if (scroller) {
+      scheduleMeasure();
+      attach(scroller);
+    } else {
+      // This hook runs in a child of the scroller, and React attaches a
+      // parent's ref only after its children's layout effects: on the mount
+      // commit the scroller is not there yet. A list remounted with resident
+      // rows (a reopened pane) keeps its row count, so no later run would
+      // attach and the slice would never follow a scroll. Attach once the
+      // commit is done, and take the viewport its layout effects restored or
+      // anchored before paint.
+      queueMicrotask(() => {
+        const late = cancelled ? null : scrollerRef.current;
+        if (!late) return;
+        attach(late);
+        flushSync(measureNow);
+      });
+    }
 
     return () => {
-      scroller.removeEventListener("scroll", scheduleMeasure);
-      scroller.removeEventListener(VIRTUAL_SCROLL_SYNC_EVENT, measureSync);
+      cancelled = true;
+      attached?.removeEventListener("scroll", scheduleMeasure);
+      attached?.removeEventListener(VIRTUAL_SCROLL_SYNC_EVENT, measureSync);
       resizeObserver?.disconnect();
       if (frame) cancelAnimationFrame(frame);
     };
@@ -3216,6 +3238,8 @@ export function DirectionsView({
   onClose?: () => void;
 }) {
   const t = useT();
+  // Desktop: the sidebar's corner X closes this view; the phone keeps its own.
+  const mobile = useMobileLayout();
   const rowHeight = useListRowHeight("symbolic");
   // Progressions read as headerless glyph sentences at the standard tier
   // (list-language survey §10).
@@ -3320,7 +3344,7 @@ export function DirectionsView({
     >
       {!lockTechnique ? (
         <div className="flex items-center gap-2 border-b border-border px-3 py-1.5">
-          {onClose ? (
+          {onClose && mobile ? (
             <Button
               type="button"
               size="icon-sm"

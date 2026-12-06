@@ -467,6 +467,13 @@ class SupplementaryService:
                 plan.delta,
                 getattr(getattr(radix, "options", None), "synodicmode", synodic_cycle.SYNODIC_MODE_ALL),
                 getattr(getattr(radix, "options", None), "phasismode", phasiscalc.PHASIS_MODE_SIMPLE_SWEP),
+                # First and last visibility are observed from the place the
+                # return is cast for, which differs from the radix place in a
+                # relocated return.
+                observer_place=(
+                    supplementary_adapter.payload_to_place(retained.get("place_payload"))
+                    if retained.get("place_payload") is not None else None
+                ),
             )
             if event is None:
                 binding.retained_state = retained

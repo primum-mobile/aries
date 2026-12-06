@@ -41,7 +41,7 @@ export function savedChartEventDropEligible(
 ): boolean {
   if (!source || !target || source.id === target.id) return false;
   if (target.parentDocumentId !== null || !["radix", "here-now"].includes(target.kind)) return false;
-  return isChartDocument(source) || source.kind === "ascensional-transits";
+  return isChartDocument(source);
 }
 
 /** Own child charts use the same recipe capture as the tab's Add event action. */
@@ -63,15 +63,35 @@ export function chartEventDropAction(
   return null;
 }
 
+type DropRect = Pick<DOMRect, "left" | "right" | "top" | "bottom">;
+
 export function dragPointInside(
   origin: { x: number; y: number } | null,
   delta: { x: number; y: number },
-  rect: Pick<DOMRect, "left" | "right" | "top" | "bottom"> | null,
+  rect: DropRect | null,
 ): boolean {
-  if (!origin || !rect) return false;
-  const x = origin.x + delta.x;
-  const y = origin.y + delta.y;
-  return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  return Boolean(origin) && pointInside({ x: origin!.x + delta.x, y: origin!.y + delta.y }, rect);
+}
+
+/** The pointer itself, in client coordinates. A sidebar tab drag hit-tests drop areas with the
+ * pointer as the Events row drag does: dnd-kit's drag delta also carries the sidebar's
+ * auto-scroll, so origin plus delta can lie far below the pointer. */
+export function pointInside(point: { x: number; y: number } | null, rect: DropRect | null): boolean {
+  if (!point || !rect) return false;
+  return point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
+}
+
+/** A chart tab released over the chart pane: a transit of the chart shown there (plain or
+ * Shift), or a synastry with it (Option). The daemon's drag conversion builds either. */
+export function chartPaneDrop(
+  source: WorkspaceDocument | null | undefined,
+  target: WorkspaceDocument | null | undefined,
+  pointer: { x: number; y: number } | null,
+  chartRect: DropRect | null,
+  modifier: "transit" | "synastry" | null,
+): { action: "transit" | "synastry"; sourceDocumentId: string; targetDocumentId: string } | null {
+  if (!source || !target || !chartTabDropsAsTransit(source, target) || !pointInside(pointer, chartRect)) return null;
+  return { action: modifier === "synastry" ? "synastry" : "transit", sourceDocumentId: source.id, targetDocumentId: target.id };
 }
 
 /** The radix a sidebar row drops events on, or null for the events' own chart or a non-chart. */

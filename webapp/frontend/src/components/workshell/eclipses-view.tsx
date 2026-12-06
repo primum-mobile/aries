@@ -634,7 +634,6 @@ export function EclipsesView({ documentId, parentDocumentId, sourceName, onClose
         sourceName={sourceName}
         closeLabel={t("eclipsesView.closeEclipses")}
         onClose={onClose}
-        closePosition="leading"
         wrapHeader
         closeSize="small"
       >
@@ -652,7 +651,6 @@ export function EclipsesView({ documentId, parentDocumentId, sourceName, onClose
         sourceName={sourceName}
         closeLabel={t("eclipsesView.closeEclipses")}
         onClose={onClose}
-        closePosition="leading"
         wrapHeader
         closeSize="small"
       >
@@ -688,7 +686,6 @@ export function EclipsesView({ documentId, parentDocumentId, sourceName, onClose
       sourceName={sourceName}
       closeLabel={t("eclipsesView.closeEclipses")}
       onClose={onClose}
-      closePosition="leading"
       wrapHeader
       closeSize="small"
       toolbar={
@@ -931,7 +928,7 @@ function EclipseRow({
   // wx onShowEclipsePathOnMap (eclipseswnd.py:397-404) -> morin
   // .show_eclipse_path_on_map (morin.py:16211-16227): open the astrocart
   // workspace child for the radix carrying the eclipse event, then focus it.
-  // Enabled only for central solar eclipses (eclipseswnd.py:333-341, 355-357).
+  // Enabled for every solar eclipse; partial ones show their penumbral curves.
   const showEclipsePath = () => {
     if (!hasPath || eventJd == null) return;
     const finishSnapshotCommand = beginWorkspaceSnapshotCommand();

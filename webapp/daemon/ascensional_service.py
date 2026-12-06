@@ -726,11 +726,9 @@ class AscensionalTransitService:
         event_jd = None
         event_place = None
         place_source = "chart_b"
-        if (
-            session.get("supplementary_feature_kind") == "transits"
-            or session.get("launcher_kind") == "ascensional_transits"
-            or session.get("chart_visual_mode") == "ascensional_transits"
-        ):
+        from webapp.daemon.ascensional_method import comparison_purpose
+
+        if comparison_purpose(session) == "event":
             if chart_b is not None:
                 event_jd = getattr(getattr(chart_b, "time", None), "jd", None)
             if event_jd is None:

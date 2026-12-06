@@ -1,55 +1,28 @@
 // Copyright (C) 2026 Max Lange
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import { useFrameLayoutStore, type NotesFocusRequest } from "@/stores/frame-layout-store";
-import { RIGHT_PANE_KEYS, useWorkspaceStore } from "@/stores/workspace-store";
+// Right sidebar commands for app chrome. The sidebar model in workspace-store
+// owns what the sidebar shows.
 
-type WorkspaceSnapshot = ReturnType<typeof useWorkspaceStore.getState>;
+import type { NotesFocusRequest } from "@/stores/frame-layout-store";
+import { useWorkspaceStore } from "@/stores/workspace-store";
 
-function rightWorkspacePaneIsOpen(state: WorkspaceSnapshot): boolean {
-  return RIGHT_PANE_KEYS.some((key) => state[key] !== null);
-}
-
+/** Notes toggle: Notes showing gives way to the tab's home. */
 export function toggleWorkspaceNotes(focusRequest?: NotesFocusRequest): void {
-  useWorkspaceStore.getState().closeAllRightPanes();
-  const open = !useFrameLayoutStore.getState().notesPaneOpen;
-  useFrameLayoutStore.setState({
-    notesPaneOpen: open,
-    notesFocusRequest: open ? focusRequest ?? null : null,
-  });
+  useWorkspaceStore.getState().toggleNotes(focusRequest);
 }
 
-/** Restore closed content or toggle Inspector; never select Chart Style Lab. */
+/** I and the Inspector glyph: hide the sidebar, or show it as it was. Never revives Chart Style Lab. */
 export function toggleWorkspaceInspector(): void {
-  const workspace = useWorkspaceStore.getState();
-  if (workspace.reopenRightPane({ skipStyleEditor: true })) return;
-  workspace.closeAllRightPanes();
-  const frame = useFrameLayoutStore.getState();
-  useFrameLayoutStore.setState({
-    inspectorOpen: frame.styleEditorOpen || !frame.inspectorOpen,
-    styleEditorOpen: false,
-  });
+  useWorkspaceStore.getState().toggleInspector();
 }
 
-/** Suspend frame chrome when another pane takes over. */
-export function closeInspectorAndNotes(): boolean {
-  return useWorkspaceStore.getState().suspendFramePanes();
+/** The sash dragged shut and the phone's chart changes: the sidebar hides, every tab's memory kept. */
+export function hideWorkspaceSidebar(): boolean {
+  return useWorkspaceStore.getState().closeSidebar();
 }
 
-export function closeWorkspaceTransientPanes(): boolean {
-  const frame = useFrameLayoutStore.getState();
-  const workspace = useWorkspaceStore.getState();
-  const hadOpenPane =
-    frame.inspectorOpen ||
-    frame.notesPaneOpen ||
-    frame.styleEditorOpen ||
-    rightWorkspacePaneIsOpen(workspace);
-
-  if (!hadOpenPane) return false;
-
-  workspace.closeAllRightPanes();
-  frame.setInspectorOpen(false);
-  frame.setNotesPaneOpen(false);
-  frame.setStyleEditorOpen(false);
-  return true;
+/** Esc, after everything above the sidebar: the view showing gives way to the tab's home. */
+export function showWorkspaceSidebarHome(): boolean {
+  return useWorkspaceStore.getState().showSidebarHome();
 }

@@ -28,6 +28,7 @@ import "dayjs/locale/zh-cn";
 import "dayjs/locale/zh-tw";
 
 import { Button } from "@/components/ui/button";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -174,6 +175,8 @@ function fromStoredEvent(event: CalendarEventState): CalendarEvent {
 
 function CalendarPrototypeHeader({ onClose }: { onClose: () => void }) {
   const t = useT();
+  // Desktop: the sidebar's corner X closes this view; the phone keeps its own.
+  const mobile = useMobileLayout();
   const locale = useLocale();
   const { currentDate, nextPeriod, openEventForm, prevPeriod, setView, today, view } =
     useIlamyCalendarContext();
@@ -191,14 +194,16 @@ function CalendarPrototypeHeader({ onClose }: { onClose: () => void }) {
   return (
     <div className="shrink-0 border-b border-[color:var(--aries-border-subtle)]">
       <div className="flex items-center gap-[var(--aries-pane-control-gap-y)] px-[var(--aries-pane-header-compact-padding-x)] py-[var(--aries-pane-header-padding-y)]">
-        <PaneToolbarButton
-          appearance="ghost"
-          square
-          onClick={onClose}
-          aria-label={t("calendar.close")}
-        >
-          <X />
-        </PaneToolbarButton>
+        {mobile ? (
+          <PaneToolbarButton
+            appearance="ghost"
+            square
+            onClick={onClose}
+            aria-label={t("calendar.close")}
+          >
+            <X />
+          </PaneToolbarButton>
+        ) : null}
         <div className="min-w-0 flex-1">
           <div className="truncate text-[length:var(--aries-font-size-small)] font-medium text-[color:var(--aries-text-primary)]">
             {t("sidebar.action.table:calendar")}

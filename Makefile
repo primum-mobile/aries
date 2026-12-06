@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help run check test-py package build-ext clean clean-build web web-browser-smoke web-tauri web-tauri-status
+.PHONY: help run check test-py shortcut-docs package build-ext clean clean-build web web-browser-smoke web-tauri web-tauri-status
 .PHONY: web-tauri-test-frontend web-tauri-test-resources web-tauri-stop web-tauri-reset web-live-smoke web-daemon
 .PHONY: perf-check perf-report speedlog frame-baseline frame-rehearsal
 .PHONY: worktree-check worktree-bootstrap
@@ -72,13 +72,18 @@ check: build-ext web-corpus web-tauri-test-resources web-legal web-check-deps we
 	cd webapp/frontend/src-tauri && $(CARGO_DEV) test
 	@if find tests aries -type f -name 'test_*.py' -print -quit 2>/dev/null | grep -q .; then \
 		PYTHONPATH=$(SWEP_SRC) $(WEB_PYTHON) -m pytest -q \
-			aries/astrology/transit_fast/tests tests/test_public_readme_shortcuts.py; \
+			aries/astrology/transit_fast/tests tests/test_public_readme_shortcuts.py tests/test_shortcut_registry.py; \
 	else \
 		printf '%s\n' 'No Python tests in this source export; running static checks only.'; \
 	fi
 	$(WEB_PYTHON) -m compileall -q *.py aries engine parsers webapp/daemon \
 		scripts/stage_corpus_resources.py scripts/stage_tauri_runtime_resources.py \
 		scripts/stage_tauri_legal_artifacts.py
+
+# Rewrite the README and Quickstart shortcut tables and the frontend fallback
+# manifest from shortcut_registry.py. `make check` fails while they are stale.
+shortcut-docs: web-check-deps
+	PYTHONPATH=$(SWEP_SRC) $(WEB_PYTHON) scripts/gen_shortcut_docs.py
 
 # The whole Python suite (about 8,900 tests), the slow tier `make check` leaves
 # out. It runs in parallel when pytest-xdist is installed in the venv; extra

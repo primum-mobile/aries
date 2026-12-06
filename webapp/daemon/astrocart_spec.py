@@ -28,7 +28,7 @@ import re
 from types import MappingProxyType
 from typing import Any
 
-import arabicparts
+import lots
 import astrology
 import chart_bodies
 import astrocart
@@ -1446,33 +1446,17 @@ def _configured_lot_records(chart_obj: Any, options_obj: Any) -> tuple[
     list[AstrocartPointRecord],
     str | None,
 ]:
-    configured = list(getattr(options_obj, "arabicparts", ()) or ())
-    active_indices: list[int] = []
-    for index, item in enumerate(configured):
-        try:
-            if not arabicparts.ArabicParts.is_active_item(item):
-                continue
-        except Exception:
-            continue
-        active_indices.append(index)
-    if not active_indices:
+    active_count = sum(1 for lot in lots.catalog(options_obj) if lot.active)
+    if not active_count:
         return [], "no_activated_lots"
 
-    parts_obj = getattr(chart_obj, "parts", None)
-    computed = list(getattr(parts_obj, "parts", ()) or ())
-    if not computed:
+    computed = getattr(chart_obj, "lots", None)
+    if computed is None:
         return [], "lots_not_materialized"
 
     records: list[AstrocartPointRecord] = []
-    for computed_index, config_index in enumerate(active_indices):
-        if computed_index >= len(computed):
-            break
-        part = computed[computed_index]
-        try:
-            label = str(part[arabicparts.ArabicParts.NAME])
-            longitude = float(part[arabicparts.ArabicParts.LONG])
-        except (IndexError, TypeError, ValueError):
-            continue
+    for lot in computed:
+        config_index, label, longitude = lot.index, lot.name, lot.lon
         semantic_id = f"configured-lot:{config_index}"
         records.append(
             _point_record(
@@ -1493,7 +1477,7 @@ def _configured_lot_records(chart_obj: Any, options_obj: Any) -> tuple[
             )
         )
     materialization_reason = None
-    if len(records) != len(active_indices):
+    if len(records) != active_count:
         materialization_reason = "partial_lot_materialization"
     return records, materialization_reason
 
@@ -1928,11 +1912,11 @@ def _raw_projection_records(
 
 
 def _materialize_hybrid_inputs(chart_obj: Any) -> None:
-    if not (getattr(getattr(chart_obj, "parts", None), "parts", None) or ()):
-        calc_parts = getattr(chart_obj, "calcArabicParts", None)
-        if callable(calc_parts):
+    if getattr(chart_obj, "lots", None) is None:
+        calc_lots = getattr(chart_obj, "calcLots", None)
+        if callable(calc_lots):
             try:
-                calc_parts()
+                calc_lots()
             except Exception:
                 pass
     if not (getattr(getattr(chart_obj, "fixstars", None), "data", None) or ()):
@@ -2016,27 +2000,8 @@ def _raw_hybrid_records(
             if record is not None:
                 records.append(record)
 
-    configured_lots = list(getattr(options_obj, "arabicparts", ()) or ())
-    active_lot_indices = []
-    for config_index, configured_lot in enumerate(configured_lots):
-        try:
-            if not arabicparts.ArabicParts.is_active_item(configured_lot):
-                continue
-        except Exception:
-            continue
-        active_lot_indices.append(config_index)
-    computed_lots = tuple(
-        getattr(getattr(chart_obj, "parts", None), "parts", ()) or ()
-    )
-    for computed_index, config_index in enumerate(active_lot_indices):
-        if computed_index >= len(computed_lots):
-            break
-        lot = computed_lots[computed_index]
-        try:
-            label = str(lot[arabicparts.ArabicParts.NAME])
-            longitude = lot[arabicparts.ArabicParts.LONG]
-        except (IndexError, TypeError):
-            continue
+    for lot in getattr(chart_obj, "lots", None) or ():
+        config_index, label, longitude = lot.index, lot.name, lot.lon
         source_semantic_id = f"configured-lot:{config_index}"
         record = _hybrid_record(
             chart_obj,

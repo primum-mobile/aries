@@ -53,23 +53,34 @@ test("Help puts everyday chart controls first, then groups the full reference by
 
   const sections = groupShortcutRows(rows);
   expect(sections.map((section) => section.titleKey)).toEqual([
-    "help.shortcuts.chartNavigation", "help.shortcuts.transitSteps",
-    "help.shortcuts.find", "help.shortcuts.chartTools", "help.shortcuts.workspace",
+    "help.shortcuts.chartNavigation", "help.shortcuts.timeSteps",
+    "help.shortcuts.find", "help.shortcuts.chartTools",
+    "help.shortcuts.astrolabe", "help.shortcuts.ephemeris", "help.shortcuts.events",
+    "help.shortcuts.chartPicker", "help.shortcuts.workspace",
   ]);
-  expect(sections[0].rows.map((row) => row.keys)).toEqual(["Tab", "⇧ Tab", "Space", "← / →", "↑ / ↓"]);
-  expect(sections[1].rows.map((row) => row.keys)).toEqual([
-    "⇧ + ← / →", "⌥ + ← / →", "⇧ + ⌥ + ← / →", "⌥ + ↑ / ↓", "⇧ + ⌥ + ↑ / ↓", "⇧ + ↑ / ↓",
-  ]);
-  expect(sections[2].rows.map((row) => row.keys)).toEqual(["⇧ ⇧", "0–9", "⌘ F"]);
-  expect(sections[3].rows.map((row) => row.keys)).toContain("⌥ A");
-  expect(sections[4].rows.map((row) => row.keys)).toContain("⌘ S");
-  expect(sections.flatMap((section) => section.rows.map((row) => row.keys)).sort())
-    .toEqual(rows.map((row) => row.keys).sort());
-  expect(rows.some((row) => row.keys === "?")).toBe(false);
-  expect(rows.find((row) => row.keys === "A")?.action).toBe("Aspects");
-  expect(rows.find((row) => row.keys === "M")?.action).toBe("Minor aspects");
+  const keysOf = (titleKey: string) =>
+    sections.find((section) => section.titleKey === titleKey)!.rows.map((row) => row.keys);
+  expect(keysOf("help.shortcuts.chartNavigation")).toEqual(["Tab", "⇧ Tab", "Space"]);
+  // The arrow keys are explained once; no technique repeats them.
+  expect(keysOf("help.shortcuts.timeSteps")).toEqual(["← / →", "⇧ + ← / →", "⌥ + ← / →", "↑ / ↓"]);
+  expect(sections.find((section) => section.titleKey === "help.shortcuts.timeSteps")!.note)
+    .toBe("Each technique steps in its own units. In transit charts the arrow keys step one day.");
+  const arrowRows = sections
+    .filter((section) => section.titleKey !== "help.shortcuts.timeSteps")
+    .flatMap((section) => section.rows.map((row) => row.keys))
+    .filter((keys) => /[←→↑↓]/.test(keys));
+  expect(arrowRows).toEqual(["⇧ + ↑ / ↓"]);
+  expect(keysOf("help.shortcuts.find")).toEqual(["⇧ ⇧", "0–9", "⌘ F"]);
+  expect(keysOf("help.shortcuts.chartTools")).toContain("⌥ A");
+  expect(keysOf("help.shortcuts.astrolabe")).toEqual(["Tab", "Space", "+ / −"]);
+  expect(keysOf("help.shortcuts.workspace")).toEqual(expect.arrayContaining(["?", "⌘ S", "⇧ E", "⌘ ,"]));
+  const summarized = new Set(["help.shortcuts.timeSteps"]);
+  expect(sections.filter((section) => !summarized.has(section.titleKey)).flatMap((section) => section.rows.map((row) => row.keys)).sort())
+    .toEqual(rows.filter((row) => !/[←→↑↓]/.test(row.keys) || row.manifestGroup === "EVENTS").map((row) => row.keys).sort());
+  expect(rows.find((row) => row.keys === "A")?.action).toBe("Toggle aspects");
+  expect(rows.find((row) => row.keys === "M")?.action).toBe("Toggle minor aspects");
   expect(rows.find((row) => row.keys === "Q")?.action).toBe("Synodic Cycles");
-  expect(rows.find((row) => row.keys === "H")?.action).toBe("Toggle Houses");
+  expect(rows.find((row) => row.keys === "H")?.action).toBe("Toggle houses");
 });
 
 test("Help groups chart controls by their action and uses its own Ascensional copy", () => {
@@ -77,6 +88,6 @@ test("Help groups chart controls by their action and uses its own Ascensional co
   const tab = manifest.shortcuts.find((row) => row.keys === "Tab")!;
   tab.keys = "F4";
   const rows = collectShortcutRows(manifest, (key) => key);
-  expect(groupShortcutRows(rows)[0].rows.map((row) => row.keys)).toEqual(["F4", "⇧ Tab", "Space", "← / →", "↑ / ↓"]);
+  expect(groupShortcutRows(rows)[0].rows.map((row) => row.keys)).toEqual(["F4", "⇧ Tab", "Space"]);
   expect(rows.find((row) => row.keys === "⌥ A")?.action).toBe("help.shortcut.ascensionalChart");
 });

@@ -564,6 +564,7 @@ export const WHEEL_AUTHORING_TYPOGRAPHY_CLASSES = [
   "secondaryRing.dodecatemoria.text",
   "secondaryRing.arabicPart.label",
   "secondaryRing.parallelTransit.glyph",
+  "secondaryRing.parallelTransit.text",
   "secondaryRing.parallelTransit.motion",
   "surveil.marker.glyph",
   "surveil.marker.label",
@@ -701,6 +702,7 @@ const WHEEL_SECONDARY_RING_CLASS_IDS = deepFreeze({
   parallelTransit: {
     leader: "secondaryRing.parallelTransit.leader",
     glyph: "secondaryRing.parallelTransit.glyph",
+    text: "secondaryRing.parallelTransit.text",
     motion: "secondaryRing.parallelTransit.motion",
   },
 } satisfies Record<string, WheelSecondaryRingClassIds>);
@@ -5700,6 +5702,10 @@ export function resolveWheelTypographyMetrics(
     "secondaryRing.parallelTransit.glyph": direct(
       "secondaryRing.parallelTransit.glyph",
       outerProjectedGlyphSize,
+    ),
+    "secondaryRing.parallelTransit.text": direct(
+      "secondaryRing.parallelTransit.text",
+      outerLabelSize,
     ),
     "secondaryRing.parallelTransit.motion": direct(
       "secondaryRing.parallelTransit.motion",

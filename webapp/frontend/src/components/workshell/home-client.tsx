@@ -9,6 +9,7 @@ import { useUraniaTourStore } from "@/stores/urania-tour-store";
 import { uraniaHoldsNavigationBar } from "@/lib/urania-tour";
 
 import { coerceDateConvention, type DateConvention } from "@/lib/date-display";
+import { sourceLiveFollowPolicy } from "@/lib/list-follow-policy";
 import { activateWheelStyle } from "@/lib/daemon/wheel-preset-sync";
 import { applyWheelTheme } from "@/lib/daemon/wheel-theme-transition";
 
@@ -64,6 +65,7 @@ import { WorkspaceFrame } from "@/components/workshell/workspace-frame";
 import { SettingsWindowBridge } from "@/components/workshell/settings-window-bridge";
 import { prewarmToolWindows } from "@/lib/shell/tool-window-lifecycle";
 import { openNativeSettings, hideNativeSettings } from "@/lib/shell/settings-window";
+import { chartEventsPaneState, toggleChartEventsPane } from "@/components/workshell/chart-events-pane-toggle";
 import { bottomPaneShows, findChartLaunchParent, hostsRightPanes, natalChartDocument, primaryDirectionsMayOpenChart } from "@/components/workshell/chart-launch-parent";
 import { FALLBACK_WORKSPACE_MANIFEST } from "@/lib/daemon/fallback-workspace-manifest";
 import type { EditTarget } from "@/components/workshell/chart-editor-dialog";
@@ -151,6 +153,7 @@ import {
   workspaceOpenSynastry,
   workspaceOpenSynastryPair,
   spotlightExecute,
+  relocateActiveChart,
   waitForAstrolabeViewStateWrites,
   resolvePlace,
   fetchCorpusPacks,
@@ -300,8 +303,7 @@ import { isAbortError, isTransientDaemonFetchError } from "@/lib/abort-error";
 import { liveSurfaceRequests, publishUnpaintedLiveSurfaces } from "@/lib/live-surfaces";
 import { beginStepBurst, endStepBurst, noteStepBurstCursor } from "@/lib/chart/step-burst";
 import {
-  closeInspectorAndNotes,
-  closeWorkspaceTransientPanes,
+  showWorkspaceSidebarHome,
   toggleWorkspaceInspector,
   toggleWorkspaceNotes,
 } from "@/components/workshell/workspace-ui-commands";
@@ -312,6 +314,9 @@ import { usePosterExportStore } from "@/stores/poster-export-store";
 import { PosterExportHost } from "./poster-export-host";
 import { useSidebarVisibilityStore } from "@/stores/sidebar-visibility-store";
 import { useT, useTFallback, useLocale } from "@/lib/i18n/i18n";
+
+/** Layers that own Esc while focus is inside them: menus, lists, dialogs. */
+const ESC_OWNING_LAYER = '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"]';
 
 function recoverUnknownDocumentSnapshot(error: unknown): boolean {
   if (!isUnknownDocumentSnapshotError(error)) return false;
@@ -325,6 +330,10 @@ const SettingsDialog = dynamic(
 );
 const ChartEditorDialog = dynamic(
   () => import("@/components/workshell/chart-editor-dialog").then((mod) => mod.ChartEditorDialog),
+  { loading: () => null },
+);
+const RelocateDialog = dynamic(
+  () => import("@/components/workshell/relocate-dialog").then((mod) => mod.RelocateDialog),
   { loading: () => null },
 );
 const SaveToCollectionDialog = dynamic(
@@ -466,6 +475,8 @@ const TABLE_ID_BY_MENU_COMMAND: Record<string, string> = {
   "menu.table.zodiacal-releasing": "zodiacal_releasing",
   "menu.table.mundane-positions": "mundane_positions",
   "menu.table.dodecatemoria": "dodecatemoria",
+  "menu.table.ascensional-times": "ascensional_times",
+  "menu.table.planetary-years": "planetary_years",
   "menu.table.user-speculum": "user_speculum",
   "menu.table.fixed-star-angle-directions": "fixedstar_angle_directions",
   "menu.table.monthly-transits": "monthly_transits",
@@ -859,7 +870,10 @@ const RADIX_SIBLING_LAUNCHER_IDS = new Set([
   "profections",
   "solar-average",
   "harmonic",
-  "ascensional-transits",
+  // Both draw the branch radix: the launcher opens them under it, on its
+  // time. A subchart tab's context menu opens them at that tab's moment.
+  "astrolabe",
+  "ephemeris",
 ]);
 
 const KEY_HINT_VISIBLE_MS = 1000;
@@ -1152,7 +1166,7 @@ function shortcutActiveChartCommandIds(
     if (
       row.bound &&
       row.commandId &&
-      (row.group === "CHART MODES" || row.commandId === "ascensional-transits")
+      row.group === "CHART MODES"
     ) {
       ids.add(row.commandId);
       ids.add(runtimeActionIdForShellMenu(row.commandId));
@@ -1213,10 +1227,6 @@ function usesParentRuntimeGate(doc: WorkspaceDocument | null): boolean {
     doc?.kind === "transit-search" ||
     doc?.kind === "table"
   );
-}
-
-function isViewDocument(doc: WorkspaceDocument | null): boolean {
-  return usesParentRuntimeGate(doc);
 }
 
 const EMPTY_ENABLED_ACTIONS: Record<string, boolean> = Object.freeze({});
@@ -1479,7 +1489,6 @@ export function HomeClient() {
     openAstrolabeChild,
     openAstrologSphereChild,
     openEphemerisChild,
-    openAscensionalTransitsChild,
     openTableChild,
   } = useChartLaunchers();
 
@@ -1521,12 +1530,10 @@ export function HomeClient() {
   const clearAspectSelection = useWorkspaceStore((s) => s.clearAspectSelection);
   const toggleHideAllAspects = useWorkspaceStore((s) => s.toggleHideAllAspects);
   const toggleMinorOnlyAspects = useWorkspaceStore((s) => s.toggleMinorOnlyAspects);
-  const closeAllRightPanes = useWorkspaceStore((s) => s.closeAllRightPanes);
   const setTimedChartShowRadix = useWorkspaceStore((s) => s.setTimedChartShowRadix);
   const setAspectListPerfectionLinkMode = useWorkspaceStore(
     (s) => s.setAspectListPerfectionLinkMode,
   );
-  const setStyleEditorOpen = useFrameLayoutStore((s) => s.setStyleEditorOpen);
 
   useEffect(() => {
     // Transit waits for these preferences before opening its first stream.
@@ -1574,6 +1581,7 @@ export function HomeClient() {
     const parent = documents.find((document) => document.id === activeDoc.parentDocumentId);
     if (!parent) return;
     recoveredSynodicTableDocumentRef.current = activeDoc.id;
+    useWorkspaceStore.getState().targetPanesAt(parent.id);
     openSynodicCyclesPane({
       documentId: parent.id,
       sourceName: parent.sourceName,
@@ -1629,6 +1637,7 @@ export function HomeClient() {
   } | null>(null);
   const [pasteImportKind, setPasteImportKind] = useState<PasteImportKind | null>(null);
   const [importDrawerOpen, setImportDrawerOpen] = useState(false);
+  const [relocateOpen, setRelocateOpen] = useState(false);
   const runImportKind = useCallback((importKind: ImportKind) => {
     void selectImportSelection(importKind, tf)
       .then((selection) => {
@@ -1696,10 +1705,8 @@ export function HomeClient() {
   const openStyleLab = useCallback(() => {
     setSettingsOpen(false);
     void hideNativeSettings().catch(error => console.error("[settings-window-hide]", error));
-    closeAllRightPanes();
-    closeInspectorAndNotes();
-    setStyleEditorOpen(true);
-  }, [closeAllRightPanes, setStyleEditorOpen]);
+    useWorkspaceStore.getState().openChartStyleLab();
+  }, []);
   const setSpotlightOpen = useCallback((open: boolean) => {
     if (!open) noteSpotlightDismissed();
     setSpotlight((current) => ({ ...current, open }));
@@ -1778,6 +1785,36 @@ export function HomeClient() {
       }
     },
     [executeSpotlightAction, setSpotlightOpen],
+  );
+  // Charts > Relocate: the active chart moves to the typed place, same moment.
+  const relocateChart = useCallback(
+    async (place: PlaceCandidate): Promise<boolean> => {
+      const finish = beginWorkspaceSnapshotCommand();
+      try {
+        const activeDocument = activeDocRef.current;
+        const documentId = activeDocument?.id;
+        const command = async () => {
+          if (activeDocument?.kind === "astrolabe") {
+            await waitForAstrolabeViewStateWrites(activeDocument.id);
+          }
+          return relocateActiveChart(place.label, { name: place.label, lon: place.lon, lat: place.lat });
+        };
+        const result = documentId && astrocartLayerDocumentIdsRef.current.has(documentId)
+          ? (await runWorkspaceDocumentSnapshotCommand(documentId, command)).result
+          : await command();
+        applyCursorCommandResult(result);
+        return true;
+      } catch (err) {
+        // A place the daemon cannot use (400) is an answer, not a fault.
+        if (!(err instanceof Error && / failed: 400\b/.test(err.message))) {
+          console.error("[relocate]", err);
+        }
+        return false;
+      } finally {
+        finish();
+      }
+    },
+    [applyCursorCommandResult],
   );
   // Spotlight "current": a typed moment for the active chart's cursor (the
   // Astrocart layer field and pane time controls such as the Speculum).
@@ -2345,7 +2382,11 @@ export function HomeClient() {
     [documents, closeDocumentCommand],
   );
 
-  const closeTransientWorkspaceUI = useCallback(() => {
+  // Esc, in order: dialogs and sheets above the window, then anything that
+  // handled the key itself (menus, popovers, a pinned or selected mark), a
+  // text field (Esc leaves it), and only then the sidebar, which goes back to
+  // its home and never hides.
+  const closeTransientWorkspaceUI = useCallback((event?: KeyboardEvent) => {
     if (pendingClose !== null) {
       setPendingClose(null);
       return;
@@ -2371,7 +2412,14 @@ export function HomeClient() {
       setSpotlightOpen(false);
       return;
     }
-    closeWorkspaceTransientPanes();
+    if (event?.defaultPrevented) return;
+    const target = event?.target instanceof HTMLElement ? event.target : null;
+    if (target?.closest(ESC_OWNING_LAYER)) return;
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
+      target.blur();
+      return;
+    }
+    showWorkspaceSidebarHome();
   }, [
     editorOpen,
     importResult,
@@ -2411,7 +2459,6 @@ export function HomeClient() {
     activeDoc &&
       activeDoc.kind !== "directions" &&
       activeDoc.kind !== "transit-search" &&
-      activeDoc.kind !== "ascensional-transits" &&
       activeDoc.kind !== "table",
   );
   const activeDocUsesParentRuntimeGate = usesParentRuntimeGate(activeDoc);
@@ -2444,6 +2491,8 @@ export function HomeClient() {
       // Ephemeris) keep the pane beside them; other tabs return to their
       // chart first.
       if (doc && !hostsRightPanes(doc) && doc.id !== launchParent.id) {
+        // The pane opened next belongs to the chart tab being activated.
+        useWorkspaceStore.getState().targetPanesAt(launchParent.id);
         activateDocument(launchParent.id);
       }
     },
@@ -2477,7 +2526,11 @@ export function HomeClient() {
       // A wheel to print, or an astrolabe on screen.
       if (command === "export-poster") return hasActiveChart || activeDoc?.kind === "astrolabe";
       if (command === "toggle-notes") return activeDoc?.kind !== "astrocart";
+      if (command === "toggle-events") return chartEventsPaneState(activeDoc, activeLaunchParent).owner !== null;
+      // The key acts where the List glyph shows: the chart tab has a list.
+      if (command === "toggle-list") return useWorkspaceStore.getState().sidebarList.list !== null;
       if (command === "toggle-speculum-pane") return bottomPaneShows(activeLaunchParent, "positions");
+      if (command === "relocate") return hasActiveChart;
       if (CHART_INDEPENDENT_COMMANDS.has(command)) return true;
       if (settingsTabForCommand(command)) return true;
       if (command === "menu.copy-chart-png") return hasCopyableActiveChart;
@@ -2746,7 +2799,7 @@ export function HomeClient() {
       }
       // Only manifest-enabled launchers dispatch (disabled ones are inert in
       // the sidebar; this guards programmatic calls too).
-      if (!enabledIds.has(id) && id !== "ascensional-transits") return;
+      if (!enabledIds.has(id)) return;
       // Top actions.
       if (id === "open") {
         void openChartPickerWindow({ mode: "open-radix", title: t("picker.windowTitleOpen") });
@@ -2811,20 +2864,18 @@ export function HomeClient() {
             sourceName: launchParent.sourceName,
             tableId: launchedTableId,
           });
-          closeInspectorAndNotes();
           return;
         }
         if (launchedTableId === "eclipses") {
-          ensureChartSurfaceForPaneLauncher(launchParent);
+          // A map tab shows the Eclipses list beside the map, like the Astrolabe.
+          if (!mapDocumentId) ensureChartSurfaceForPaneLauncher(launchParent);
           openEclipsesPane({ documentId: launchParent.id, sourceName: launchParent.sourceName });
-          closeInspectorAndNotes();
           return;
         }
         if (launchedTableId === "pd_positions") {
           if (launchParent.launcherKind === "pd_in_chart") {
             ensureChartSurfaceForPaneLauncher(launchParent);
             openPdPositionsPane({ documentId: launchParent.id, sourceName: launchParent.sourceName });
-            closeInspectorAndNotes();
           } else {
             if (pdPositionsOpenPendingRef.current) return;
             pdPositionsOpenPendingRef.current = true;
@@ -2834,14 +2885,12 @@ export function HomeClient() {
                 if (!result.documentId) throw new Error(t("dirview.pdsInChartNoDocument"));
                 useWorkspaceStore.getState().applyWorkspaceOpenResult(result);
                 openPdPositionsPane({ documentId: result.documentId, sourceName: launchParent.sourceName });
-                closeInspectorAndNotes();
               })
               .catch((error: unknown) => {
                 console.error("[pd-positions-open]", error);
                 // Keep the chart visible and expose the retained pane's
                 // localized failure state, rather than losing the click.
                 openPdPositionsPane({ documentId: launchParent.id, sourceName: launchParent.sourceName });
-                closeInspectorAndNotes();
               })
               .finally(() => {
                 pdPositionsOpenPendingRef.current = false;
@@ -2857,7 +2906,6 @@ export function HomeClient() {
             sourceName: launchParent.sourceName,
             focusDatetime: launchDatetime ?? launchParent.displayDatetime ?? null,
           });
-          closeInspectorAndNotes();
           return;
         }
         if (launchedTableId === "aspect_list") {
@@ -2867,13 +2915,11 @@ export function HomeClient() {
             sourceName: launchParent.sourceName,
             focusDatetime: launchDatetime ?? launchParent.displayDatetime ?? null,
           });
-          closeInspectorAndNotes();
           return;
         }
         if (launchedTableId === "calendar") {
           ensureChartSurfaceForPaneLauncher(launchParent);
           openCalendarPane({ documentId: launchParent.id });
-          closeInspectorAndNotes();
           return;
         }
         openTableChild(launchParent.id, launchedTableId);
@@ -2894,11 +2940,12 @@ export function HomeClient() {
       }
       if (id === "directions") {
         const target = primaryDirectionsTargetForActiveDocument(activeDoc, launchParent);
-        const openList = () => {
-          if (target.mode === "radix") ensureChartSurfaceForPaneLauncher(launchParent);
+        // A list opened with its chart takes that chart as cursor and opens on it.
+        const openList = (chartId?: string) => {
+          if (target.mode === "radix" && !chartId) ensureChartSurfaceForPaneLauncher(launchParent);
           openDirectionsPane({
             documentId: target.doc.id,
-            cursorDocumentId: activeDoc?.id ?? launchParent.id,
+            cursorDocumentId: chartId ?? activeDoc?.id ?? launchParent.id,
             sourceName: target.doc.sourceName,
             source: target.doc.fpath ?? launchParent.fpath,
             focusDatetime:
@@ -2906,7 +2953,6 @@ export function HomeClient() {
             initialTab: "primary",
             initialPrimaryMode: target.mode,
           });
-          closeInspectorAndNotes();
         };
         // The PDs-in-Chart chart is the radix's: SR/LR directions stay
         // list-only, and so does a launch over a view of the chart (the
@@ -2915,18 +2961,22 @@ export function HomeClient() {
           openList();
           return;
         }
-        const openChart = () => {
+        const openChart = (withList: boolean) => {
           const finishSnapshotCommand = beginWorkspaceSnapshotCommand();
           void workspaceLaunchPdInChart(launchParent.id)
-            .then((result) => useWorkspaceStore.getState().applyWorkspaceOpenResult(result))
+            .then((result) => {
+              useWorkspaceStore.getState().applyWorkspaceOpenResult(result);
+              const chartId = result.documentId ?? result.activeDocumentId ?? null;
+              if (withList && chartId) openList(chartId);
+            })
             .catch((err) => console.error("[pd-in-chart-launch]", err))
             .finally(finishSnapshotCommand);
         };
         void fetchPrimaryDirectionsLaunchPredicate()
           .then((predicate) => {
             const mode = normalizeChartListLaunchMode(predicate.mode);
-            if (mode === 1 || mode === 2) openList();
-            if (mode === 0 || mode === 2) openChart();
+            if (mode === 1) openList();
+            if (mode === 0 || mode === 2) openChart(mode === 2);
           })
           .catch((err) => {
             console.error("[primary-directions-launch-predicate]", err);
@@ -2947,7 +2997,6 @@ export function HomeClient() {
           initialTab: "circumambulation",
           initialPrimaryMode: target.mode,
         });
-        closeInspectorAndNotes();
         return;
       }
       if (id === "astrolabe") {
@@ -2968,17 +3017,6 @@ export function HomeClient() {
         openEphemerisChild(launchParent.id);
         return;
       }
-      if (id === "ascensional-transits") {
-        const atParent =
-          launchParent.compoundKind === "composite_from_synastry"
-            ? launchParent
-            : activeRadix ?? launchParent;
-        const atSourceId = isViewDocument(activeDoc)
-          ? launchParent.id
-          : activeDoc?.id ?? launchParent.id;
-        openAscensionalTransitsChild(atParent.id, atSourceId);
-        return;
-      }
       if (id === "transits") {
         const chartParentId = mapDocumentId ?? launchParent.id;
         const existingChild = findSupplementaryChildByKind(
@@ -2986,20 +3024,30 @@ export function HomeClient() {
           chartParentId,
           "transits",
         );
-        const openList = () => {
+        // A list opened with its transit chart takes that chart as cursor, so
+        // closing the chart closes the list. A list-only launch keeps the radix.
+        const openList = (chartId?: string) => {
           const focusDatetime =
             existingChild?.displayDatetime ??
             launchDatetime ??
             launchParent.displayDatetime ??
             null;
-          closeInspectorAndNotes();
           openTransitListPane({
             documentId: launchParent.id,
             sourceName: launchParent.sourceName,
             focusDatetime,
+            ...(chartId
+              ? {
+                  followPolicy: sourceLiveFollowPolicy({
+                    sourceDocumentId: launchParent.id,
+                    cursorDocumentId: chartId,
+                    focusDatetime,
+                  }),
+                }
+              : {}),
           });
         };
-        const openChart = () => {
+        const openChart = (withList: boolean) => {
           const finishSnapshotCommand = beginWorkspaceSnapshotCommand();
           void workspaceOpen({
             parentDocumentId: chartParentId,
@@ -3008,31 +3056,35 @@ export function HomeClient() {
           })
             .then((result) => {
               applyImmediateWorkspaceCommandResult(result, result.documentId);
+              const chartId = result.documentId ?? result.activeDocumentId ?? null;
+              if (withList && chartId) openList(chartId);
             })
             .catch((err) => console.error("[ws-open-transits]", err))
             .finally(finishSnapshotCommand);
         };
         if (mapDocumentId) {
-          openChart();
+          openChart(false);
           return;
         }
         void fetchProgressionLaunchPredicate()
           .then((predicate) => {
             const mode = normalizeChartListLaunchMode(predicate.mode);
-            if (mode === 1 || mode === 2 || existingChild) openList();
-            if (mode === 0 || mode === 2) openChart();
+            if (mode === 1) {
+              openList();
+              return;
+            }
+            if (mode === 0 && existingChild) openList(existingChild.id);
+            openChart(mode === 2);
           })
           .catch((err) => {
             console.error("[transit-launch-predicate]", err);
-            openList();
-            openChart();
+            openChart(true);
           });
         return;
       }
       if (id === "transit-search") {
         ensureChartSurfaceForPaneLauncher(launchParent);
         openTransitSearchPane({ documentId: launchParent.id });
-        closeInspectorAndNotes();
         return;
       }
       if (id === "planetary-return") {
@@ -3080,18 +3132,28 @@ export function HomeClient() {
                 launchParent.id,
                 id as SupplementaryKind,
               );
-              if (mode === 1 || mode === 2) {
-                ensureChartSurfaceForPaneLauncher(launchParent);
+              const openList = (cursorDocumentId: string) =>
                 openDirectionsPane({
                   documentId: launchParent.id,
-                  cursorDocumentId: activeDoc?.id ?? launchParent.id,
+                  cursorDocumentId,
                   sourceName: launchParent.sourceName,
                   source: launchParent.fpath,
                   focusDatetime: launchDatetime ?? launchParent.displayDatetime,
                   initialTab: "secondary",
                   secondaryMethod,
                 });
-                closeInspectorAndNotes();
+              if (mode === 2) {
+                // List and chart together: the list opens on the chart once it
+                // exists, with it as cursor, so closing the chart closes the list.
+                void openSupplementaryChild(launchParent.id, id as SupplementaryKind).then((result) => {
+                  const chartId = result?.documentId ?? result?.activeDocumentId ?? null;
+                  if (chartId) openList(chartId);
+                });
+                return;
+              }
+              if (mode === 1) {
+                ensureChartSurfaceForPaneLauncher(launchParent);
+                openList(activeDoc?.id ?? launchParent.id);
               } else if (existingChild) {
                 openDirectionsPane({
                   documentId: launchParent.id,
@@ -3106,9 +3168,8 @@ export function HomeClient() {
                   initialTab: "secondary",
                   secondaryMethod,
                 });
-                closeInspectorAndNotes();
               }
-              if (mode === 0 || mode === 2) {
+              if (mode === 0) {
                 openSupplementaryChild(launchParent.id, id as SupplementaryKind);
               }
             })
@@ -3139,7 +3200,6 @@ export function HomeClient() {
       openAstrologSphereChild,
       toggleSquareDrawing,
         openEphemerisChild,
-      openAscensionalTransitsChild,
       openTransitSearchPane,
       openTransitListPane,
       openDirectionsPane,
@@ -4063,6 +4123,14 @@ export function HomeClient() {
         if (bottomPaneShows(activeLaunchParent, "positions")) toggleBottomPane(activeLaunchParent);
         return;
       }
+      if (command === "toggle-events") {
+        toggleChartEventsPane(activeDocRef.current, activeLaunchParent, activateDocument);
+        return;
+      }
+      if (command === "toggle-list") {
+        useWorkspaceStore.getState().toggleList();
+        return;
+      }
       if (command === "toggle-notes") {
         const documentId = activeDocRef.current?.id;
         toggleWorkspaceNotes(documentId ? { opener: document.activeElement, documentId } : undefined);
@@ -4077,25 +4145,16 @@ export function HomeClient() {
         return;
       }
       if (command === "toggle-inspector") {
-        const activeDocument = activeDocRef.current;
-        if (activeDocument?.kind === "astrocart") {
-          const workspace = useWorkspaceStore.getState();
-          const controlsAlreadyOpen =
-            workspace.astrocartControlsPane?.documentId === activeDocument.id;
-          closeInspectorAndNotes();
-          workspace.closeAllRightPanes();
-          if (!controlsAlreadyOpen) {
-            workspace.openAstrocartControlsPane({
-              documentId: activeDocument.id,
-            });
-          }
-          return;
-        }
+        // Everywhere (maps and the ephemeris too), I hides the sidebar or shows it as it was.
         toggleWorkspaceInspector();
         return;
       }
       if (command === "menu.data") {
         if (activeRadix && activeDoc) requestChartEditor({ documentId: activeDoc.id });
+        return;
+      }
+      if (command === "relocate") {
+        if (hasActiveChart) setRelocateOpen(true);
         return;
       }
       if (command === "menu.import.charts") {
@@ -4538,7 +4597,6 @@ export function HomeClient() {
       }
       if (command === "menu.help.features") {
         openFeatureCatalogPane();
-        closeInspectorAndNotes();
         return;
       }
       if (command === "menu.help.walkthrough") {
@@ -4547,7 +4605,6 @@ export function HomeClient() {
       }
       if (command === "menu.help.help") {
         openHelpPane();
-        closeInspectorAndNotes();
         return;
       }
       if (command === "menu.help.find-setting") {
@@ -4593,6 +4650,7 @@ export function HomeClient() {
     },
     [
       activeDoc,
+      activateDocument,
       activeLaunchParent,
       bottomPaneTableIds,
       openBottomPane,
@@ -4603,6 +4661,7 @@ export function HomeClient() {
       commandIsRuntimeEnabled,
       documents,
       handleSelect,
+      hasActiveChart,
       hasActiveRadix,
       launcherEnabledActions,
       manifest,
@@ -4994,6 +5053,9 @@ export function HomeClient() {
           onOpenChange={setSpotlightOpen}
           onCommit={handleSpotlightCommit}
         />
+        {relocateOpen ? (
+          <RelocateDialog open={relocateOpen} onOpenChange={setRelocateOpen} onRelocate={relocateChart} />
+        ) : null}
         <SettingsWindowBridge onOptionsPatched={handleOptionsPatched}
           onSemanticProfileSelect={selectSemanticProfileFromSettings}
           onSemanticProfilesCommitted={publishSemanticProfilesFromSettings} />

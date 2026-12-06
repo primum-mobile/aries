@@ -22,7 +22,8 @@ const evaluate = new Function('exports', 'SUPPLEMENTARY_KIND_LABELS', 'runtimeAc
     return {
       kind: active.kind,
       transitParent: chartLauncherParentForAction('transits', parent, radix)?.id,
-      ascensionalParent: chartLauncherParentForAction('ascensional-transits', parent, radix)?.id,
+      astrolabeParent: chartLauncherParentForAction('astrolabe', parent, radix)?.id,
+      ephemerisParent: chartLauncherParentForAction('ephemeris', parent, radix)?.id,
       transitRecall: findSupplementaryChildByKind(documents, radix?.id, 'transits')?.id,
     };
   };`);

@@ -6,6 +6,7 @@
 import * as React from "react";
 import { X } from "lucide-react";
 
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { cn } from "@/lib/utils";
 
 type RetainedPaneShellProps = {
@@ -18,7 +19,6 @@ type RetainedPaneShellProps = {
   wrapHeader?: boolean;
   closeSize?: "compact" | "small";
   closeAppearance?: "pane" | "list";
-  closePosition?: "leading" | "trailing";
   titleSize?: "small" | "large";
   titleWeight?: "medium" | "semibold";
   subtitleSize?: "section" | "small";
@@ -38,7 +38,6 @@ export function RetainedPaneShell({
   wrapHeader = false,
   closeSize = "compact",
   closeAppearance = "pane",
-  closePosition = "trailing",
   titleSize = "small",
   titleWeight = "medium",
   subtitleSize = "section",
@@ -47,7 +46,9 @@ export function RetainedPaneShell({
   sourceGap = "compact",
   children,
 }: RetainedPaneShellProps) {
-  const closeButton = onClose ? (
+  // Desktop: the sidebar's corner X closes the view; the phone keeps this one.
+  const mobile = useMobileLayout();
+  const closeButton = onClose && mobile ? (
     <button
       type="button"
       className={cn(
@@ -75,7 +76,7 @@ export function RetainedPaneShell({
   const header = (
     <div
       className={cn(
-        "flex shrink-0 items-center",
+        "aries-pane-header aries-pane-header--compact aries-pane-title-row flex shrink-0 items-center",
         "border-b border-[color:var(--aries-border-subtle)]",
         headerDensity === "compact"
           ? "gap-x-[var(--aries-pane-control-compact-gap-x)] gap-y-[var(--aries-pane-control-gap-y)] px-[var(--aries-pane-header-compact-padding-x)] py-[var(--aries-pane-header-compact-padding-y)]"
@@ -86,8 +87,8 @@ export function RetainedPaneShell({
         wrapHeader && "flex-wrap",
       )}
     >
-      <div className="flex min-w-0 items-center gap-[var(--aries-control-gap)]">
-        {closePosition === "leading" ? closeButton : null}
+      <div className="aries-pane-title flex min-w-0 items-center gap-[var(--aries-control-gap)]">
+        {closeButton}
         <div className="min-w-0">
           <div
             className={cn(
@@ -133,7 +134,6 @@ export function RetainedPaneShell({
         )}
       >
         {toolbar}
-        {closePosition === "trailing" ? closeButton : null}
       </div>
     </div>
   );

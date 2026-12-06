@@ -16,6 +16,7 @@ import * as React from "react";
 import { RotateCcw, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { useLocale, useT } from "@/lib/i18n/i18n";
 import { intlLocale } from "@/lib/i18n/locale-format";
 import { LIST_BUTTON_PROPS, LIST_PANE_CLASSES } from "@/lib/list-tokens";
@@ -149,6 +150,8 @@ function SelectionActions({
 
 export function EphemerisViewControls({ documentId, onClose }: { documentId: string; onClose: () => void }) {
   const t = useT();
+  // Desktop: the sidebar's corner X closes this view; the phone keeps its own.
+  const mobile = useMobileLayout();
   const locale = useLocale();
   const percent = React.useMemo(() => new Intl.NumberFormat(intlLocale(locale), { style: "percent" }), [locale]);
   const view: EphemerisViewSettings = useEphemerisViewStore((s) => s.views[documentId]) ?? DEFAULT_EPHEMERIS_VIEW_SETTINGS;
@@ -197,8 +200,23 @@ export function EphemerisViewControls({ documentId, onClose }: { documentId: str
   return (
     <div className={LIST_PANE_CLASSES.root} data-ephemeris-controls-pane="">
       <header className={LIST_PANE_CLASSES.compactHeader}>
-        <div className={LIST_PANE_CLASSES.titleGroup}>
-          <h2 className={LIST_PANE_CLASSES.title}>{t("ephem.viewControls")}</h2>
+        <div className={LIST_PANE_CLASSES.titleLeading}>
+          {/* The surface's home view: on the phone its X hides the sidebar;
+              on the desktop the sidebar's corner X does. */}
+          {mobile ? (
+            <Button
+              type="button"
+              {...LIST_BUTTON_PROPS.icon}
+              onClick={onClose}
+              aria-label={t("ephem.viewControlsClose")}
+              title={t("ephem.viewControlsClose")}
+            >
+              <X aria-hidden />
+            </Button>
+          ) : null}
+          <div className={LIST_PANE_CLASSES.titleGroup}>
+            <h2 className={LIST_PANE_CLASSES.title}>{t("ephem.viewControls")}</h2>
+          </div>
         </div>
         <div className="flex items-center gap-0.5">
           <Button
@@ -210,15 +228,6 @@ export function EphemerisViewControls({ documentId, onClose }: { documentId: str
             title={t("listFilters.resetFilters")}
           >
             <RotateCcw aria-hidden />
-          </Button>
-          <Button
-            type="button"
-            {...LIST_BUTTON_PROPS.icon}
-            onClick={onClose}
-            aria-label={t("ephem.viewControlsClose")}
-            title={t("ephem.viewControlsClose")}
-          >
-            <X aria-hidden />
           </Button>
         </div>
       </header>

@@ -22,10 +22,11 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 import astrology
+import almutens
 import asteroids
 import chart_bodies
 import chart
-import chart_bodies
+import chart_points
 import common
 import customerpd
 import dateformat
@@ -35,6 +36,7 @@ import firdaria
 import fixstardirs
 import fortune
 import houses
+import lots
 import manazil
 import mtexts
 import munprofections
@@ -65,7 +67,7 @@ from webapp.daemon.display_palette import (
     effective_display_options,
     sign_color_role,
 )
-from webapp.daemon.event_time import DefaultLocationClock, table_event_clock
+from webapp.daemon.event_time import EVENT_TABLE_TIME_UT, DefaultLocationClock, table_event_clock
 from webapp.daemon.primdir_points import semantic_planet_point
 from webapp.daemon.speculum_speed import (
     SPEED_DISPLAY_CATALOG,
@@ -82,6 +84,7 @@ from webapp.daemon.speculum_speed import (
 from webapp.daemon.speculum_schema import (
     HOUSE_POSITION_FIELD_IDS as SPECULUM_HOUSE_POSITION_FIELD_IDS,
     PLACIDIAN as SPECULUM_PLACIDIAN,
+    REGIO_HOURLY_DISTANCE_IDX as SPECULUM_REGIO_HOURLY_DISTANCE_IDX,
     REGIOMONTAN as SPECULUM_REGIOMONTAN,
     column_group as speculum_column_group,
     columns_for_index,
@@ -1115,6 +1118,58 @@ def eclipse_saros_first(options, *, is_solar: bool, series: int, member: int, ev
     return {"firstJd": first_jd, "label": _eclipse_date_label(display.values, display.calendar, options)}
 
 
+_ECLIPSE_MAP_CAPTION_KINDS = frozenset({"total", "annular", "hybrid", "partial"})
+
+
+def eclipse_map_caption(options, *, kind: Any, jd_ut: Any) -> str:
+    """The world map's eclipse caption: type, date and time of greatest
+    eclipse in UT. The date follows the Eclipse list (date convention, the
+    1582 calendar change with its Julian mark, BC years). An unknown type is
+    left out; without an instant there is no caption."""
+    try:
+        jd = float(jd_ut)
+    except (TypeError, ValueError):
+        return ""
+    if not math.isfinite(jd):
+        return ""
+    # UT needs no Default Location, so the clock reads no location options.
+    display = DefaultLocationClock(None, basis=EVENT_TABLE_TIME_UT).display(
+        eclipses._utc_tuple_from_jdut(jd), calendar="mixed_1582",
+    )
+    date = _eclipse_date_label(display.values, display.calendar, options)
+    if not date:
+        return ""
+    time = "%02d:%02d" % tuple(display.values[3:5])
+    token = str(kind or "").strip().lower()
+    if token in _ECLIPSE_MAP_CAPTION_KINDS:
+        word = eclipses.eclipse_kind_label_for_token(token)
+        # The type word may open the name or follow the noun; the caption's
+        # sentence case sets the first letter.
+        word = word[:1].lower() + word[1:]
+        name = _txt("EclipseMapCaptionName", "{kind} solar eclipse").format(kind=word)
+        caption = _txt("EclipseMapCaption", "{name}, {date}, {time} UT").format(
+            name=name, date=date, time=time,
+        )
+    else:
+        caption = _txt("EclipseMapCaptionMoment", "{date}, {time} UT").format(date=date, time=time)
+    return caption[:1].upper() + caption[1:]
+
+
+def eclipse_path_geojson_with_caption(options, jd_ut: float, retflag: int | None = None) -> dict:
+    """The map's eclipse collection (eclipsepath) with ``properties.caption``
+    added when the caption has a value."""
+    import eclipsepath
+
+    geojson = eclipsepath.build_solar_eclipse_path_geojson(float(jd_ut), retflag or None)
+    properties = geojson.setdefault("properties", {})
+    caption = eclipse_map_caption(
+        options, kind=properties.get("event_type"), jd_ut=properties.get("jd_ut"),
+    )
+    if caption:
+        properties["caption"] = caption
+    return geojson
+
+
 def _cached_eclipse_saros_series_events(
     *, is_solar: bool, series: int, member: int, event_jd: float,
 ) -> list:
@@ -1295,7 +1350,9 @@ def _eclipses(chrt, options, *, binding: dict[str, Any] | None = None,
         )
         display_offsets.append(event_display.utc_offset_minutes)
         display_date_iso = "%04d-%02d-%02d" % event_display.values[:3]
-        has_path = is_solar and bool(int(getattr(event, "retflag", 0)) & int(getattr(eclipses, "SOLAR_BOLD_FLAGS", 0)))
+        # Every solar eclipse has a map: central ones carry the umbral path,
+        # partial ones the penumbral curves (eclipsepath.build_solar_eclipse_path_geojson).
+        has_path = is_solar
         saros_raw = getattr(event, "saros", None)
         try:
             saros_meta = int(saros_raw)
@@ -1429,7 +1486,7 @@ def _eclipses(chrt, options, *, binding: dict[str, Any] | None = None,
             {
                 "id": "show_eclipse_path_on_map",
                 "deferred": False,
-                "enabledWhen": "central_solar_eclipse",
+                "enabledWhen": "solar_eclipse",
             },
             {
                 "id": "go_to_first_saros_eclipse",
@@ -3554,10 +3611,11 @@ def _outer_ring_points(chrt, options) -> tuple[str, list[tuple[str, Cell, float,
 SPECULUM_NAME_CAP = 9
 
 
-def _speculum_cursor_text(chrt, options) -> tuple[str, list[str]]:
+def _speculum_cursor_text(chrt, options, moment: tuple | None = None) -> tuple[str, list[str]]:
     """The moment the Speculum's positions belong to, as the title bar writes
     a date ("Wed 2015-04-29 20:00"), from the table's own chart: the radix's
-    birth time for a radix, the transit moment for transits.
+    birth time for a radix, the transit moment for transits. A directed
+    speculum passes its PD moment (``moment``, a y-m-d-h-mi-s tuple).
     The title bar's runtime date is "now" and is not the table's cursor.
 
     Also its reserve: the same text with every weekday and every figure as
@@ -3573,7 +3631,8 @@ def _speculum_cursor_text(chrt, options) -> tuple[str, list[str]]:
 
         if untimed_chart.is_untimed(chrt):
             return "", []
-        moment = export_chart_json.chart_datetime_tuple(chrt)
+        if moment is None:
+            moment = export_chart_json.chart_datetime_tuple(chrt)
         text = chart_context_view._compact_context_datetime_text(
             moment,
             symbolic_time._calflag_from_chart(chrt),
@@ -3609,6 +3668,27 @@ def _speculum_short_identity(cell: Cell) -> Cell:
     }
 
 
+def _speculum_menu_label(field: dict) -> str:
+    """A Speculum column's name in the column-picker menu.
+
+    The table header shows the attested abbreviation (DH, ADP, OA/OD ...),
+    which a reader may not recognise from the full name alone, so the menu
+    names both: "Hourlydist (DH)". A column without an abbreviation, or whose
+    name already contains it ("AD (Lat)", "Astrl. Azimuth"), shows the name
+    alone; a name that already ends in brackets takes it after a comma.
+    """
+    full = _txt(str(field["labelKey"]), str(field["label"]))
+    if not field.get("shortKey"):
+        return full
+    short = _txt(str(field["shortKey"]), str(field["short"])).strip()
+    words = {word.casefold() for word in re.findall(r"[\w/]+", full)}
+    if not short or short.casefold() in words:
+        return full
+    if full.rstrip().endswith(")"):
+        return f"{full}, {short}"
+    return f"{full} ({short})"
+
+
 def _speculum_body_reserve() -> list[str]:
     """The widest forms the body column can show, so it keeps one width
     whatever rows a ring mode or a step brings: the angles' projections with
@@ -3621,6 +3701,24 @@ def _speculum_body_reserve() -> list[str]:
              for family in ("antiscia", "contra_antiscia", "dodecatemoria")]
     angles = [_txt(key, key) for key in (point_registry._ANGLE_LABEL_KEY_BY_ID[a] for a in ("asc", "mc"))]
     return list(dict.fromkeys(f"{angle} {mark}" for angle in angles for mark in marks if mark))
+
+
+def _speculum_family_values(speculums, speculum: int) -> tuple[Any, ...]:
+    """One point's values in the shown family, indexed by the schema ``idx``.
+
+    A Regio/Camp tuple gains the point's Placidian hourly distance (DH) at
+    ``REGIO_HOURLY_DISTANCE_IDX``: the engine's own ``hod``, so both families
+    show one value."""
+    values = tuple(speculums[speculum])
+    if speculum != SPECULUM_REGIOMONTAN:
+        return values
+    try:
+        hourly_distance = speculums[SPECULUM_PLACIDIAN][customerpd.CustomerPD.HOD]
+    except (IndexError, TypeError):
+        hourly_distance = None
+    head = values[:SPECULUM_REGIO_HOURLY_DISTANCE_IDX]
+    head += (None,) * (SPECULUM_REGIO_HOURLY_DISTANCE_IDX - len(head))
+    return (*head, hourly_distance)
 
 
 def _positions(chrt, options, *, directed: Callable[[tuple[Any, ...]], tuple[Any, ...]] | None = None,
@@ -3737,7 +3835,7 @@ def _positions(chrt, options, *, directed: Callable[[tuple[Any, ...]], tuple[Any
                 latitude=lat,
                 ayanamsha_offset=float(getattr(chrt, "ayanamsha_offset", 0.0)),
             )
-            return tuple(point.speculums[speculum])
+            return _speculum_family_values(point.speculums, speculum)
         except Exception:
             return _fallback_values(lon, lat, ra, decl)
 
@@ -3830,7 +3928,7 @@ def _positions(chrt, options, *, directed: Callable[[tuple[Any, ...]], tuple[Any
         except Exception:
             pass
         try:
-            values = tuple(body.speculums[speculum])
+            values = _speculum_family_values(body.speculums, speculum)
         except Exception:
             values = _fallback_values(
                 body.data[planets.Planet.LONG],
@@ -3880,8 +3978,9 @@ def _positions(chrt, options, *, directed: Callable[[tuple[Any, ...]], tuple[Any
         try:
             fortune_obj = chrt.fortune
             fort = fortune_obj.fortune
-            fort_speculum = fortune_obj.speculum2 if regio else fortune_obj.speculum
-            fort_values = tuple(fort_speculum.speculum)
+            fort_values = _speculum_family_values(
+                (fortune_obj.speculum.speculum, fortune_obj.speculum2.speculum), speculum,
+            )
             fort_house = str(chrt.houses.getHousePos(fort[0], 0.0) + 1)
             fortune_cell = _glyph(
                 common.common.fortune,
@@ -3932,7 +4031,7 @@ def _positions(chrt, options, *, directed: Callable[[tuple[Any, ...]], tuple[Any
     inspector_extra_rows: list[Row] = []
     for row_id, identity, point in extra_points or ():
         try:
-            values = tuple(point.speculums[speculum])
+            values = _speculum_family_values(point.speculums, speculum)
             lon = float(values[0])
             house = str(chrt.houses.getHousePos(lon, 0.0) + 1)
         except Exception:
@@ -4001,7 +4100,7 @@ def _positions(chrt, options, *, directed: Callable[[tuple[Any, ...]], tuple[Any
             "columns": [
                 {
                     "idx": int(field["idx"]),
-                    "label": _txt(str(field["labelKey"]), str(field["label"])),
+                    "label": _speculum_menu_label(field),
                     "on": field["idx"] < len(selected) and bool(selected[field["idx"]]),
                 }
                 for field in field_defs
@@ -4117,6 +4216,21 @@ def _pd_positions(chrt, options, *, binding: dict[str, Any] | None = None,
     moment = (binding or {}).get("momentDatetime")
     if moment:
         payload["pdPositions"]["momentDatetime"] = str(moment)
+    # The rows belong to the PD moment, not to the radix's birth time.
+    speculum = payload.get("speculum") or {}
+    speculum.pop("cursorText", None)
+    speculum.pop("cursorReserve", None)
+    try:
+        when = datetime.datetime.fromisoformat(str(moment)) if moment else None
+    except ValueError:
+        when = None
+    if when is not None:
+        cursor_text, cursor_reserve = _speculum_cursor_text(
+            chrt, options, (when.year, when.month, when.day, when.hour, when.minute, when.second),
+        )
+        if cursor_text:
+            speculum["cursorText"] = cursor_text
+            speculum["cursorReserve"] = cursor_reserve
     return payload
 
 
@@ -4450,180 +4564,29 @@ def _planetary_hours(chrt, options) -> dict[str, Any]:
     return _base_payload("planetary_hours", chrt, options, cols, rows or _empty(), title=_txt("PlanetaryHours", "Planetary Hours"), source="morin.py:16770-16771; hourswnd.py:15-332", notes=notes)
 
 
-# Arabic-parts formula tokens (port of arabicpartswnd.py:24-48 module constants;
-# arabicpartswnd imports wx so the maps are mirrored inline per the daemon
-# wx-free rule). Abbreviation -> swiss planet id, used to color formula glyphs.
-_ARABIC_ABBR_TO_PID = {
-    "SU": astrology.SE_SUN, "MO": astrology.SE_MOON, "ME": astrology.SE_MERCURY,
-    "VE": astrology.SE_VENUS, "MA": astrology.SE_MARS, "JU": astrology.SE_JUPITER,
-    "SA": astrology.SE_SATURN, "UR": astrology.SE_URANUS, "NE": astrology.SE_NEPTUNE,
-    "PL": astrology.SE_PLUTO,
-}
-_ARABIC_SIGN_INDEX = {
-    "Ari": 0, "Tau": 1, "Gem": 2, "Can": 3, "Leo": 4, "Vir": 5,
-    "Lib": 6, "Sco": 7, "Sag": 8, "Cap": 9, "Aqu": 10, "Pis": 11,
-}
-_ARABIC_SIGN_ABBR = ("Ari", "Tau", "Gem", "Can", "Leo", "Vir",
-                     "Lib", "Sco", "Sag", "Cap", "Aqu", "Pis")
+def _lot_term_runs(term: str, chrt, options) -> list[dict[str, Any]]:
+    # One formula term: planets as glyphs, a degree as text and sign glyph,
+    # angles and other points as text, a ruler with a trailing "!".
+    kind, _, rest = term.partition(":")
+    if kind == "ruler":
+        return _lot_term_runs(rest, chrt, options) + [{"text": "!", "glyph": False}]
+    if kind == "degree":
+        degree = int(float(rest)) % 360
+        return [{"text": "%d°" % (degree % 30), "glyph": False}, _sign_run(options, degree // 30)]
+    if kind == "lot":
+        return [{"text": rest, "glyph": False}]
+    body = chart_points.body_id(term, options)
+    if body is not None:
+        return [_planet_run(body, chrt, options)]
+    return [{"text": chart_points.label(term, options) or term, "glyph": False}]
 
 
-def _arabic_token_runs(
-    code: int,
-    ref_index: int,
-    ref_triplet,
-    chrt,
-    options,
-    *,
-    ref_names=None,
-) -> list[dict[str, Any]]:
-    # Port of arabicpartswnd._draw_formula_for_part token resolution
-    # (arabicpartswnd.py:266-318) + _token_segments_for_formula
-    # (arabicpartswnd.py:125-189), emitting text/glyph runs instead of pixel
-    # draws. Planets/Asc-MC become Morinus glyphs; DE: -> degree + sign glyph;
-    # RE: -> "#n"; lord ('!') keeps the trailing marker.
-    try:
-        lbl = mtexts.partstxts[code]
-    except Exception:
-        rev = getattr(mtexts, "_conv_rev_cache", None)
-        if not isinstance(rev, dict):
-            try:
-                rev = {v: k for (k, v) in mtexts.conv.items()}
-            except Exception:
-                rev = {}
-            mtexts._conv_rev_cache = rev
-        lbl = rev.get(code, "?")
-    want_lord = False
-    if lbl[-1:] in ("!", "G", "g"):
-        want_lord = True
-        lbl = lbl[:-1]
-
-    runs: list[dict[str, Any]] = []
-    try:
-        ref_val = (ref_triplet[0], ref_triplet[1], ref_triplet[2])[ref_index]
-    except Exception:
-        ref_val = 0
-
-    if lbl == mtexts.txts.get("DE", "DE"):
-        absdeg = int(ref_val) % 360
-        si = absdeg // 30
-        dg = absdeg % 30
-        runs.append({"text": "%d°" % dg, "glyph": False})
-        runs.append(_sign_run(options, si))
-    elif lbl == mtexts.txts.get("RE", "RE"):
-        ref_name = None
-        if callable(ref_names):
-            try:
-                ref_name = ref_names(ref_val)
-            except Exception:
-                ref_name = None
-        if ref_name:
-            runs.append({"text": str(ref_name), "glyph": False})
-        elif isinstance(ref_val, (list, tuple)) and len(ref_val) >= 3:
-            sub_refs = ref_val[3] if len(ref_val) > 3 else (0, 0, 0)
-            runs.append({"text": "(", "glyph": False})
-            runs.extend(_arabic_token_runs(
-                ref_val[0], 0, sub_refs, chrt, options, ref_names=ref_names
-            ))
-            runs.append({"text": " + ", "glyph": False})
-            runs.extend(_arabic_token_runs(
-                ref_val[1], 1, sub_refs, chrt, options, ref_names=ref_names
-            ))
-            runs.append({"text": " - ", "glyph": False})
-            runs.extend(_arabic_token_runs(
-                ref_val[2], 2, sub_refs, chrt, options, ref_names=ref_names
-            ))
-            runs.append({"text": ")", "glyph": False})
-        elif isinstance(ref_val, str):
-            runs.append({"text": ref_val, "glyph": False})
-        else:
-            try:
-                label = "#%d" % (int(ref_val) + 1)
-            except Exception:
-                label = "#?"
-            runs.append({"text": label, "glyph": False})
-    else:
-        # Resolve localized label back to canonical abbreviation
-        # (arabicpartswnd._resolve_token_to_canonical:224-237).
-        canon = lbl
-        for k in ("SU", "MO", "ME", "VE", "MA", "JU", "SA", "UR", "NE", "PL",
-                  "AC", "DC", "MC", "IC"):
-            if lbl == mtexts.txts.get(k, k):
-                canon = k
-                break
-        cu = canon.upper()
-        if cu in _ARABIC_ABBR_TO_PID:
-            pid = _ARABIC_ABBR_TO_PID[cu]
-            runs.append(_planet_run(pid, chrt, options))
-        elif cu in ("AC", "DC", "MC", "IC"):
-            runs.append({"text": mtexts.txts.get(cu, cu), "glyph": False})
-        else:
-            runs.append({"text": str(canon), "glyph": False})
-    if want_lord:
-        runs.append({"text": "!", "glyph": False})
-    return runs
-
-
-def _arabic_ref_names(options):
-    import arabicparts
-    return arabicparts.make_ref_name_resolver(
-        getattr(options, "arabicparts", None) or [],
-        lof_name=_txt("LotOfFortune", "Fortuna"),
-    )
-
-
-def _arabic_formula_cell(src, chrt, options, ref_names=None) -> Cell:
-    # Formula column: A + B - C with the active (diurnal/gendered-swapped)
-    # triplet (arabicpartswnd.py:311-320 via
-    # arabicparts.ArabicParts.get_active_formula_triplet). ``ref_names`` is
-    # the options' resolver, built once per table (_arabic_ref_names).
-    import arabicparts
-    try:
-        above = chrt.planets.planets[astrology.SE_SUN].abovehorizon
-    except Exception:
-        above = True
-    try:
-        male = bool(chrt.male)
-    except Exception:
-        male = True
-    try:
-        (f1, f2, f3), refs = arabicparts.ArabicParts.get_active_formula_triplet(src, above, male)
-    except Exception:
-        return _text("")
-    if ref_names is None:
-        ref_names = _arabic_ref_names(options)
-    runs = (_arabic_token_runs(f1, 0, refs, chrt, options, ref_names=ref_names)
-            + [{"text": " + ", "glyph": False}]
-            + _arabic_token_runs(f2, 1, refs, chrt, options, ref_names=ref_names)
-            + [{"text": " - ", "glyph": False}]
-            + _arabic_token_runs(f3, 2, refs, chrt, options, ref_names=ref_names))
-    return {"runs": runs}
-
-
-def _arabic_lof_formula_cell(chrt, options) -> Cell:
-    # Lot of Fortune formula AC + (MO/SU) - (SU/MO) with diurnal swap
-    # (arabicpartswnd.py:786-798). lotoffortune selects the planet order.
-    typ = getattr(options, "lotoffortune", 2)
-    try:
-        above = chrt.planets.planets[astrology.SE_SUN].abovehorizon
-    except Exception:
-        above = True
-    if typ == chart.Chart.LFMOONSUN:
-        b_pid, c_pid = astrology.SE_MOON, astrology.SE_SUN
-    elif typ == chart.Chart.LFDMOONSUN:
-        b_pid, c_pid = astrology.SE_MOON, astrology.SE_SUN
-        if not above:
-            b_pid, c_pid = c_pid, b_pid
-    else:
-        b_pid, c_pid = astrology.SE_SUN, astrology.SE_MOON
-        if not above:
-            b_pid, c_pid = c_pid, b_pid
-    runs = [
-        {"text": mtexts.txts.get("AC", "AC"), "glyph": False},
-        {"text": " + ", "glyph": False},
-        _planet_run(b_pid, chrt, options),
-        {"text": " - ", "glyph": False},
-        _planet_run(c_pid, chrt, options),
-    ]
+def _lot_formula_cell(lot, sky, chrt, options) -> Cell:
+    # A + B - C with the terms this chart's sect and sex select.
+    terms, _choices = lots.active_formula(lot, sky.day, sky.male)
+    runs = _lot_term_runs(terms[0], chrt, options)
+    runs += [{"text": " + ", "glyph": False}] + _lot_term_runs(terms[1], chrt, options)
+    runs += [{"text": " - ", "glyph": False}] + _lot_term_runs(terms[2], chrt, options)
     return {"runs": runs}
 
 
@@ -4644,17 +4607,20 @@ def _arabic_decl_cell(lon: float, chrt) -> Cell:
         return _text("")
 
 
-def _arabic_almuten_cell(degwinner, chrt, options) -> Cell:
-    # Almuten column: multi-planet colored winner runs + shared "(score)"
-    # (arabicpartswnd.drawDegWinner2:524-570). degwinner is [[pid,score],...].
-    return _almuten_degwinner_cell(degwinner, chrt, options)
+def _lot_row_cells(lon: float, chrt, options) -> list[Cell]:
+    return [
+        _lon_cell(lon, chrt, options),
+        _object_house_cell(chrt, lon),
+        _dodecatemorion_lon_cell(lon, chrt, options),
+        _arabic_decl_cell(lon, chrt),
+        _almuten_degwinner_cell(almutens.degree_almuten(chrt, lon), chrt, options),
+    ]
 
 
 def _arabic_parts(chrt, options) -> dict[str, Any]:
-    # Arabic Parts layout with House beside Longitude:
-    # #, Name, Formula (glyph runs), Longitude (+sign), House, Dodecatemorion (+sign),
-    # Declination, Almuten (colored winner runs), Diurnal, M/F.
-    import arabicparts
+    # Lots table: #, Name, Formula (glyph runs), Longitude, House,
+    # Dodecatemorion, Declination, Almuten, Diurnal, M/F. Fortune is row 1;
+    # every other lot keeps its settings position (+2).
     cols = [
         _column("idx", "#", align="right"),
         _column("name", _txt("Name", "Name")),
@@ -4668,83 +4634,30 @@ def _arabic_parts(chrt, options) -> dict[str, Any]:
         _column("mf", _txt("MF", "M/F"), align="center"),
     ]
     rows: list[Row] = []
-    ref_names = _arabic_ref_names(options)
-    # Lot of Fortune row (#1): almuten = essentials.degwinner[3] (the LoF
-    # significator line, arabicpartswnd.py:836-843).
-    try:
-        lof_lon = chrt.fortune.fortune[0]
-        ess = getattr(getattr(chrt, "almutens", None), "essentials", None)
-        lof_degwinner = getattr(ess, "degwinner", None)
-        lof_alm = lof_degwinner[3] if lof_degwinner else None
+    sky = lots.ChartSky(chrt)
+    fortune_lon = chart_points.longitude(chrt, "point:lof")
+    if fortune_lon is not None:
+        fortune_lot = lots.fortune_lot(getattr(options, "lotoffortune", lots.FORTUNE_MOON_SUN))
         rows.append(_row("fortune", [
             _text("1"),
             _paint_fortune_run(_runs((common.common.fortune, True), (" " + _txt("LotOfFortune", "Lot of Fortune"), False)), chrt, options),
-            _arabic_lof_formula_cell(chrt, options),
-            _lon_cell(lof_lon, chrt, options),
-            _object_house_cell(chrt, lof_lon),
-            _dodecatemorion_lon_cell(lof_lon, chrt, options),
-            _arabic_decl_cell(lof_lon, chrt),
-            _arabic_almuten_cell(lof_alm, chrt, options),
+            _lot_formula_cell(fortune_lot, sky, chrt, options),
+            *_lot_row_cells(fortune_lon, chrt, options),
             _text(""),
             _text(""),
         ]))
-    except Exception:
-        pass
-    NAME = arabicparts.ArabicParts.NAME
-    LONG = arabicparts.ArabicParts.LONG
-    DEGWINNER = arabicparts.ArabicParts.DEGWINNER
-    for idx, part in enumerate(getattr(getattr(chrt, "parts", None), "parts", []) or []):
-        try:
-            name = part[NAME]
-            lon = part[LONG]
-            # Source definition for formula + diurnal/gendered flags
-            # (arabicpartswnd.py:1051-1052,1121-1129).
-            src = None
-            for it in getattr(options, "arabicparts", []) or []:
-                if isinstance(it, (list, tuple)) and it[NAME] == name:
-                    src = it
-                    break
-            # Stable # follows the absolute options order (+2; LoF is #1)
-            # (arabicpartswnd.py:1047-1057).
-            ref_num = idx
-            if src is not None:
-                try:
-                    ref_num = next(i for i, it in enumerate(options.arabicparts)
-                                   if isinstance(it, (list, tuple)) and it[NAME] == name)
-                except Exception:
-                    ref_num = idx
-            try:
-                degw = part[DEGWINNER]
-            except Exception:
-                degw = None
-            diurnal_txt = ""
-            mf_txt = ""
-            if src is not None:
-                try:
-                    if arabicparts.ArabicParts.get_diurnal_flag(src):
-                        diurnal_txt = _txt("Diurnal", "Diurnal")
-                except Exception:
-                    pass
-                try:
-                    if arabicparts.ArabicParts.is_gendered_item(src):
-                        mf_txt = _txt("MF", "M/F")
-                except Exception:
-                    pass
-            rows.append(_row(f"part:{idx}", [
-                _text(ref_num + 2),
-                _text(name),
-                _arabic_formula_cell(src, chrt, options, ref_names) if src is not None else _text(""),
-                _lon_cell(lon, chrt, options),
-                _object_house_cell(chrt, lon),
-                _dodecatemorion_lon_cell(lon, chrt, options),
-                _arabic_decl_cell(lon, chrt),
-                _arabic_almuten_cell(degw, chrt, options),
-                _text(diurnal_txt),
-                _text(mf_txt),
-            ]))
-        except Exception:
-            continue
-    return _base_payload("arabic_parts", chrt, options, cols, rows or _empty(_txt("NoPartsConfigured", "No parts configured")), title=_txt("ArabicParts", "Arabic Parts"), source="morin.py:16776-16777; arabicpartswnd.py:682-684,716-761,1035-1145")
+    defs = lots.catalog(options)
+    for idx, lot in enumerate(getattr(chrt, "lots", None) or ()):
+        defn = defs[lot.index]
+        rows.append(_row(f"part:{idx}", [
+            _text(lot.index + 2),
+            _text(lot.name),
+            _lot_formula_cell(defn, sky, chrt, options),
+            *_lot_row_cells(lot.lon, chrt, options),
+            _text(_txt("Diurnal", "Diurnal") if defn.reverse_at_night or defn.night else ""),
+            _text(_txt("MF", "M/F") if defn.reverse_for_female or defn.female else ""),
+        ]))
+    return _base_payload("arabic_parts", chrt, options, cols, rows or _empty(_txt("NoPartsConfigured", "No parts configured")), title=_txt("ArabicParts", "Arabic Parts"), source="lots.py")
 
 
 def _misc(chrt, options) -> dict[str, Any]:
@@ -5039,11 +4952,36 @@ def _antiscia(chrt, options) -> dict[str, Any]:
 
 
 def _zodpars(chrt, options) -> dict[str, Any]:
-    cols = [_column("body", _txt("Bodies", "Body"), align="center", kind="glyph"), _column("parallel", _txt("Parallel", "Parallel"), align="right", kind="glyph"), _column("parallel_house", _txt("House", "House"), align="right"), _column("contra", _txt("ContraParallel", "ContraParallel"), align="right", kind="glyph"), _column("contra_house", _txt("House", "House"), align="right")]
+    # Every point of the Antiscia table (planets and both nodes). The engine
+    # (zodpars.py) skips the nodes; they lie on the ecliptic, so the table asks
+    # its getEclPoints for them. Each body has up to two parallels and two
+    # contraparallels, each tagged by the engine; a body beyond the obliquity
+    # has none and its cells stay blank.
+    cols = [
+        _column("body", _txt("Bodies", "Body"), align="center", kind="glyph"),
+        _column("parallel", _txt("Parallel", "Parallel"), align="right", kind="glyph"),
+        _column("parallel_2", _txt("Parallel", "Parallel"), align="right", kind="glyph"),
+        _column("contra", _txt("ContraParallel", "ContraParallel"), align="right", kind="glyph"),
+        _column("contra_2", _txt("ContraParallel", "ContraParallel"), align="right", kind="glyph"),
+    ]
+    engine = getattr(chrt, "zodpars", None)
+    pars = list(getattr(engine, "pars", []) or [])
     rows = []
-    for idx, pts in enumerate(getattr(getattr(chrt, "zodpars", None), "pars", []) or []):
-        p = getattr(pts, "pts", ())
-        rows.append(_row(f"zod:{idx}", [_planet_cell(idx, chrt, options), _lon_cell(p[0][0], chrt, options) if len(p) > 0 else _text(""), _object_house_cell(chrt, p[0][0]) if len(p) > 0 else _text(""), _lon_cell(p[1][0], chrt, options) if len(p) > 1 else _text(""), _object_house_cell(chrt, p[1][0]) if len(p) > 1 else _text("")]))
+    for idx in range(planets.Planets.PLANETS_NUM if engine is not None else 0):
+        if idx < len(pars):
+            pts = pars[idx]
+        else:
+            spec = chrt.planets.planets[idx].speculums[0]
+            on_ecl = abs(spec[planets.Planet.LAT]) < 1e-8
+            pts = engine.getEclPoints(spec[planets.Planet.LONG], spec[planets.Planet.DECL], on_ecl)
+        found = list(getattr(pts, "pts", ())) if getattr(pts, "valid", False) else []
+        par = [lon for lon, kind in found if kind == chart.Chart.PARALLEL]
+        con = [lon for lon, kind in found if kind == chart.Chart.CONTRAPARALLEL]
+        cells = [_planet_cell(idx, chrt, options)]
+        for group in (par, con):
+            for slot in range(2):
+                cells.append(_lon_cell(group[slot], chrt, options) if slot < len(group) else _text(""))
+        rows.append(_row(f"zod:{idx}", cells))
     return _base_payload("zodpars", chrt, options, cols, rows or _empty(), title=_txt("ZodPars", "Zodiacal Parallels"), source="morin.py:16872-16873; zodparswnd.py:17-214")
 
 
@@ -6033,52 +5971,64 @@ def _angle_at_birth(chrt, options, binding: dict[str, Any] | None = None) -> dic
 
 def _phasis(chrt, options) -> dict[str, Any]:
     try:
-        from phasiscalc import PLANET_IDS, is_outer, visibility_flags_around, _local_date_tuple
+        import heliacal_events
+        from phasiscalc import PLANET_IDS, kV_from_altitude, _local_date_tuple
     except Exception as exc:
         return _unavailable("phasis", chrt, title="Phasis", source="morin.py:17181-17183; phasiswnd.py:185-467", reason=str(exc))
-    cols = [_column("body", _txt("TopicalPlanet", "Planet"), align="center", kind="glyph"), _column("phasis", _txt("Phasis", "Phasis")), _column("time", _txt("TimeDays", "Time"))]
+    # The planet, its phase, the day it falls on and that day's offset from the
+    # chart's day: text leads left, the date and the offset trail right.
+    cols = [
+        _column("body", _txt("TopicalPlanet", "Planet"), align="center", kind="glyph"),
+        _column("phasis", _txt("Phasis", "Phasis")),
+        _column("date", _txt("Date", "Date"), align="right"),
+        _column("days", _txt("Days", "Days"), align="right"),
+    ]
     labels = {"MF": _txt("MorningFirst", "Morning first"), "ML": _txt("MorningLast", "Morning last"), "EF": _txt("EveningFirst", "Evening first"), "EL": _txt("EveningLast", "Evening last")}
     mode = int(getattr(options, "phasismode", getattr(options, "PHASIS_MODE_SIMPLE_SWEP", 2)))
-    try:
-        vis = visibility_flags_around(chrt, days_window=7, mode=mode)
-    except Exception:
-        vis = {}
     jd0 = chrt.time.jd
     y0, m0, d0, calflag = _local_date_tuple(chrt, jd0)
+    # Window view of the same events the search reports for this mode. Day
+    # offsets are local dates. A planet without a finder event in the window
+    # gets no row.
+    try:
+        observer = heliacal_events.ObserverContext.from_chart(chrt)
+    except Exception:
+        observer = None
     rows = []
     pref = {"MF": 0, "ML": 1, "EF": 2, "EL": 3}
     for ipl in PLANET_IDS:
-        codes = ("EL", "MF") if is_outer(ipl) else ("MF", "ML", "EF", "EL")
         events = []
-        for code in codes:
-            off = (vis.get(ipl, {}) or {}).get(code)
-            if isinstance(off, int) and abs(off) <= 7:
-                events.append((code, off))
-        if events:
-            code, off = sorted(events, key=lambda t: (abs(t[1]), pref[t[0]]))[0]
-            base = datetime.date(int(y0), int(m0), int(d0))
-            when = base + datetime.timedelta(days=int(off))
-            day_word = _txt("Day", "day") if abs(off) == 1 else _txt("Days", "days")
-            time_text = "%s (%+d %s)" % (when.isoformat(), int(off), day_word)
-            phase = labels.get(code, code)
-        else:
-            phase = ""
-            time_text = "±7 %s" % _txt("Days", "days")
+        if observer is not None:
+            try:
+                found = heliacal_events.window_events(
+                    observer, heliacal_events.HeliacalBody.planet(ipl), jd0, 7, mode,
+                )
+            except Exception:
+                found = ()
+            events = [(event.code, int(off)) for off, event in found if event.code in pref]
+        if not events:
+            # No phase within the window: no row (an absent value is never a row).
+            continue
+        code, off = sorted(events, key=lambda t: (abs(t[1]), pref[t[0]]))[0]
+        base = datetime.date(int(y0), int(m0), int(d0))
+        when = base + datetime.timedelta(days=int(off))
+        date_text = dateformat.date_text(when.year, when.month, when.day, options)
+        days_text = "%+d" % int(off) if off else "0"
         # Per-planet colored body glyph (phasiswnd._apply_row_colors:410-417).
-        rows.append(_row(f"phasis:{ipl}", [_planet_cell(ipl, chrt, options), _text(phase), _text(time_text)]))
+        rows.append(_row(f"phasis:{ipl}", [
+            _planet_cell(ipl, chrt, options),
+            _text(labels.get(code, code)),
+            _text(date_text, sort_value=when.isoformat()),
+            _text(days_text, sort_value=int(off)),
+        ]))
 
     # Info lines (phasiswnd.py:476-492): "Heliacal Risings/Settings ±7 Days" then
-    # "Atmospheric Extinction <k>" where k = AE from the visibility flags
-    # (phasiswnd._get_extinction_and_altitude:256-288, first valid vis['AE']).
+    # "Atmospheric Extinction <k>". k is kV_from_altitude at the chart place,
+    # the value every window scan row carried as 'AE' in every mode.
     days_word = _txt("Days", "days")
     info1 = "%s ±7 %s" % (_txt("HeliacalRisingsSettings", "Heliacal Risings/Settings"), days_word)
-    k = None
     try:
-        for ipl in PLANET_IDS:
-            entry = vis.get(ipl, {}) or {}
-            if "AE" in entry:
-                k = float(entry["AE"])
-                break
+        k = float(kV_from_altitude(float(getattr(chrt.place, "altitude", 0.0) or 0.0)))
     except Exception:
         k = None
     notes = [info1]
@@ -6965,6 +6915,124 @@ def _dodecatemoria(chrt, options) -> dict[str, Any]:
     return payload
 
 
+def _oblique_ascension(tropical_lon: float, lat: float, obl: float) -> tuple[float, float]:
+    """Right and oblique ascension (degrees) of an ecliptic point (beta = 0):
+    OA = RA - AD, sin AD = tan(phi) tan(delta) (Almagest II.7-8)."""
+    lam, phi, eps = math.radians(tropical_lon), math.radians(lat), math.radians(obl)
+    ra = math.degrees(math.atan2(math.sin(lam) * math.cos(eps), math.cos(lam))) % 360.0
+    dec = math.asin(math.sin(eps) * math.sin(lam))
+    ad = math.degrees(math.asin(max(-1.0, min(1.0, math.tan(phi) * math.tan(dec)))))
+    return ra, ra - ad
+
+
+def _hours_text(time_degrees: float) -> str:
+    # 15 time-degrees make one hour (Valens I.7).
+    h, m, s = _rounded_sexagesimal_parts(time_degrees / 15.0)
+    return "%d:%02d:%02d" % (h, m, s)
+
+
+def _ascensional_times(chrt, options) -> dict[str, Any]:
+    # Rising times of the twelve signs at the chart's latitude: the difference
+    # of the oblique ascensions of each sign's first and last degree, with the
+    # chart's own true obliquity (Almagest II.7-8). Signs are the chart's
+    # zodiac. The main use is age: one time-degree counts as one year, each
+    # degree of the sign as 1/30 of its rising time (Valens I.7; Paulus'
+    # circumambulation). Columns in that order of importance: rising time,
+    # years per degree, clock time (15 time-degrees an hour), and the
+    # cumulative oblique ascension from 0 Aries (Almagest II.8 "aggregata
+    # tempora"). Decimal degrees, as the age reading uses them.
+    source = "tables_service.py:_ascensional_times; Almagest II.7-8"
+    title = _txt("AscensionalTimes", "Ascensional times")
+    obl = float(chrt.obl[0] if isinstance(chrt.obl, (list, tuple)) else chrt.obl)
+    lat = float(chrt.place.lat)
+    limit = 90.0 - obl
+    if abs(lat) >= limit:
+        return _unavailable(
+            "ascensional_times", chrt, title=title, source=source,
+            reason=_txt(
+                "AscensionalTimesPolarErr",
+                "Not every sign rises and sets at this latitude (absolute latitude {0:.2f}°, limit {1:.2f}°).",
+            ).format(abs(lat), limit),
+        )
+    offset = float(getattr(chrt, "ayanamsha_offset", 0.0) or 0.0)
+    cols = [
+        _column("sign", _txt("AscensionalTimesSign", "Sign"), align="center", kind="glyph"),
+        _column("rising", _txt("AscensionalTimesRising", "Rising time (°)"), align="right"),
+        _column("per_degree", _txt("AscensionalTimesYearsPerDegree", "Years per degree"), align="right"),
+        _column("hours", _txt("Hours", "Hours"), align="right"),
+        _column("oblique", _txt("AscensionalTimesOblique", "Oblique ascension (°)"), align="right"),
+    ]
+    rows: list[Row] = []
+    cumulative = 0.0
+    for sign in range(12):
+        start = util.to_tropical_lon(sign * 30.0, offset)
+        end = util.to_tropical_lon(sign * 30.0 + 30.0, offset)
+        rising = (_oblique_ascension(end, lat, obl)[1] - _oblique_ascension(start, lat, obl)[1]) % 360.0
+        cumulative += rising
+        rows.append(_row(f"sign:{sign}", [
+            _sign_cell(options, sign),
+            _text("%.2f" % rising, sort_value=rising),
+            _text("%.3f" % (rising / 30.0), sort_value=rising / 30.0),
+            _text(_hours_text(rising), sort_value=rising),
+            _text("%.2f" % cumulative, sort_value=cumulative),
+        ]))
+    payload = _base_payload("ascensional_times", chrt, options, cols, rows, title=title, source=source)
+    payload["capabilities"] = {**payload.get("capabilities", {}), "sorting": False}
+    return payload
+
+
+# Minor and major years of the planets (Valens III.15, IV.30; Lilly, Christian
+# Astrology I, "Yeers"), in Chaldean order. All sources agree on these two.
+_PLANETARY_YEARS = (
+    (astrology.SE_SATURN, 30, 57),
+    (astrology.SE_JUPITER, 12, 79),
+    (astrology.SE_MARS, 15, 66),
+    (astrology.SE_SUN, 19, 120),
+    (astrology.SE_VENUS, 8, 82),
+    (astrology.SE_MERCURY, 20, 76),
+    (astrology.SE_MOON, 25, 108),
+)
+# A whole number keeps the width of ".5" after it (punctuation space + figure
+# space), so every value stands on one decimal point.
+_HALF_PLACEHOLDER = "\u2008\u2007"
+
+
+def _years_cell(years: float) -> Cell:
+    whole = float(years).is_integer()
+    plain = "%d" % years if whole else "%.1f" % years
+    cell = _text(plain + _HALF_PLACEHOLDER if whole else plain, sort_value=years)
+    cell["exportText"] = plain
+    return cell
+
+
+def _planetary_years(chrt, options) -> dict[str, Any]:
+    # Minor, mean and major years of the seven planets. The mean is half of
+    # minor + major, as Valens computes it (III.15: Saturn 57 + 30 = 87, half
+    # 43 1/2); Lilly's means round some of these down.
+    cols = [
+        _column("planet", _txt("Planet", "Planet"), align="center", kind="glyph"),
+        _column("minor", _txt("PlanetaryYearsMinor", "Minor years"), align="right"),
+        _column("mean", _txt("PlanetaryYearsMean", "Mean years"), align="right"),
+        _column("major", _txt("PlanetaryYearsMajor", "Major years"), align="right"),
+    ]
+    rows: list[Row] = [
+        _row(f"planet:{pid}", [
+            _planet_cell(pid, chrt, options),
+            _years_cell(minor),
+            _years_cell((minor + major) / 2.0),
+            _years_cell(major),
+        ])
+        for pid, minor, major in _PLANETARY_YEARS
+    ]
+    payload = _base_payload(
+        "planetary_years", chrt, options, cols, rows,
+        title=_txt("PlanetaryYears", "Planetary years"),
+        source="tables_service.py:_planetary_years; Valens III.15, IV.30; Lilly CA I",
+    )
+    payload["capabilities"] = {**payload.get("capabilities", {}), "sorting": False}
+    return payload
+
+
 # Placidian speculum field labels in CustomerPD index order
 # (customerwnd.py:157, CustomerPD.LONG..AODO; horizontal AZM/ELV at 14/15 are
 # computed but wx draws only the 14 classical fields — speculums option has 14
@@ -6994,6 +7062,7 @@ _USER_SPECULUM_REGIO_FIELDS = (
     ("Declination", customerpd.CustomerPD.DECL),
     ("Meridiandist", customerpd.CustomerPD.RMD),
     ("Horizondist", customerpd.CustomerPD.RHD),
+    ("HourlyDist", SPECULUM_REGIO_HOURLY_DISTANCE_IDX),
     ("ZD", customerpd.CustomerPD.ZD),
     ("Pole", customerpd.CustomerPD.POLE),
     ("Q", customerpd.CustomerPD.Q),
@@ -7078,6 +7147,13 @@ def _figure_align_speculum(columns: list[dict], rows: list[Row]) -> None:
         holder[key] = f"{lead}{pad}{whole}{rest}"
 
 
+def _hourly_distance_text(value: float) -> str:
+    """``D 2.25``: diurnal (D) or nocturnal (N) side, then hours to two
+    decimals, the whole hours space-padded like the degree formatters."""
+    prefix = "N" if value < 0.0 else "D"
+    return "%s%5.2f" % (prefix, abs(value))
+
+
 def _user_speculum_value_cell(field_idx: int, value: float, chrt, options, *, regio: bool) -> Cell:
     # Faithful port of CustomerWnd.drawplacidian / drawregiomontan value
     # formatting (customerwnd.py:171-231 / 266-331). The same field index drives
@@ -7094,10 +7170,14 @@ def _user_speculum_value_cell(field_idx: int, value: float, chrt, options, *, re
     # RA: in-time HH:MM:SS or 3-digit degrees (customerwnd.py:199-206 / 297-313).
     if field_idx == CPD.RA:
         return _ra_cell(value, options)
+    # Hourly distance (DH) is a count of temporal hours, 0 to 6: decimal hours
+    # with the D/N side letter, in both families.
+    if field_idx == (SPECULUM_REGIO_HOURLY_DISTANCE_IDX if regio else CPD.HOD):
+        return _text(_hourly_distance_text(value))
     # Placidian sign-coded magnitudes: SA(D/N), MD(M/I), HD(A/D), TH(D/N),
-    # HOD(D/N), AODO(A/D) (customerwnd.py:210-228).
-    if not regio and field_idx in (CPD.SA, CPD.MD, CPD.HD, CPD.TH, CPD.HOD, CPD.AODO):
-        if field_idx in (CPD.SA, CPD.TH, CPD.HOD):
+    # AODO(A/D) (customerwnd.py:210-228).
+    if not regio and field_idx in (CPD.SA, CPD.MD, CPD.HD, CPD.TH, CPD.AODO):
+        if field_idx in (CPD.SA, CPD.TH):
             prefix = "N" if value < 0.0 else "D"
         elif field_idx == CPD.MD:
             prefix = "I" if value < 0.0 else "M"
@@ -7153,18 +7233,19 @@ def _user_speculum(chrt, options) -> dict[str, Any]:
         _column("value", _txt("Value", "Value"), align="right", kind="glyph"),
     ]
     try:
-        speculum_values = cpt.speculums[speculum]
+        speculum_values = _speculum_family_values(cpt.speculums, speculum)
     except Exception:
         speculum_values = ()
     rows: list[Row] = []
-    for i, (label_key, field_idx) in enumerate(field_defs):
-        if i >= len(selected) or not selected[i]:
+    # A field's visibility switch sits at its own index (speculum_schema).
+    for label_key, field_idx in field_defs:
+        if field_idx >= len(selected) or not selected[field_idx]:
             continue
         try:
             value = speculum_values[field_idx]
         except Exception:
             value = 0.0
-        rows.append(_row(f"field:{i}", [
+        rows.append(_row(f"field:{field_idx}", [
             _text(_txt(label_key, label_key)),
             _user_speculum_value_cell(field_idx, value, chrt, options, regio=regio),
         ]))
@@ -7785,7 +7866,7 @@ _FIGURE_PADDED_TABLES = frozenset({
     "speeds", "mundane_positions", "antiscia", "zodpars", "almuten_zodiacal", "almuten_chart",
     "almuten_topical", "fixed_stars", "fixed_stars_aspects", "fixed_stars_parallels",
     "asteroids", "angle_at_birth", "phasis", "paranatellonta", "dodecatemoria",
-    "user_speculum", "monthly_transits", "fixedstar_angle_directions",
+    "ascensional_times", "planetary_years", "user_speculum", "monthly_transits", "fixedstar_angle_directions",
 })
 # Leading ASCII-space padding of a number, after an optional sign: "- 5°", " 5°".
 _ASCII_NUMBER_PAD = re.compile(r"^([^\d\s]?)( +)(?=\d)")
@@ -7863,6 +7944,8 @@ _TABLE_BUILDERS = {
     "phasis": _phasis,
     "paranatellonta": _paranatellonta,
     "dodecatemoria": _dodecatemoria,
+    "ascensional_times": _ascensional_times,
+    "planetary_years": _planetary_years,
     "user_speculum": _user_speculum,
     "monthly_transits": _monthly_transits,
     "fixedstar_angle_directions": _fixedstar_angle_directions,
@@ -7879,7 +7962,7 @@ _TABLE_OPTIONAL_FEATURES: dict[str, tuple[str, ...]] = {
     "almuten_topical": ("almutens",),
     "almuten_zodiacal": ("almutens",),
     "antiscia": ("antiscia",),
-    "arabic_parts": ("parts", "almutens"),
+    "arabic_parts": ("lots",),
     "dodecatemoria": ("antiscia",),
     "fixed_stars": ("fixstars",),
     "fixed_stars_aspects": ("fixstars",),

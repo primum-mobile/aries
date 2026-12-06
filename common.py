@@ -8,7 +8,6 @@ import os
 import sys
 import astrology
 import chart_bodies
-import arabicparts
 from antiscia import Antiscia
 import fixstars
 import fortune
@@ -21,11 +20,13 @@ import util
 import fontprofiles
 
 
+# The inked part of the glyph is the lit part of the Moon: a Full Moon is the
+# filled disc, a New Moon the ring, a First Quarter is filled on the right.
 MOON_PHASE_GLYPHS = {
-	'new': 'y',
-	'first_quarter': 'z',
-	'full': '{',
-	'last_quarter': '|',
+	'new': '{',
+	'first_quarter': '|',
+	'full': 'y',
+	'last_quarter': 'z',
 }
 
 
@@ -487,29 +488,15 @@ def collect_hybrid_ring_items(chrt, options, *, filter_hits=True):
 	except Exception:
 		pass
 
-	active_part_indices = []
 	# Birth time unknown: the chart's Lots are unsupported (untimed_chart).
 	lots_supported = untimed_chart.point_unsupported_reason(chrt, 'lot') is None
-	for config_index, configured_part in enumerate(getattr(options, 'arabicparts', ()) if lots_supported else ()):
-		try:
-			if not arabicparts.ArabicParts.is_active_item(configured_part):
-				continue
-		except Exception:
-			pass
-		active_part_indices.append(config_index)
-	for active_index, part in enumerate((getattr(getattr(chrt, 'parts', None), 'parts', ()) or ()) if lots_supported else ()):
-		try:
-			lon = float(part[arabicparts.ArabicParts.LONG])
-			name = part[arabicparts.ArabicParts.NAME]
-		except Exception:
-			continue
-		if not filter_hits or chart_has_ring_direct_hit(chrt, options, lon, orb, targets=targets):
-			config_index = active_part_indices[active_index] if active_index < len(active_part_indices) else active_index
+	for lot in (getattr(chrt, 'lots', None) or ()) if lots_supported else ():
+		if not filter_hits or chart_has_ring_direct_hit(chrt, options, lot.lon, orb, targets=targets):
 			items.append({
 				'family': 'arabic_part',
-				'name': name,
-				'lon': lon,
-				'configIndex': int(config_index),
+				'name': lot.name,
+				'lon': lot.lon,
+				'configIndex': lot.index,
 			})
 
 	fixstar_obj = getattr(chrt, 'fixstars', None)

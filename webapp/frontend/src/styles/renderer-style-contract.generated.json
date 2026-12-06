@@ -196,7 +196,13 @@
         "--aries-astrocart-map-eclipse-center-color",
         "--aries-astrocart-map-eclipse-center-opacity",
         "--aries-astrocart-map-eclipse-center-width",
+        "--aries-astrocart-map-eclipse-contact-radius",
+        "--aries-astrocart-map-eclipse-curve-opacity",
+        "--aries-astrocart-map-eclipse-curve-width",
         "--aries-astrocart-map-eclipse-fill-opacity",
+        "--aries-astrocart-map-eclipse-graticule-color",
+        "--aries-astrocart-map-eclipse-graticule-opacity",
+        "--aries-astrocart-map-eclipse-graticule-width",
         "--aries-astrocart-map-eclipse-halo-color",
         "--aries-astrocart-map-eclipse-label-halo-width",
         "--aries-astrocart-map-eclipse-label-opacity",
@@ -206,15 +212,18 @@
         "--aries-astrocart-map-eclipse-limit-dash-on",
         "--aries-astrocart-map-eclipse-limit-opacity",
         "--aries-astrocart-map-eclipse-limit-width",
+        "--aries-astrocart-map-eclipse-magnitude-color",
         "--aries-astrocart-map-eclipse-maximum-radius",
         "--aries-astrocart-map-eclipse-maximum-stroke-width",
         "--aries-astrocart-map-eclipse-outline-color",
         "--aries-astrocart-map-eclipse-outline-opacity",
         "--aries-astrocart-map-eclipse-outline-width",
+        "--aries-astrocart-map-eclipse-rise-set-color",
         "--aries-astrocart-map-eclipse-shadow-blur",
         "--aries-astrocart-map-eclipse-shadow-color",
         "--aries-astrocart-map-eclipse-shadow-opacity",
         "--aries-astrocart-map-eclipse-shadow-width",
+        "--aries-astrocart-map-eclipse-time-color",
         "--aries-astrocart-map-fallback-asc-color",
         "--aries-astrocart-map-fallback-dsc-color",
         "--aries-astrocart-map-fallback-ic-color",
@@ -2449,6 +2458,72 @@
         "step": 0.25
       }
     },
+    "--aries-astrocart-map-eclipse-contact-radius": {
+      "semanticId": "renderer.astrocart.metric.mapEclipseContactRadius",
+      "label": "Astrocartography map eclipse contact radius",
+      "description": "Astrocartography map eclipse contact radius design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "scope": "chart",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.metric.mapEclipseContactRadius; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrocartography renderer parity tests."
+      ],
+      "bounds": {
+        "min": 1,
+        "max": 16,
+        "step": 0.5
+      }
+    },
+    "--aries-astrocart-map-eclipse-curve-opacity": {
+      "semanticId": "renderer.astrocart.metric.mapEclipseCurveOpacity",
+      "label": "Astrocartography map eclipse curve opacity",
+      "description": "Astrocartography map eclipse curve opacity design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "scope": "chart",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.metric.mapEclipseCurveOpacity; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrocartography renderer parity tests."
+      ],
+      "bounds": {
+        "min": 0,
+        "max": 1,
+        "step": 0.01
+      }
+    },
+    "--aries-astrocart-map-eclipse-curve-width": {
+      "semanticId": "renderer.astrocart.metric.mapEclipseCurveWidth",
+      "label": "Astrocartography map eclipse curve width",
+      "description": "Astrocartography map eclipse curve width design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "scope": "chart",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.metric.mapEclipseCurveWidth; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrocartography renderer parity tests."
+      ],
+      "bounds": {
+        "min": 0.25,
+        "max": 8,
+        "step": 0.25
+      }
+    },
     "--aries-astrocart-map-eclipse-fill-opacity": {
       "semanticId": "renderer.astrocart.metric.mapEclipseFillOpacity",
       "label": "Astrocartography map eclipse fill opacity",
@@ -2469,6 +2544,67 @@
         "min": 0,
         "max": 1,
         "step": 0.01
+      }
+    },
+    "--aries-astrocart-map-eclipse-graticule-color": {
+      "semanticId": "renderer.astrocart.color.mapEclipseGraticuleColor",
+      "label": "Astrocartography map eclipse graticule color",
+      "description": "Astrocartography map eclipse graticule color color resolved once for the complete renderer paint.",
+      "tier": "renderer-palette",
+      "scope": "chart",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.color.mapEclipseGraticuleColor; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Review Astrocartography foreground/background contrast after changing this role."
+      ]
+    },
+    "--aries-astrocart-map-eclipse-graticule-opacity": {
+      "semanticId": "renderer.astrocart.metric.mapEclipseGraticuleOpacity",
+      "label": "Astrocartography map eclipse graticule opacity",
+      "description": "Astrocartography map eclipse graticule opacity design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "scope": "chart",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.metric.mapEclipseGraticuleOpacity; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrocartography renderer parity tests."
+      ],
+      "bounds": {
+        "min": 0,
+        "max": 1,
+        "step": 0.01
+      }
+    },
+    "--aries-astrocart-map-eclipse-graticule-width": {
+      "semanticId": "renderer.astrocart.metric.mapEclipseGraticuleWidth",
+      "label": "Astrocartography map eclipse graticule width",
+      "description": "Astrocartography map eclipse graticule width design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "scope": "chart",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.metric.mapEclipseGraticuleWidth; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrocartography renderer parity tests."
+      ],
+      "bounds": {
+        "min": 0.25,
+        "max": 8,
+        "step": 0.25
       }
     },
     "--aries-astrocart-map-eclipse-halo-color": {
@@ -2664,6 +2800,23 @@
         "step": 0.25
       }
     },
+    "--aries-astrocart-map-eclipse-magnitude-color": {
+      "semanticId": "renderer.astrocart.color.mapEclipseMagnitudeColor",
+      "label": "Astrocartography map eclipse magnitude color",
+      "description": "Astrocartography map eclipse magnitude color color resolved once for the complete renderer paint.",
+      "tier": "renderer-palette",
+      "scope": "chart",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.color.mapEclipseMagnitudeColor; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Review Astrocartography foreground/background contrast after changing this role."
+      ]
+    },
     "--aries-astrocart-map-eclipse-maximum-radius": {
       "semanticId": "renderer.astrocart.metric.mapEclipseMaximumRadius",
       "label": "Astrocartography map eclipse maximum radius",
@@ -2769,6 +2922,23 @@
         "step": 0.25
       }
     },
+    "--aries-astrocart-map-eclipse-rise-set-color": {
+      "semanticId": "renderer.astrocart.color.mapEclipseRiseSetColor",
+      "label": "Astrocartography map eclipse rise set color",
+      "description": "Astrocartography map eclipse rise set color color resolved once for the complete renderer paint.",
+      "tier": "renderer-palette",
+      "scope": "chart",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.color.mapEclipseRiseSetColor; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Review Astrocartography foreground/background contrast after changing this role."
+      ]
+    },
     "--aries-astrocart-map-eclipse-shadow-blur": {
       "semanticId": "renderer.astrocart.metric.mapEclipseShadowBlur",
       "label": "Astrocartography map eclipse shadow blur",
@@ -2851,6 +3021,23 @@
         "max": 40,
         "step": 0.25
       }
+    },
+    "--aries-astrocart-map-eclipse-time-color": {
+      "semanticId": "renderer.astrocart.color.mapEclipseTimeColor",
+      "label": "Astrocartography map eclipse time color",
+      "description": "Astrocartography map eclipse time color color resolved once for the complete renderer paint.",
+      "tier": "renderer-palette",
+      "scope": "chart",
+      "effectiveAuthority": "daemon-style-profile",
+      "editTarget": "daemon style profile renderer.astrocart.color.mapEclipseTimeColor; fallback webapp/frontend/src/lib/chart/astrocart-style.ts",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "inheritanceMode": "profile-overrides-css-fallback",
+      "handoffStatus": "editable",
+      "safetyNotes": [
+        "Review Astrocartography foreground/background contrast after changing this role."
+      ]
     },
     "--aries-astrocart-map-fallback-asc-color": {
       "semanticId": "renderer.astrocart.color.mapFallbackAscColor",

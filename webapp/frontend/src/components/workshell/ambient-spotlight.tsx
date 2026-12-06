@@ -301,7 +301,9 @@ export function AmbientSpotlight({
                       ? t("picker.synastry")
                       : preview.kind === "chart"
                         ? t("palette.kindChart")
-                        : t("palette.kindTime")}
+                        : preview.relocate
+                          ? t("palette.kindRelocate")
+                          : t("palette.kindTime")}
                   </div>
                 )}
               </div>
@@ -393,7 +395,7 @@ export function useAmbientSpotlightTriggers({
       }
       markShiftChord();
       if (
-        !targetAllowsAmbientDigit(event.target) ||
+        !targetAllowsAmbientDigit(event.target, event.key) ||
         event.repeat ||
         event.metaKey ||
         event.ctrlKey ||
@@ -469,9 +471,13 @@ export function useAmbientSpotlightTriggers({
   }, [onOpen, open]);
 }
 
-export function targetAllowsAmbientDigit(target: EventTarget | null): boolean {
+/** Views whose own 0 key resets zoom mark themselves with this attribute. */
+export const ZOOM_KEYS_ATTRIBUTE = "data-aries-zoom-keys";
+
+export function targetAllowsAmbientDigit(target: EventTarget | null, key = ""): boolean {
   const element = target as HTMLElement | null;
   if (!element) return true;
+  if (key === "0" && element.closest(`[${ZOOM_KEYS_ATTRIBUTE}]`)) return false;
   if (
     element.tagName === "INPUT" ||
     element.tagName === "TEXTAREA" ||

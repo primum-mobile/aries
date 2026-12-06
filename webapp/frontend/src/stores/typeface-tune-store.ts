@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Typography panel (Shift+Cmd+D, every build): tracking, word spacing and
-// leading per UI face. Only values moved away from the shipped ones (the
-// globals.css defaults) persist, per face, so changed shipped values apply.
+// leading per UI face. Only a face moved away from its shipped values (the
+// globals.css defaults and per-face baked rules) persists, so changed shipped
+// values apply, and Reset returns the face to them.
 // Testers export them as CSS (lib/typeface-text.ts typefaceTunesCss).
 //
 // Every window applies them: the theme provider (main window and every
@@ -17,6 +18,7 @@ import {
   applyTypefaceTune,
   parseTypefaceTunes,
   serializeTypefaceTunes,
+  shippedTuneForFace,
   tuneForFace,
   withFaceTune,
   type TypefaceTune,
@@ -76,7 +78,7 @@ type TypefaceTuneState = {
 /** Put `face`'s values on the root and record what is now in force. */
 function applyFace(tunes: TypefaceTunes, face: string | null): Partial<TypefaceTuneState> {
   // Custom properties on the root: one style recalc, no React re-render of text.
-  if (typeof document !== "undefined") applyTypefaceTune(document.documentElement, tuneForFace(tunes, face));
+  if (typeof document !== "undefined") applyTypefaceTune(document.documentElement, tuneForFace(tunes, face), shippedTuneForFace(face));
   const { applied, revision } = useTypefaceTuneStore.getState();
   const next = rootSpacing();
   return sameSpacing(applied, next) ? { tunes, face } : { tunes, face, applied: next, revision: revision + 1 };

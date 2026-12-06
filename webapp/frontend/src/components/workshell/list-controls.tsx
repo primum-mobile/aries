@@ -213,7 +213,7 @@ const CALENDAR_BURST_INTERVAL_MS = 70;
 
 export type ListCalendarJumpOptions = { deferLoad?: boolean };
 
-function useCalendarBurst(
+export function useCalendarBurst(
   onJump: (months: number, options?: ListCalendarJumpOptions) => void,
   onJumpSettle: (() => void) | undefined,
   onRelease?: () => void,
@@ -513,6 +513,7 @@ export function ListToggleDrawer<T extends ListToggleDrawerItem>({
   onSelectAll,
   actions = [],
   embedded = false,
+  onItemContextMenu,
 }: {
   label: string;
   items: readonly T[];
@@ -524,6 +525,8 @@ export function ListToggleDrawer<T extends ListToggleDrawerItem>({
   onSelectAll?: () => void;
   actions?: readonly ListToggleDrawerAction[];
   embedded?: boolean;
+  /** Right-click on an item; the caller owns the one menu. */
+  onItemContextMenu?: (item: T) => void;
 }) {
   const activeCount = items.reduce(
     (count, item) => count + (isActive(item) ? 1 : 0),
@@ -575,6 +578,7 @@ export function ListToggleDrawer<T extends ListToggleDrawerItem>({
               variant={active ? "default" : "outline"}
               aria-pressed={active}
               onClick={() => onToggle(item, !active)}
+              onContextMenu={onItemContextMenu ? () => onItemContextMenu(item) : undefined}
               className="h-[var(--aries-control-height-compact)] max-w-44 justify-start gap-[var(--aries-control-gap-compact)] px-[var(--aries-control-padding-x-compact)] text-[length:var(--aries-font-size-small)]"
             >
               {item.glyph ? (

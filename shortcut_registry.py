@@ -1,27 +1,39 @@
 # Copyright (C) 2026 Max Lange
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-import mtexts
+"""Every keyboard shortcut Aries has, in one place.
+
+The daemon manifest serves these rows to the app. The Help pane (Quick Start),
+the Urania walkthrough, the README and doc/aries-help.md are all built from
+them, so a shortcut added here appears everywhere. Run
+`make shortcut-docs` after changing this file; `make check` fails while the
+README, the Quickstart guide or the frontend fallback manifest are out of step.
+
+Row fields:
+  keys       glyph notation shown to the user ("⌘ ⇧ E", "← / →").
+  label      English fallback; the app shows the ``labelKey`` translation.
+  labelKey   frontend locale key for the action.
+  group      Help section id (see HELP_SECTIONS); never shown as text.
+  commandId  only when the manifest dispatcher owns the binding. Rows without
+             one document a handler that lives elsewhere (native menu, a view).
+"""
 
 # Stable arrow IDs shared by sessions, cursor steppers and daemon commands.
-# Keep the historical integer contract so legacy keyboard events also work.
 NAVIGATION_KEYCODES = {'left': 314, 'up': 315, 'right': 316, 'down': 317}
 NAVIGATION_NUMPAD_KEYCODES = {'left': 376, 'up': 377, 'right': 378, 'down': 379}
 
 
-# Central editable registry for active workspace/menu shortcut behavior.
-# Keep legacy mtexts menu labels as fallback, but define custom quick keys,
-# accelerator bindings, and workspace shortcut overrides here.
-
-WORKSPACE_SHORTCUT_OVERRIDES = {
-	# HMLoad still carries the legacy wx Ctrl+L hint. The Tauri/native File
-	# menu binds Open to CmdOrCtrl+O, so publish the live product shortcut.
+# The hint shown beside a sidebar launcher. Only live bindings appear here.
+LAUNCHER_SHORTCUTS = {
+	'new_chart': 'CmdOrCtrl+N',
 	'open_chart': 'CmdOrCtrl+O',
+	'here_and_now': 'CmdOrCtrl+R',
 	'astrocart': 'CmdOrCtrl+A',
+	'search_module': 'CmdOrCtrl+F',
+	'synastry': 'CmdOrCtrl+Y',
 	'transits': 'T',
 	'solar_return': 'R',
 	'lunar_return': 'L',
-	'search_module': 'Ctrl+F',
 	'secondary_chart': 'S',
 	'profections_chart': 'P',
 	'primary_directions': 'D',
@@ -34,379 +46,157 @@ WORKSPACE_SHORTCUT_OVERRIDES = {
 }
 
 
-MAIN_QUICK_SHORTCUTS = (
-	('T', 'transits', 'onTransits'),
-	('R', 'solar_return', 'onQuickSolarRevolution'),
-	('L', 'lunar_return', 'onQuickLunarRevolution'),
-	('S', 'secondary_chart', 'onSecondaryDirs'),
-	('A', 'solar_arc_chart', 'onQuickSolarArc'),
-	('M', 'minor_chart', 'onQuickMinorProgression'),
-	('P', 'profections_chart', 'onProfectionsChart'),
-	('D', 'primary_directions', 'onPrimaryDirs'),
-	('C', 'circumambulation', 'onCircumambulation'),
-	('E', 'eclipses', 'onEclipses'),
-	('Z', 'zodiacal_releasing', 'onZodiacalReleasing'),
-	# The Synodic Cycles retained list is a Tauri-only surface. Keeping its key
-	# in the shared registry publishes the live web command without inventing a
-	# legacy wx table handler.
-	('Q', 'synodic_cycles', None),
-	('X', 'aspect_list', None),
-	# Graphic Ephemeris is a Tauri-only view; the web dispatcher opens it.
-	('G', 'ephemeris', None),
-	('H', 'toggle_houses', 'onToggleHouses'),
+def workspace_shortcut(action_id):
+	return LAUNCHER_SHORTCUTS.get(action_id, '')
+
+
+# Single letters that open a technique or toggle a chart layer. The manifest
+# dispatcher owns these keys. A (key, action_id) pair takes the launcher's
+# label; the layer toggles are full rows.
+CHART_KEYS = (
+	('T', 'transits'),
+	('R', 'solar_return'),
+	('L', 'lunar_return'),
+	('S', 'secondary_chart'),
+	{'keys': 'A', 'label': 'Toggle aspects', 'labelKey': 'help.shortcut.aspects', 'group': 'CHART MODES', 'commandId': 'toggle-aspects'},
+	{'keys': 'M', 'label': 'Toggle minor aspects', 'labelKey': 'help.shortcut.minorAspects', 'group': 'CHART MODES', 'commandId': 'toggle-minor-aspects'},
+	('P', 'profections_chart'),
+	('D', 'primary_directions'),
+	('C', 'circumambulation'),
+	('E', 'eclipses'),
+	('Z', 'zodiacal_releasing'),
+	('Q', 'synodic_cycles'),
+	('X', 'aspect_list'),
+	('G', 'ephemeris'),
+	{'keys': 'H', 'label': 'Toggle houses', 'labelKey': 'help.shortcut.houses', 'group': 'CHART MODES', 'commandId': 'toggle-houses'},
 )
 
 
-# The bare-letter quick keys actually bound on the web skin today. The desktop
-# binds MAIN_QUICK_SHORTCUTS rows with a handler via CHAR_HOOK; Tauri-only rows
-# may deliberately use ``None``. The web skin binds the action ids listed here
-# through the manifest dispatcher. H/toggle_houses is a special options command
-# and is marked live in the manifest directly.
-WEB_BOUND_QUICK_ACTIONS = frozenset({
-	'transits',
-	'solar_return',
-	'lunar_return',
-	'secondary_chart',
-	'solar_arc_chart',
-	'minor_chart',
-	'profections_chart',
-	'primary_directions',
-	'circumambulation',
-	'eclipses',
-	'zodiacal_releasing',
-	'synodic_cycles',
-	'aspect_list',
-	'ephemeris',
-})
-
-
-# The shortcut help overlay's reference rows, read by the web shortcuts
-# overlay. Each group is
-# {'title', 'items': [(keys, action, example|None), ...]}. The key glyphs are
-# KEYBOARD symbols (arrows/shift/option), never astrological Morinus glyphs.
-SHORTCUT_HELP_GROUPS = (
-	{
-		'title': 'TIME STEP',
-		# Direction: shift/option on left/right go FINER (hour < day, minute <
-		# hour); up/down alone go LARGER (a week); shift+up/down jumps to the next
-		# lunar quarter (chart_session._navigate_intrinsically classical phase).
-		'items': (
-			('← / →', 'day in transits / here-and-now charts', None),
-			('⇧ + ← / →', 'step hour', None),
-			('⌥ + ← / →', 'step minute', None),
-			('↑ / ↓', 'step a week', None),
-			('⇧ + ↑ / ↓', 'step to next lunar phase quarter', None),
-		),
-	},
-	{
-		'title': 'CHART MODES',
-		'items': (
-			('R', 'solar revolution', None),
-			('L', 'lunar revolution', None),
-			('S', 'secondary progressions', None),
-			('D', 'primary directions', None),
-			('Z', 'zodiacal releasing', None),
-			('T', 'transits', None),
-			('⌘ F', 'search', None),
-		),
-	},
-	{
-		'title': 'VIEW',
-		'items': (
-			('Tab', 'compare or dashboard', 'dashboard on single charts'),
-			('⇧ Tab', 'dashboard on any chart', None),
-			('Esc', 'close panel / overlay', None),
-			('⇧ ⇧', 'open spotlight', 'double-tap shift'),
-		),
-	},
-)
-
-
-# Former desktop accelerators as display data (chord + label) for the web
-# shortcuts overlay. Each row: (display_chord, label).
-ACCELERATOR_HELP_ROWS = (
-	('⌘ W', 'Close window'),
-	('⌘ F', 'Search'),
-	('⌃ F11', 'Angle at birth'),
-	('⌃ 1', 'Zodiacal releasing'),
-	('⌃ 2', 'Phasis'),
-	('⌃ 3', 'Paranatellonta'),
-	('⌃ 5', 'Fixed-star angle directions'),
-	('F5', 'Misc'),
-	('⌃ 6', 'Eclipses'),
-	('⌃ 8', 'Fixed-star parallels'),
-	('⌘ Y', 'Synastry'),
-	('⌘ ⇧ D', 'Dev panel'),
-	('⌘ ⌥ A', 'Ascensional transits'),
-)
-
-
-# Live Tauri/web shortcuts owned by the manifest dispatcher.
+# Workspace keys the manifest dispatcher owns (? reveals the key-hint bar from
+# its own handler, so it has no commandId).
 TAURI_MANIFEST_SHORTCUT_ROWS = (
-	{
-		'keys': 'N',
-		'label': 'Notes',
-		'labelKey': 'notes.title',
-		'group': 'WORKSPACE',
-		'commandId': 'toggle-notes',
-	},
-	{
-		# The bottom Speculum pane: the editor "toggle panel" key on every platform.
-		'keys': '⌘ J',
-		'label': 'Speculum',
-		'labelKey': 'table.positions',
-		'group': 'WORKSPACE',
-		'commandId': 'toggle-speculum-pane',
-	},
-	{
-		'keys': '⌘ A',
-		'label': 'Astrocartography',
-		'labelKey': 'settings.astrocartography',
-		'group': 'WORKSPACE',
-		'commandId': 'astrocartography',
-	},
-	{
-		'keys': '⌘ ⇧ E',
-		'label': 'Chart Style Lab',
-		'labelKey': 'styleLab.title',
-		'group': 'WORKSPACE',
-		'commandId': 'open-style-lab',
-	},
-	{
-		'keys': '⌥ A',
-		'label': 'In mundo',
-		'labelKey': 'chartmenu.ascensional',
-		'group': 'WORKSPACE',
-		'commandId': 'ascensional-view',
-	},
-	{
-		'keys': '⌥ E',
-		'label': 'Export poster',
-		'labelKey': 'astrolabe.poster.saveTitle',
-		'group': 'WORKSPACE',
-		'commandId': 'export-poster',
-	},
-	{
-		# Same command as Charts > Alternative Charts > Square: flips the active
-		# chart between wheel and square. Option+M types "\u00b5" on macOS, so the
-		# frontend matches the physical key (see manifest-shortcuts.ts).
-		'keys': '⌥ M',
-		'label': 'Square',
-		'group': 'WORKSPACE',
-		'commandId': 'menu.chart.square',
-	},
-	{
-		'keys': '⌘ ⇧ H',
-		'label': 'Cycle house system',
-		'labelKey': 'nativeMenu.cycleHouseSystem',
-		'group': 'WORKSPACE',
-		'commandId': 'quick.options.house:next',
-	},
+	{'keys': '?', 'label': 'Show key hints', 'labelKey': 'help.shortcut.showKeyHints', 'group': 'WORKSPACE'},
+	{'keys': 'I', 'label': 'Toggle Inspector', 'labelKey': 'help.shortcut.inspector', 'group': 'WORKSPACE', 'commandId': 'toggle-inspector'},
+	{'keys': '⌘ E', 'label': 'Edit chart data', 'labelKey': 'help.shortcut.editData', 'group': 'WORKSPACE', 'commandId': 'menu.data'},
+	{'keys': 'N', 'label': 'Notes', 'labelKey': 'notes.title', 'group': 'WORKSPACE', 'commandId': 'toggle-notes'},
+	# The bottom Speculum pane: the editor "toggle panel" key on every platform.
+	{'keys': '⌘ J', 'label': 'Speculum', 'labelKey': 'table.positions', 'group': 'WORKSPACE', 'commandId': 'toggle-speculum-pane'},
+	{'keys': '⌘ A', 'label': 'Astrocartography', 'labelKey': 'settings.astrocartography', 'group': 'WORKSPACE', 'commandId': 'astrocartography'},
+	{'keys': '⇧ E', 'label': 'Events', 'labelKey': 'chartEvents.title', 'group': 'WORKSPACE', 'commandId': 'toggle-events'},
+	# The List glyph in the sidebar corner: the chart tab's last list, or home from it.
+	{'keys': '⇧ L', 'label': 'List', 'labelKey': 'optmenu.list', 'group': 'WORKSPACE', 'commandId': 'toggle-list'},
+	{'keys': '⌘ ⇧ E', 'label': 'Chart Style Lab', 'labelKey': 'styleLab.title', 'group': 'WORKSPACE', 'commandId': 'open-style-lab'},
+	{'keys': '⌥ A', 'label': 'In mundo', 'labelKey': 'chartmenu.ascensional', 'group': 'WORKSPACE', 'commandId': 'ascensional-view'},
+	{'keys': '⌥ E', 'label': 'Export poster', 'labelKey': 'astrolabe.poster.saveTitle', 'group': 'WORKSPACE', 'commandId': 'export-poster'},
+	# Same command as View > Square Chart. Option+M types "µ" on macOS, so the
+	# frontend matches the physical key (see manifest-shortcuts.ts).
+	{'keys': '⌥ M', 'label': 'Square chart', 'labelKey': 'help.shortcut.squareChart', 'group': 'WORKSPACE', 'commandId': 'menu.chart.square'},
+	{'keys': '⌘ ⇧ H', 'label': 'Cycle house system', 'labelKey': 'nativeMenu.cycleHouseSystem', 'group': 'WORKSPACE', 'commandId': 'quick.options.house:next'},
+	{'keys': '⌘ ,', 'label': 'Settings', 'labelKey': 'help.shortcut.settings', 'group': 'WORKSPACE', 'commandId': 'menu.app.settings'},
 )
 
 
-# Live Tauri/web shortcuts whose handlers do not come from the manifest
-# dispatcher. Keep them as display/documentation data only: adding command ids
-# here would register a second handler on top of the retained native/frontend
-# handler. ``labelKey`` is an optional frontend localization key; the daemon
-# also resolves the shared mtexts labels where one already exists.
-TAURI_LIVE_SHORTCUT_ROWS = (
-	{
-		'keys': '^',
-		'label': 'Toggle sidebar',
-		'labelKey': 'toolbar.toggleSidebar',
-		'group': 'WORKSPACE',
-	},
-	{
-		'keys': '⌘ B',
-		'label': 'Toggle sidebar',
-		'labelKey': 'toolbar.toggleSidebar',
-		'group': 'WORKSPACE',
-	},
-	{
-		'keys': '⌘ G',
-		'label': 'Cycle secondary view',
-		'labelKey': 'nativeMenu.cycleSecondaryView',
-		'group': 'WORKSPACE',
-	},
-	{
-		'keys': '⌘ ⇧ A',
-		'label': 'Appearance',
-		'labelKey': 'appearance.title',
-		'group': 'WORKSPACE',
-	},
-	{
-		'keys': '⇧ + ⌥ + ← / →',
-		'label': 'Step by one second',
-		'labelKey': 'help.shortcut.secondStep',
-		'group': 'TIME STEP',
-	},
-	{
-		'keys': '⌥ + ↑ / ↓',
-		'label': 'Step by one month',
-		'labelKey': 'help.shortcut.monthStep',
-		'group': 'TIME STEP',
-	},
-	{
-		'keys': '⇧ + ⌥ + ↑ / ↓',
-		'label': 'Step by one year',
-		'labelKey': 'help.shortcut.yearStep',
-		'group': 'TIME STEP',
-	},
-	{
-		'keys': 'Space',
-		'label': 'Reset Chart',
-		'labelKey': 'help.shortcut.resetInitialChart',
-		'group': 'TIME STEP',
-	},
-	{
-		'keys': 'Esc',
-		'label': 'close panel / overlay',
-		'labelKey': 'help.shortcut.closePanel',
-		'group': 'VIEW',
-	},
-	{
-		'keys': '⇧ ⇧',
-		'label': 'open spotlight',
-		'labelKey': 'help.shortcut.openSpotlight',
-		'group': 'VIEW',
-		'example': 'double-tap shift',
-	},
-	{
-		'keys': '0–9',
-		'label': 'open spotlight',
-		'labelKey': 'help.shortcut.openSpotlightSeeded',
-		'group': 'VIEW',
-		'example': 'enter first digit',
-	},
-)
-
-
-# Hidden Tauri/web bindings. These remain in the canonical manifest so the
-# shortcut dispatcher has one source of truth, but are deliberately omitted
-# from Help and other public shortcut lists.
+# Bound but deliberately left out of Help and every public list.
 TAURI_HIDDEN_SHORTCUT_ROWS = (
-	{
-		'keys': '⌘ ⇧ 0',
-		'commandId': 'toggle-presentation-cursor',
-	},
+	{'keys': '⌘ ⇧ 0', 'commandId': 'toggle-presentation-cursor'},
 )
 
 
-def _shortcut_from_menu_key(menu_key, fallback=''):
-	label = mtexts.menutxts.get(menu_key, '')
-	if '\t' not in label:
-		return fallback
-	return label.split('\t', 1)[1].strip() or fallback
+# Native menu chords the manifest dispatcher also owns, for the page-drawn
+# menu on Windows and in the browser.
+LIVE_ACCELERATOR_ROWS = (
+	{'keys': '⌘ W', 'label': 'Close active document', 'labelKey': 'help.shortcut.closeDocument', 'group': 'WORKSPACE', 'commandId': 'workspace.close-active'},
+	{'keys': '⌘ F', 'label': 'Calendar & Search', 'labelKey': 'sidebar.action.transit-search', 'group': 'WORKSPACE', 'commandId': 'transit-search'},
+	{'keys': '⌘ Y', 'label': 'Synastry', 'labelKey': 'sidebar.action.synastry', 'group': 'WORKSPACE', 'commandId': 'synastry'},
+	{'keys': '⌘ ⇧ R', 'label': 'Relocate chart', 'labelKey': 'help.shortcut.relocate', 'group': 'WORKSPACE', 'commandId': 'relocate'},
+)
 
 
-def workspace_shortcut(action_id, menu_key=None, fallback=''):
-	override = WORKSPACE_SHORTCUT_OVERRIDES.get(action_id)
-	if override is not None:
-		return override
-	if menu_key:
-		return _shortcut_from_menu_key(menu_key, fallback)
-	return fallback
+# Keys whose handlers live in the frontend or the native shell. Listed for Help
+# only: a commandId here would register a second handler.
+TAURI_LIVE_SHORTCUT_ROWS = (
+	{'keys': '^', 'label': 'Toggle sidebar', 'labelKey': 'toolbar.toggleSidebar', 'group': 'WORKSPACE'},
+	{'keys': '⌘ B', 'label': 'Toggle sidebar', 'labelKey': 'toolbar.toggleSidebar', 'group': 'WORKSPACE'},
+	{'keys': '⌘ G', 'label': 'Cycle secondary view', 'labelKey': 'nativeMenu.cycleSecondaryView', 'group': 'WORKSPACE'},
+	{'keys': '⌘ ⇧ A', 'label': 'Appearance', 'labelKey': 'appearance.title', 'group': 'WORKSPACE'},
+	# Transit and here-and-now stepping (engine/cursor_steppers.py).
+	{'keys': '← / →', 'label': 'Go back or forward in time. One day at a time in transit charts.', 'labelKey': 'help.shortcut.contextualStep', 'group': 'TIME STEP'},
+	{'keys': '⇧ + ← / →', 'label': 'Go back or forward one hour', 'labelKey': 'help.shortcut.finerStep', 'group': 'TIME STEP'},
+	{'keys': '⌥ + ← / →', 'label': 'Go back or forward one minute', 'labelKey': 'help.shortcut.finestStep', 'group': 'TIME STEP'},
+	{'keys': '⇧ + ⌥ + ← / →', 'label': 'Go back or forward one second', 'labelKey': 'help.shortcut.secondStep', 'group': 'TIME STEP'},
+	{'keys': '↑ / ↓', 'label': 'In transit charts, go forward (↑) or back (↓) one week.', 'labelKey': 'help.shortcut.weekOrListStep', 'group': 'TIME STEP'},
+	{'keys': '⇧ + ↑ / ↓', 'label': 'Jump to the next (↑) or previous (↓) new, half, or full moon', 'labelKey': 'help.shortcut.lunarQuarter', 'group': 'TIME STEP'},
+	{'keys': '⌥ + ↑ / ↓', 'label': 'Go back or forward one month', 'labelKey': 'help.shortcut.monthStep', 'group': 'TIME STEP'},
+	{'keys': '⇧ + ⌥ + ↑ / ↓', 'label': 'Go back or forward one year', 'labelKey': 'help.shortcut.yearStep', 'group': 'TIME STEP'},
+	{'keys': 'Space', 'label': 'Reset Chart', 'labelKey': 'help.shortcut.resetInitialChart', 'group': 'TIME STEP'},
+	{'keys': 'Tab', 'label': 'Toggle the dashboard on a single zodiacal chart. In a comparison, switch between combined and single views.', 'labelKey': 'help.shortcut.toggleComparisonOrDashboard', 'group': 'VIEW'},
+	{'keys': '⇧ Tab', 'label': 'Toggle the dashboard on any chart that has one: biwheels, composites and single charts.', 'labelKey': 'help.shortcut.dashboardAnyChart', 'group': 'VIEW'},
+	{'keys': 'Esc', 'label': 'Close panel or overlay', 'labelKey': 'help.shortcut.closePanel', 'group': 'VIEW'},
+	{'keys': '⇧ ⇧', 'label': 'Open Spotlight', 'labelKey': 'help.shortcut.openSpotlight', 'group': 'VIEW'},
+	{'keys': '0–9', 'label': 'Open Spotlight with the digit you type', 'labelKey': 'help.shortcut.openSpotlightSeeded', 'group': 'VIEW'},
+)
 
 
-_SAFE_MODIFIERS = ('Cmd', 'Ctrl', 'Alt', 'Meta', 'Option')
-_ALLOWED_SHIFT_MENU_ACCELERATORS = {
-	(frozenset(('ctrl', 'shift')), 'A'),
-	(frozenset(('cmd', 'shift')), 'A'),
-	(frozenset(('ctrl', 'shift')), 'D'),
-	(frozenset(('cmd', 'shift')), 'D'),
-}
+# Keys that work only in one chart kind, view or pane. Each group is its own
+# Help section; the same keys may appear in several groups.
+VIEW_SHORTCUT_ROWS = (
+	# engine/cursor_steppers.py ProgressionStepper
+	{'keys': '← / →', 'label': 'Go back or forward one month', 'labelKey': 'help.shortcut.monthStep', 'group': 'PROGRESSIONS'},
+	{'keys': '⇧ + ← / →', 'label': 'Go back or forward one week', 'labelKey': 'help.shortcut.weekStep', 'group': 'PROGRESSIONS'},
+	{'keys': '⌥ + ← / →', 'label': 'Go back or forward one day', 'labelKey': 'help.shortcut.dayStep', 'group': 'PROGRESSIONS'},
+	{'keys': '↑ / ↓', 'label': 'Go back or forward one year', 'labelKey': 'help.shortcut.yearStep', 'group': 'PROGRESSIONS'},
+	# ProfectionStepper
+	{'keys': '← / →', 'label': 'Go back or forward one year', 'labelKey': 'help.shortcut.yearStep', 'group': 'PROFECTIONS'},
+	{'keys': '⇧ + ← / →', 'label': 'Go back or forward one month', 'labelKey': 'help.shortcut.monthStep', 'group': 'PROFECTIONS'},
+	{'keys': '⌥ + ← / →', 'label': 'Go back or forward one day', 'labelKey': 'help.shortcut.dayStep', 'group': 'PROFECTIONS'},
+	{'keys': '↑ / ↓', 'label': 'Go to the solar return that begins the profection year', 'labelKey': 'help.shortcut.profectionYearStart', 'group': 'PROFECTIONS'},
+	# SolarRevolutionStepper
+	{'keys': '← / →', 'label': 'Go back or forward one year', 'labelKey': 'help.shortcut.yearStep', 'group': 'SOLAR_RETURNS'},
+	{'keys': '⇧ + ← / →', 'label': 'Move the Sun back or forward 30°', 'labelKey': 'help.shortcut.sunThirtyDegrees', 'group': 'SOLAR_RETURNS'},
+	{'keys': '⌥ + ← / →', 'label': 'Move the Sun back or forward 1°', 'labelKey': 'help.shortcut.sunOneDegree', 'group': 'SOLAR_RETURNS'},
+	# Transits (any event chart) in mundo: Ascensional Transits cadence
+	# (workspace_service._navigate_ascensional_key). Up and down keep the
+	# transit steps.
+	{'keys': '← / →', 'label': 'Go back or forward one degree of MDO', 'labelKey': 'help.shortcut.mdoDegreeStep', 'group': 'IN_MUNDO_TRANSITS'},
+	{'keys': '⇧ + ← / →', 'label': 'Go back or forward one minute', 'labelKey': 'help.shortcut.finestStep', 'group': 'IN_MUNDO_TRANSITS'},
+	{'keys': '⌥ + ← / →', 'label': 'Go back or forward one second', 'labelKey': 'help.shortcut.secondStep', 'group': 'IN_MUNDO_TRANSITS'},
+	# CycleRevolutionStepper
+	{'keys': '← / →', 'label': 'Go to the previous or next return', 'labelKey': 'help.shortcut.returnStep', 'group': 'RETURNS'},
+	{'keys': '⇧ + ← / →', 'label': 'In planetary returns, go to the previous or next phase with the Sun', 'labelKey': 'help.shortcut.synodicPhaseStep', 'group': 'RETURNS'},
+	# lib/chart/pd-list-navigation.ts
+	{'keys': '← / →', 'label': 'Go back or forward one year', 'labelKey': 'help.shortcut.yearStep', 'group': 'DIRECTIONS_LIST'},
+	{'keys': '⇧ + ← / →', 'label': 'Go back or forward one month', 'labelKey': 'help.shortcut.monthStep', 'group': 'DIRECTIONS_LIST'},
+	{'keys': '⌥ + ← / →', 'label': 'Go back or forward one week', 'labelKey': 'help.shortcut.weekStep', 'group': 'DIRECTIONS_LIST'},
+	# astrolabe-view.tsx: the arrows move the directed arc unless the
+	# Astrolabe follows chart time.
+	{'keys': 'Tab', 'label': 'Show the next projection', 'labelKey': 'help.shortcut.nextProjection', 'group': 'ASTROLABE'},
+	{'keys': '← / →', 'label': 'Move the directed arc one year', 'labelKey': 'help.shortcut.arcYear', 'group': 'ASTROLABE'},
+	{'keys': '⇧ + ← / →', 'label': 'Move the directed arc one month', 'labelKey': 'help.shortcut.arcMonth', 'group': 'ASTROLABE'},
+	{'keys': '⌥ + ← / →', 'label': 'Move the directed arc one week', 'labelKey': 'help.shortcut.arcWeek', 'group': 'ASTROLABE'},
+	{'keys': '↑ / ↓', 'label': 'Jump to the next (↑) or previous (↓) direction', 'labelKey': 'help.shortcut.nextDirection', 'group': 'ASTROLABE'},
+	{'keys': 'Space', 'label': 'Return the arc to the radix', 'labelKey': 'help.shortcut.arcToRadix', 'group': 'ASTROLABE'},
+	{'keys': '+ / −', 'label': 'Zoom in or out', 'labelKey': 'help.shortcut.zoom', 'group': 'ASTROLABE'},
+	# graph-ephemeris-view.tsx and lib/chart/ephemeris-camera.ts
+	{'keys': '← / →', 'label': 'Go back or forward one month', 'labelKey': 'help.shortcut.monthStep', 'group': 'GRAPHIC_EPHEMERIS'},
+	{'keys': '⇧ + ← / →', 'label': 'Go back or forward one day', 'labelKey': 'help.shortcut.dayStep', 'group': 'GRAPHIC_EPHEMERIS'},
+	{'keys': '↑ / ↓', 'label': 'Go back or forward one year', 'labelKey': 'help.shortcut.yearStep', 'group': 'GRAPHIC_EPHEMERIS'},
+	{'keys': 'Space', 'label': 'Return to the opening view', 'labelKey': 'help.shortcut.openingView', 'group': 'GRAPHIC_EPHEMERIS'},
+	{'keys': 'Tab', 'label': 'Show or hide the radix', 'labelKey': 'help.shortcut.radixLayer', 'group': 'GRAPHIC_EPHEMERIS'},
+	{'keys': '+ / −', 'label': 'Zoom in or out', 'labelKey': 'help.shortcut.zoom', 'group': 'GRAPHIC_EPHEMERIS'},
+	{'keys': '0', 'label': 'Reset zoom', 'labelKey': 'help.shortcut.resetZoom', 'group': 'GRAPHIC_EPHEMERIS'},
+	{'keys': 'Esc', 'label': 'Clear the selection', 'labelKey': 'help.shortcut.clearSelection', 'group': 'GRAPHIC_EPHEMERIS'},
+	# chart-events-panel.tsx
+	{'keys': 'Enter', 'label': 'Open the event', 'labelKey': 'help.shortcut.openEvent', 'group': 'EVENTS'},
+	{'keys': '⇧ + ↑ / ↓', 'label': 'Extend the selection', 'labelKey': 'help.shortcut.extendSelection', 'group': 'EVENTS'},
+	{'keys': '⌘ A', 'label': 'Select all', 'labelKey': 'help.shortcut.selectAll', 'group': 'EVENTS'},
+	{'keys': '⌘ C', 'label': 'Copy the selected events', 'labelKey': 'help.shortcut.copyEvents', 'group': 'EVENTS'},
+	{'keys': '⌘ V', 'label': 'Paste events', 'labelKey': 'help.shortcut.pasteEvents', 'group': 'EVENTS'},
+	{'keys': '⌫', 'label': 'Delete the selected events', 'labelKey': 'help.shortcut.deleteEvents', 'group': 'EVENTS'},
+	{'keys': 'Esc', 'label': 'Clear the selection', 'labelKey': 'help.shortcut.clearSelection', 'group': 'EVENTS'},
+	# system-chart-picker.tsx and collection-tree.tsx
+	{'keys': 'Enter', 'label': 'Open the selected chart. Two selected charts open together.', 'labelKey': 'help.shortcut.openCharts', 'group': 'CHART_PICKER'},
+	{'keys': '⌫', 'label': 'Delete the selected charts', 'labelKey': 'help.shortcut.deleteCharts', 'group': 'CHART_PICKER'},
+	{'keys': 'F2', 'label': 'Rename the selected collection', 'labelKey': 'help.shortcut.renameCollection', 'group': 'CHART_PICKER'},
+)
 
-
-def _shortcut_signature(shortcut):
-	if not shortcut:
-		return None
-	aliases = {
-		'command': 'cmd',
-		'control': 'ctrl',
-		'option': 'alt',
-	}
-	parts = [p.strip() for p in shortcut.split('+') if p.strip()]
-	if not parts:
-		return None
-	key = parts[-1].upper()
-	modifiers = frozenset(aliases.get(p.lower(), p.lower()) for p in parts[:-1])
-	return (modifiers, key)
-
-
-def _is_allowed_shift_menu_accelerator(shortcut):
-	return _shortcut_signature(shortcut) in _ALLOWED_SHIFT_MENU_ACCELERATORS
-
-
-def _is_text_conflicting_shortcut(shortcut):
-	"""True for shortcuts that conflict with typing in a text widget.
-
-	Conflicting (must NOT be registered as wx menu accelerators — they would
-	create an OS-level NSMenuItem keyEquivalent on macOS that fires regardless
-	of focus and steals the keystroke from the focused text widget):
-	  - bare single letter: 'L', 'T', 'R'
-
-	Safe (OK to keep `\\t` form so they dispatch as real accelerators):
-	  - Cmd / Ctrl / Alt / Option / Meta combos: 'Cmd+S', 'Ctrl+1'.
-	  - Function keys without Shift: 'F5'.
-
-	Aries dispatches conflicting shortcuts through EVT_CHAR_HOOK +
-	`keyboard_layers.handle_main_key_event`, which the text-input focus filter
-	in `morin.onCharHook` respects.
-	"""
-	signature = _shortcut_signature(shortcut)
-	if signature is None:
-		return False
-	modifiers, key = signature
-	# F-keys: never typed by users in a text widget — safe as accelerators.
-	if len(key) >= 2 and key[0].upper() == 'F' and key[1:].isdigit():
-		return False
-	# Any non-Shift modifier present → real accelerator, not a conflict.
-	if modifiers.intersection(m.lower() for m in _SAFE_MODIFIERS):
-		return False
-	# Bare letter — treat as typing.
-	if len(key) == 1 and key.isalpha():
-		return True
-	return False
-
-
-def _has_shift_modifier(shortcut):
-	if not shortcut:
-		return False
-	parts = [p.strip().lower() for p in shortcut.split('+')]
-	return 'shift' in parts[:-1]
-
-
-def text_safe_menu_label(label):
-	"""Return a wx menu label that cannot steal normal text input.
-
-	wx treats text after a tab in a menu label as a native accelerator. Bare
-	letters are normal typing, so show them as inert hints instead of
-	registering them with the OS menu system. Shift-only shortcuts are retired
-	from menus.
-	"""
-	if not isinstance(label, str) or '\t' not in label:
-		return label
-	text, shortcut = label.split('\t', 1)
-	shortcut = shortcut.strip()
-	if _has_shift_modifier(shortcut) and not _is_allowed_shift_menu_accelerator(shortcut):
-		return text
-	if not _is_text_conflicting_shortcut(shortcut):
-		return label
-	if not shortcut:
-		return text
-	return '%s    (%s)' % (text, shortcut)
-
-
-def menu_label_without_accelerator(label):
-	if not isinstance(label, str) or '\t' not in label:
-		return label
-	return label.split('\t', 1)[0]
-
-
-def sanitize_menu_texts(labels):
-	"""Rewrite typeable menu accelerators in a mutable label dictionary."""
-	if not isinstance(labels, dict):
-		return
-	for key, label in list(labels.items()):
-		labels[key] = text_safe_menu_label(label)
+VIEW_GROUPS = frozenset(row['group'] for row in VIEW_SHORTCUT_ROWS)

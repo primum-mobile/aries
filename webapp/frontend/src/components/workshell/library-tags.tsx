@@ -7,6 +7,7 @@ import * as React from "react";
 import { Popover } from "@base-ui/react/popover";
 import { Plus, Tag as TagIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup,
   DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useT } from "@/lib/i18n/i18n";
@@ -111,14 +112,41 @@ export function TagFilterDrawer({ rows, value, onChange, onNewTag, newTagDisable
     ...rankedTags(catalog, counts).map((tag) => ({ id: tag.id, label: tag.name, marker: String(counts[tag.id] ?? 0) })),
     { id: UNTAGGED, label: t("chartEvents.untagged"), marker: String(untaggedCount) },
   ], [catalog, counts, untaggedCount, t]);
+  // One menu for the drawer, given the tag that was right-clicked.
+  const [menuTagId, setMenuTagId] = React.useState<string | null>(null);
+  const [pending, setPending] = React.useState(false);
+  const [error, setError] = React.useState(false);
+  // Deleting removes the tag from every chart and event, as the Events pane's Delete tag does.
+  const deleteTag = async (tagId: string) => {
+    if (pending) return;
+    setPending(true); setError(false);
+    try {
+      await useChartEventsStore.getState().changeTag("", tagId);
+      if (value.tagIds.includes(tagId)) onChange({ ...value, tagIds: value.tagIds.filter((id) => id !== tagId) });
+    } catch (err) {
+      console.error("[library-tags-delete]", err);
+      setError(true);
+    } finally { setPending(false); }
+  };
   return <>
+    <ContextMenu onOpenChange={(open) => { if (!open) setMenuTagId(null); }}>
+    <ContextMenuTrigger render={<div onContextMenu={(event) => {
+      if (!(event.target as HTMLElement).closest("button[aria-pressed]")) setMenuTagId(null);
+    }} />}>
     <ListToggleDrawer label={t("chartEvents.tags")} items={items}
+      onItemContextMenu={(item) => setMenuTagId(item.id === UNTAGGED ? null : String(item.id))}
       isActive={(item) => item.id === UNTAGGED ? value.untagged : value.tagIds.includes(item.id)}
       onToggle={(item, active) => onChange(item.id === UNTAGGED
         ? { ...value, tagIds: [], untagged: active }
         : { ...value, untagged: false, tagIds: active ? [...value.tagIds, item.id] : value.tagIds.filter((id) => id !== item.id) })}
       actions={[{ id: "new-tag", label: t("picker.newTagMenu"), icon: <Plus className="size-[var(--aries-control-icon-size)]" />,
         onClick: onNewTag, disabled: newTagDisabled }]} />
+    </ContextMenuTrigger>
+    {menuTagId ? <ContextMenuContent>
+      <ContextMenuItem disabled={pending} onClick={() => void deleteTag(menuTagId)}>{t("chartEvents.deleteTag")}</ContextMenuItem>
+    </ContextMenuContent> : null}
+    </ContextMenu>
+    {error ? <div role="alert" className="text-[length:var(--aries-font-size-small)] text-destructive">{t("chartEvents.tagError")}</div> : null}
     {value.tagIds.length > 1 ? <div className="pb-[var(--aries-pane-header-padding-y)]">
       <ListSegmentedControl label={t("chartEvents.match")}
         options={[{ value: "any", label: t("chartEvents.any") }, { value: "all", label: t("chartEvents.all") }]}

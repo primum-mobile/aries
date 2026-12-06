@@ -206,8 +206,15 @@ def swe_houses(tjd_ut, geolat, geolon, hsys):
 	return 0, (), ()
 
 
-def _signed_fixstar_ret(ret):
-	"""The extension returns ERR (-1) as an unsigned 32-bit value."""
+def signed_swe_ret(ret):
+	"""Return a Swiss return code as a signed 32-bit int.
+
+	The extension builds int return codes with the format "l", so ERR (-1)
+	arrives as 4294967295 and -2 (no rise or set) as 4294967294. Every caller
+	that tests a Swiss return code for failure reads it through this helper.
+	A nested 1-tuple is unwrapped first. None stays None.
+	"""
+	ret = _unwrap_1tuple(ret)
 	if isinstance(ret, int) and ret >= 2 ** 31:
 		return ret - 2 ** 32
 	return ret
@@ -253,7 +260,7 @@ def _fixstar_number_query(star):
 
 def _fixstar_call(name, star, *args):
 	r = _raw_swe_call(name, star, *args)
-	ret = _signed_fixstar_ret(_unwrap_1tuple(r[0])) if isinstance(r, tuple) and r else 0
+	ret = signed_swe_ret(_unwrap_1tuple(r[0])) if isinstance(r, tuple) and r else 0
 	if isinstance(ret, int) and ret < 0:
 		number = _fixstar_number_query(star)
 		if number is not None:
@@ -265,7 +272,7 @@ def swe_fixstar(star, tjd, iflag):
 	"""Return (ret, xx[0..5], serr) with `ret` and `serr` unwrapped."""
 	r = _fixstar_call("swe_fixstar", star, tjd, iflag)
 	if isinstance(r, tuple) and len(r) >= 3:
-		return _signed_fixstar_ret(_unwrap_1tuple(r[0])), r[1], _unwrap_1tuple(r[2])
+		return signed_swe_ret(_unwrap_1tuple(r[0])), r[1], _unwrap_1tuple(r[2])
 	return 0, (), ""
 
 
@@ -276,7 +283,7 @@ def swe_fixstar_ut(star, tjd_ut, iflag):
 	"""
 	r = _fixstar_call("swe_fixstar_ut", star, tjd_ut, iflag)
 	if isinstance(r, tuple) and len(r) >= 4:
-		ret = _signed_fixstar_ret(_unwrap_1tuple(r[0]))
+		ret = signed_swe_ret(_unwrap_1tuple(r[0]))
 		name = r[1]
 		xx = r[2]
 		serr = _unwrap_1tuple(r[3])
@@ -291,7 +298,7 @@ def swe_fixstar_mag(star):
 	"""
 	r = _fixstar_call("swe_fixstar_mag", star)
 	if isinstance(r, tuple) and len(r) >= 4:
-		ret = _signed_fixstar_ret(_unwrap_1tuple(r[0]))
+		ret = signed_swe_ret(_unwrap_1tuple(r[0]))
 		name = r[1]
 		mag = r[2]
 		serr = _unwrap_1tuple(r[3])

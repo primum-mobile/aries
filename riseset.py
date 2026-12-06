@@ -69,7 +69,10 @@ class RiseSet:
                         SWISS_KIND[key] | astrology.SE_BIT_DISC_CENTER | astrology.SE_BIT_NO_REFRACTION,
                         self.lon, self.lat, float(self.alt), 0.0, 0.0
                     )
-                    if ret >= 0:
+                    # Read the code signed: no rise or set is -2, which the
+                    # extension hands over as 4294967294.
+                    ret = astrology.signed_swe_ret(ret)
+                    if ret is not None and ret >= 0:
                         # 표준시 ‘같은 날’을 우선 반영
                         y, m, d, _ = astrology.swe_revjul(tut + self.tz_offs_days, self.calflag)
                         if (y == lyear and m == lmonth and d == lday):

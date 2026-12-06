@@ -2741,6 +2741,7 @@ def render_astrocart_pdf_bytes(
     client_name: str = "",
     chart_date: str = "",
     subtitle: str = "",
+    eclipse_caption: str = "",
     localized_labels: Mapping[str, Any] | None = None,
     selection_summary: str = "",
     selection: Mapping[str, Any] | AstrocartPdfSelection | None = None,
@@ -2797,6 +2798,7 @@ def render_astrocart_pdf_bytes(
                     for value in (
                         str(subtitle or "").strip(),
                         str(chart_date or "").strip(),
+                        str(eclipse_caption or "").strip(),
                     )
                     if value
                 ),

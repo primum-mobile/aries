@@ -531,9 +531,10 @@ class Options:
 		self.ascensional_precession_defaults = {}
 		self.def_dignitylabelcolors = self.dignitylabelcolors = False
 		self.def_showfixstars = self.showfixstars = 0
-		# Swiss Ephemeris's Schaefer visibility model is the best-supported
-		# general-purpose default. Existing saved preferences still override it.
-		self.def_phasismode = self.phasismode = self.PHASIS_MODE_SIMPLE_SWEP
+		# Hellenistic is the default for new profiles,
+		# as the factory file Res/Opts/appearance2.opt ships it. Existing saved
+		# preferences still override it.
+		self.def_phasismode = self.phasismode = self.PHASIS_MODE_HELLENISTIC
 		self.def_showcazimi = self.showcazimi = True
 		self.def_cazimimode = self.cazimimode = self.CAZIMI_MODE_HELLENISTIC
 		self.def_synodicmode = self.synodicmode = self.SYNODIC_MODE_ALL
@@ -565,6 +566,10 @@ class Options:
 		self.def_astrocart_show_house_lines = self.astrocart_show_house_lines = False
 		self.def_astrocart_show_zodiac_lines = self.astrocart_show_zodiac_lines = False
 		self.def_astrocart_show_country_labels = self.astrocart_show_country_labels = False
+		# Eclipse time curves, sunrise/sunset loops, contacts, sub-solar point,
+		# umbral outlines and graticule on the map. Display-only; settings.json
+		# only (no legacy .opt slot).
+		self.def_astrocart_show_eclipse_details = self.astrocart_show_eclipse_details = True
 		self.def_astrocart_terrain_relief = self.astrocart_terrain_relief = False
 		self.def_showfixstarsnodes = self.showfixstarsnodes = False
 		self.def_showfixstarshcs = self.showfixstarshcs = False
@@ -577,7 +582,9 @@ class Options:
 		self.def_netbook = self.netbook = False
 
 		#AppearanceII
-		self.speculums = [[True, True, True, True, False, False, False, False, False, False, False, False, False, False, True, True], [True, True, True, True, False, False, False, False, False, False, False, False, True, True]]
+		self.speculums = [[True, True, True, True, False, False, False, False, False, False, False, False, False, False, True, True], [True, True, True, True, False, False, False, False, False, False, False, False, True, True, False]]
+		# Regio/Camp index 14 is DH, the Placidian hourly distance
+		# (speculum_schema.REGIO_HOURLY_DISTANCE_IDX), after the 14 Morinus fields.
 		self.def_speculums = copy.deepcopy(self.speculums)
 # ########################################
 # Roberto change - V 7.1.0
@@ -1133,6 +1140,9 @@ class Options:
 		self.def_search_significator_motion = self.search_significator_motion
 		self.search_lunation_orb = 3.0
 		self.def_search_lunation_orb = self.search_lunation_orb
+		# Lunation and eclipse contacts to the chart's points (off in the Transit Calendar).
+		self.search_lunation_contacts = True
+		self.def_search_lunation_contacts = self.search_lunation_contacts
 		self.search_moon_phase = ''
 		self.def_search_moon_phase = self.search_moon_phase
 		self.search_from = ()
@@ -1151,6 +1161,24 @@ class Options:
 		self.def_search_lifetime_years = self.search_lifetime_years
 		self.search_has_saved_state = False
 		self.def_search_has_saved_state = self.search_has_saved_state
+		# The two parts of the Search Ingress/Synodic filter.
+		self.search_sign_change_ingresses = True
+		self.def_search_sign_change_ingresses = self.search_sign_change_ingresses
+		self.search_sign_change_synodic = True
+		self.def_search_sign_change_synodic = self.search_sign_change_synodic
+		# What the Search pane's Transit Calendar button lists.
+		self.search_calendar_aspects = True
+		self.def_search_calendar_aspects = self.search_calendar_aspects
+		self.search_calendar_ingresses = True
+		self.def_search_calendar_ingresses = self.search_calendar_ingresses
+		self.search_calendar_synodic = True
+		self.def_search_calendar_synodic = self.search_calendar_synodic
+		self.search_calendar_lunations = True
+		self.def_search_calendar_lunations = self.search_calendar_lunations
+		self.search_calendar_eclipses = True
+		self.def_search_calendar_eclipses = self.search_calendar_eclipses
+		self.search_calendar_heliacal = False
+		self.def_search_calendar_heliacal = self.search_calendar_heliacal
 		self.startupchart = ''
 		self.def_startupchart = self.startupchart
 		self.restore_open_charts = False
@@ -1170,7 +1198,7 @@ class Options:
 		# Sidebar launchers the user hid, per section title (canonical action ids).
 		# Display-only; settings.json only (no legacy .opt slot).
 		# Shipped hidden launchers; Edit Sidebar lists them for re-enabling.
-		self.workspace_sidebar_hidden_actions = {'Research': ['triplicity_directions']}
+		self.workspace_sidebar_hidden_actions = {'Research': ['triplicity_directions'], 'Tables': ['zodpars']}
 		self.def_workspace_sidebar_hidden_actions = copy.deepcopy(self.workspace_sidebar_hidden_actions)
 		self.workspace_sidebar_collapsed_sections = []
 		self.def_workspace_sidebar_collapsed_sections = self.workspace_sidebar_collapsed_sections[:]
@@ -2297,6 +2325,7 @@ class Options:
 		self.astrocart_show_house_lines = self.def_astrocart_show_house_lines
 		self.astrocart_show_zodiac_lines = self.def_astrocart_show_zodiac_lines
 		self.astrocart_show_country_labels = self.def_astrocart_show_country_labels
+		self.astrocart_show_eclipse_details = self.def_astrocart_show_eclipse_details
 		self.astrocart_terrain_relief = self.def_astrocart_terrain_relief
 		self.showfixstarsnodes = self.def_showfixstarsnodes
 		self.showfixstarshcs = self.def_showfixstarshcs
@@ -2608,6 +2637,7 @@ class Options:
 		self.search_promittor_motion = self.def_search_promittor_motion
 		self.search_significator_motion = self.def_search_significator_motion
 		self.search_lunation_orb = self.def_search_lunation_orb
+		self.search_lunation_contacts = self.def_search_lunation_contacts
 		self.search_moon_phase = self.def_search_moon_phase
 		self.search_from = self.def_search_from
 		self.search_to = self.def_search_to
@@ -2617,6 +2647,14 @@ class Options:
 		self.search_default_range_months = self.def_search_default_range_months
 		self.search_lifetime_years = self.def_search_lifetime_years
 		self.search_has_saved_state = self.def_search_has_saved_state
+		self.search_sign_change_ingresses = self.def_search_sign_change_ingresses
+		self.search_sign_change_synodic = self.def_search_sign_change_synodic
+		self.search_calendar_aspects = self.def_search_calendar_aspects
+		self.search_calendar_ingresses = self.def_search_calendar_ingresses
+		self.search_calendar_synodic = self.def_search_calendar_synodic
+		self.search_calendar_lunations = self.def_search_calendar_lunations
+		self.search_calendar_eclipses = self.def_search_calendar_eclipses
+		self.search_calendar_heliacal = self.def_search_calendar_heliacal
 		self.startupchart = self.def_startupchart
 		self.restore_open_charts = self.def_restore_open_charts
 		self.restore_open_chart_refs = self.def_restore_open_chart_refs[:]
@@ -2673,6 +2711,7 @@ class Options:
 		self._legacy_hashes = on_disk
 		self._upgrade_midnight_body_colors()
 		self._normalize_fortune_formula()
+		self._normalize_lots()
 		fixed_star_orbs.sync(self)
 		try:
 			self._persist_settings()
@@ -2785,6 +2824,16 @@ class Options:
 		self.astrolabe_preferences = self._normalize_astrolabe_preferences(self.astrolabe_preferences)
 		self.sidebar_list_preferences = self._normalize_sidebar_list_preferences(self.sidebar_list_preferences)
 		self.user_panel_presets = self._normalize_user_panel_presets(self.user_panel_presets)
+		self._normalize_lots()
+
+	def _normalize_lots(self):
+		"""Lots in the current form, whatever form they were stored in."""
+		import lot_files
+		try:
+			self.arabicparts = lot_files.read(self.arabicparts)
+		except (TypeError, ValueError, IndexError, KeyError):
+			logging.getLogger(__name__).exception('unreadable lots; using the shipped lots')
+			self.arabicparts = copy.deepcopy(self.def_arabicparts)
 
 	def _persist_settings(self):
 		"""Write changed legacy files, then settings.json. Raises OSError."""

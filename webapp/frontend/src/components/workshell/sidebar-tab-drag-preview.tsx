@@ -13,13 +13,28 @@ export function captureSidebarTabDragPreview(source: HTMLElement): HTMLElement {
 
   // The overlay lives outside the sidebar. Freeze its inherited styles and
   // hover state so the actual tab, including its ellipsis, travels unchanged.
-  originals.forEach((element, index) => {
-    const style = window.getComputedStyle(element);
-    const target = copies[index];
-    for (let propertyIndex = 0; propertyIndex < style.length; propertyIndex++) {
-      const property = style.item(propertyIndex);
-      target.style.setProperty(property, style.getPropertyValue(property));
+  // The app defines well over a thousand custom properties, so a computed style
+  // lists over two thousand entries. Walking that list for every element held up
+  // the first ghost frame (WebKit: ~300 ms for a 12-element row). The list is
+  // read once: the custom properties the sidebar sets differently from the page
+  // go onto the copy's root and inherit into its children; every element gets
+  // the standard properties by name.
+  const rootStyle = window.getComputedStyle(source);
+  const pageStyle = window.getComputedStyle(document.documentElement);
+  const standard: string[] = [];
+  for (let propertyIndex = 0; propertyIndex < rootStyle.length; propertyIndex++) {
+    const property = rootStyle.item(propertyIndex);
+    if (!property.startsWith("--")) {
+      standard.push(property);
+      continue;
     }
+    const value = rootStyle.getPropertyValue(property);
+    if (value !== pageStyle.getPropertyValue(property)) copy.style.setProperty(property, value);
+  }
+  originals.forEach((element, index) => {
+    const style = index === 0 ? rootStyle : window.getComputedStyle(element);
+    const target = copies[index];
+    for (const property of standard) target.style.setProperty(property, style.getPropertyValue(property));
     target.style.transition = "none";
     target.style.animation = "none";
     // A copy under the pointer must never take the hit tests that find the drop target.
@@ -60,6 +75,43 @@ export function DragActionLabel({ label, x, y }: { label: string; x: number; y: 
   );
 }
 const DRAG_LABEL_GAP_PX = 16;
+
+/** Dropped on the chart, a ghost unfolds over it: it grows a little past its own size around the
+ * pointer and fades out, as the chart it becomes opens beneath (tab ghost and event ghost alike). */
+const CHART_DROP_UNFOLD_SCALE = 1.25;
+const CHART_DROP_UNFOLD_MS = 340;
+const CHART_DROP_UNFOLD_EASE = "cubic-bezier(0.2, 0.8, 0.2, 1)";
+
+/** Runs the unfold on `element` from the transform it has now (its drop-target shrink). */
+export function unfoldOverChart(element: HTMLElement): Animation {
+  const from = window.getComputedStyle(element).transform;
+  return element.animate([
+    { transform: from === "none" ? "scale(1)" : from, opacity: 1 },
+    { transform: `scale(${CHART_DROP_UNFOLD_SCALE})`, opacity: 0 },
+  ], { duration: CHART_DROP_UNFOLD_MS, easing: CHART_DROP_UNFOLD_EASE, fill: "forwards" });
+}
+
+/**
+ * A chart tab dropped on the chart: the drag overlay goes at once, so a copy of its ghost,
+ * left where it was, unfolds over the chart.
+ */
+export function unfoldSidebarTabGhost() {
+  const ghost = document.querySelector<HTMLElement>(`[${GHOST_ATTR}]`);
+  const host = ghost?.parentElement;
+  if (!ghost || !host) return;
+  const box = host.getBoundingClientRect();
+  const frame = document.createElement("div");
+  Object.assign(frame.style, { position: "fixed", left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`,
+    height: `${box.height}px`, margin: "0", zIndex: "2147483000", pointerEvents: "none" });
+  frame.setAttribute("aria-hidden", "true");
+  const copy = ghost.cloneNode(true) as HTMLElement;
+  copy.removeAttribute(GHOST_ATTR);
+  copy.style.transition = "none";
+  copy.style.transform = window.getComputedStyle(ghost).transform;
+  frame.appendChild(copy);
+  document.body.appendChild(frame);
+  unfoldOverChart(copy).onfinish = () => frame.remove();
+}
 
 /**
  * A chart dropped into an Events pane: its tab ghost goes on shrinking into the

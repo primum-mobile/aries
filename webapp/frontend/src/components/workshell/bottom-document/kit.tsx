@@ -122,6 +122,8 @@ export type GridSection = {
   groups: KGroup[];
   /** The group's subject (first column) on its first row only. */
   hanging?: boolean;
+  /** No heading row: the values speak for themselves (Midpoints). */
+  headless?: boolean;
 };
 
 export type ListItem = { key: string; label: string; atom: Exclude<Atom, "lead" | "score" | "glyph">; value?: GenericTableCell };
@@ -208,6 +210,8 @@ export function grid(source: TableLike, spec: Record<string, ColSpec>, options: 
   /** Rows grouped by `row.meta.group`. */
   groupBy?: boolean;
   hanging?: boolean;
+  /** No heading row (GridSection.headless). */
+  headless?: boolean;
   filter?: (row: GenericTableRow) => boolean;
   /** Display-only cell rewrite (e.g. a unit moved into the heading); `fullText` is the cell's hover. */
   cell?: (columnId: string, cell: GenericTableCell | undefined, row: GenericTableRow) => GenericTableCell | undefined;
@@ -244,7 +248,7 @@ export function grid(source: TableLike, spec: Record<string, ColSpec>, options: 
       strong: row.emphasis === "strong",
     });
   }
-  return { archetype: options.archetype ?? "grid", columns, groups, hanging: options.hanging };
+  return { archetype: options.archetype ?? "grid", columns, groups, hanging: options.hanging, headless: options.headless };
 }
 
 export const sectionOf = (payload: GenericTablePayload, id: string) => payload.sections?.find((section) => section.id === id);
@@ -307,7 +311,7 @@ type PCol = {
 };
 
 export type Prepared =
-  | { archetype: "grid" | "ledger"; cols: PCol[]; groups: KGroup[]; hanging: boolean; hasText: boolean; gaps: number; labelSpan: number; shared?: KRow[] }
+  | { archetype: "grid" | "ledger"; cols: PCol[]; groups: KGroup[]; hanging: boolean; headless: boolean; hasText: boolean; gaps: number; labelSpan: number; shared?: KRow[] }
   | { archetype: "list"; groups: ListItem[][]; hasText: true; gaps: number };
 
 export function prepare(section: Section): Prepared {
@@ -337,6 +341,7 @@ export function prepare(section: Section): Prepared {
     cols,
     groups: section.groups,
     hanging: Boolean(section.hanging),
+    headless: Boolean(section.headless),
     hasText: cols.some((pc) => pc.fill),
     gaps: cols.filter((pc) => pc.gap).length,
     labelSpan,
@@ -502,7 +507,7 @@ function GridBlock({ p, entries, reserve, precision }: {
   )));
   return (
     <table className="aries-pane-table aries-pane-doc-table" data-fill={p.hasText ? "" : undefined}>
-      <thead>
+      {p.headless ? null : <thead>
         <tr>
           {p.cols.map((pc) => (
             <th
@@ -516,7 +521,7 @@ function GridBlock({ p, entries, reserve, precision }: {
             </th>
           ))}
         </tr>
-      </thead>
+      </thead>}
       <tbody>
         {reserve ? (
           <tr data-pane-reserve="" aria-hidden>

@@ -2,51 +2,34 @@
 # Copyright (C) 2026 Max Lange
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Swiss Ephemeris solar eclipse shadow-path projection.
+"""Solar eclipse map GeoJSON in the style of the NASA/Espenak global figure.
 
 The output is plain WGS84 GeoJSON for the MapLibre/OpenStreetMap view. Swiss
-Ephemeris supplies the event contacts, central-line point, and core-shadow
-diameter; this module only samples those values and projects a smooth-limb path
-strip around the centerline.
+Ephemeris locates the event (``swe_sol_eclipse_when_glob``); the shadow
+geometry (central line, umbral limits, umbra outlines, magnitude curves,
+penumbral limits, isochrones of maximum, sunrise/sunset curves, contacts) comes
+from the Besselian-element modules ``eclipsegeometry`` and ``eclipsecurves``.
+This module splits those curves for the map (antimeridian, Mercator polar fill
+limit) and assembles the FeatureCollection.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from functools import lru_cache
 import math
 
 import astrology
+import eclipsecurves
 
 
 SEFLG = astrology.SEFLG_SWIEPH
-EARTH_RADIUS_KM = 6371.0088
 DEFAULT_SAMPLE_SECONDS = 120
 POLAR_FILL_LAT_LIMIT = 82.0
-MAX_RENDER_LON_STEP_DEG = 5.0
-MAX_RENDER_LAT_STEP_DEG = 2.0
-MAX_RENDER_REFINE_DEPTH = 8
-PATH_CAP_SEGMENTS = 12
-
-MAJOR_SOLAR_FLAGS = (
-    astrology.SE_ECL_TOTAL |
-    astrology.SE_ECL_ANNULAR |
-    astrology.SE_ECL_ANNULAR_TOTAL
-)
+COORD_DIGITS = 4
 
 
 class EclipsePathError(Exception):
     pass
-
-
-@dataclass(frozen=True)
-class _WherePoint:
-    jdut: float
-    lon: float
-    lat: float
-    retflag: int
-    width_km: float
-    magnitude: float
-    obscuration: float
 
 
 def _flag_int(value) -> int:
@@ -193,124 +176,6 @@ def _utc_label(jdut: float) -> str:
     return "%04d-%02d-%02d %02d:%02d:%02d UT" % (int(y), int(m), int(d), hh, mm, ss)
 
 
-def _sample_times(start: float, end: float, jdut_max: float, sample_seconds: int):
-    step = max(30.0, float(sample_seconds)) / 86400.0
-    count = max(2, int(math.ceil((end - start) / step)))
-    values = [start + (end - start) * (i / float(count)) for i in range(count + 1)]
-    if start <= jdut_max <= end:
-        values.append(float(jdut_max))
-    values.sort()
-    out = []
-    last = None
-    for value in values:
-        if last is None or abs(value - last) > 1e-8:
-            out.append(value)
-            last = value
-    return out
-
-
-def _where_point_at(jdut: float) -> _WherePoint | None:
-    try:
-        retflag, geopos, attr = _sol_where(jdut)
-    except Exception:
-        return None
-    if not (retflag & MAJOR_SOLAR_FLAGS):
-        return None
-    if geopos is None or attr is None or len(attr) <= 3:
-        return None
-    lon, lat = geopos
-    if not (_is_finite_number(lon) and _is_finite_number(lat)):
-        return None
-    width_km = abs(float(attr[3]))
-    if not math.isfinite(width_km) or width_km <= 0.0 or width_km > 2000.0:
-        return None
-    magnitude = float(attr[0]) if len(attr) > 0 and _is_finite_number(attr[0]) else 0.0
-    obscuration = float(attr[1]) if len(attr) > 1 and _is_finite_number(attr[1]) else 0.0
-    return _WherePoint(
-        jdut=float(jdut),
-        lon=_normalize_lon(lon),
-        lat=max(-89.999999, min(89.999999, float(lat))),
-        retflag=int(retflag),
-        width_km=width_km,
-        magnitude=magnitude,
-        obscuration=obscuration,
-    )
-
-
-def _longitude_delta_deg(a: float, b: float) -> float:
-    return abs(_normalize_lon(float(b) - float(a)))
-
-
-def _needs_render_refine(a: _WherePoint, b: _WherePoint) -> bool:
-    if abs(float(b.jdut) - float(a.jdut)) * 86400.0 <= 1.0:
-        return False
-    return (
-        _longitude_delta_deg(a.lon, b.lon) > MAX_RENDER_LON_STEP_DEG or
-        abs(float(b.lat) - float(a.lat)) > MAX_RENDER_LAT_STEP_DEG
-    )
-
-
-def _refine_where_segment(a: _WherePoint, b: _WherePoint, depth: int) -> list[_WherePoint]:
-    if depth <= 0 or not _needs_render_refine(a, b):
-        return [a, b]
-    mid = _where_point_at((float(a.jdut) + float(b.jdut)) / 2.0)
-    if mid is None or not (a.jdut < mid.jdut < b.jdut):
-        return [a, b]
-    left = _refine_where_segment(a, mid, depth - 1)
-    right = _refine_where_segment(mid, b, depth - 1)
-    return left[:-1] + right
-
-
-def _refine_where_points_for_render(points: list[_WherePoint]) -> list[_WherePoint]:
-    if len(points) < 2:
-        return points
-    refined: list[_WherePoint] = [points[0]]
-    for a, b in zip(points, points[1:]):
-        segment = _refine_where_segment(a, b, MAX_RENDER_REFINE_DEPTH)
-        refined.extend(segment[1:])
-    return refined
-
-
-def _sample_where_points(start: float, end: float, jdut_max: float, sample_seconds: int):
-    points = []
-    for jdut in _sample_times(start, end, jdut_max, sample_seconds):
-        point = _where_point_at(jdut)
-        if point is not None:
-            points.append(point)
-    return _refine_where_points_for_render(points)
-
-
-def _initial_bearing(a: _WherePoint, b: _WherePoint) -> float:
-    lat1 = math.radians(a.lat)
-    lat2 = math.radians(b.lat)
-    dlon = math.radians(_normalize_lon(b.lon - a.lon))
-    y = math.sin(dlon) * math.cos(lat2)
-    x = math.cos(lat1) * math.sin(lat2) - math.sin(lat1) * math.cos(lat2) * math.cos(dlon)
-    return (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
-
-
-def _destination(lon: float, lat: float, bearing_deg: float, distance_km: float):
-    angular_distance = float(distance_km) / EARTH_RADIUS_KM
-    bearing = math.radians(float(bearing_deg))
-    lat1 = math.radians(float(lat))
-    lon1 = math.radians(float(lon))
-    sin_lat1 = math.sin(lat1)
-    cos_lat1 = math.cos(lat1)
-    sin_dist = math.sin(angular_distance)
-    cos_dist = math.cos(angular_distance)
-
-    lat2 = math.asin(sin_lat1 * cos_dist + cos_lat1 * sin_dist * math.cos(bearing))
-    lon2 = lon1 + math.atan2(
-        math.sin(bearing) * sin_dist * cos_lat1,
-        cos_dist - sin_lat1 * math.sin(lat2),
-    )
-    return [_normalize_lon(math.degrees(lon2)), math.degrees(lat2)]
-
-
-def _line_coords(points):
-    return [[p.lon, p.lat] for p in points]
-
-
 def _split_antimeridian(coords):
     if len(coords) < 2:
         return []
@@ -353,24 +218,6 @@ def _has_antimeridian_jump(coords) -> bool:
     return False
 
 
-def _limit_coords(points):
-    left = []
-    right = []
-    for index, point in enumerate(points):
-        if len(points) == 1:
-            bearing = 0.0
-        elif index == 0:
-            bearing = _initial_bearing(point, points[index + 1])
-        elif index == len(points) - 1:
-            bearing = _initial_bearing(points[index - 1], point)
-        else:
-            bearing = _initial_bearing(points[index - 1], points[index + 1])
-        half_width = point.width_km / 2.0
-        left.append(_destination(point.lon, point.lat, bearing - 90.0, half_width))
-        right.append(_destination(point.lon, point.lat, bearing + 90.0, half_width))
-    return left, right
-
-
 def _path_coord_is_renderable(coord) -> bool:
     try:
         return abs(float(coord[1])) <= POLAR_FILL_LAT_LIMIT
@@ -378,59 +225,11 @@ def _path_coord_is_renderable(coord) -> bool:
         return False
 
 
-def _bearing_for_path_point(points: list[_WherePoint], index: int) -> float:
-    if len(points) < 2:
-        return 0.0
-    if index <= 0:
-        return _initial_bearing(points[0], points[1])
-    if index >= len(points) - 1:
-        return _initial_bearing(points[-2], points[-1])
-    return _initial_bearing(points[index - 1], points[index + 1])
-
-
-def _cap_coords(point: _WherePoint, bearing: float, start_offset: float, end_offset: float):
-    half_width = point.width_km / 2.0
-    coords = []
-    for step in range(PATH_CAP_SEGMENTS + 1):
-        fraction = step / float(PATH_CAP_SEGMENTS)
-        coords.append(_destination(
-            point.lon,
-            point.lat,
-            bearing + start_offset + (end_offset - start_offset) * fraction,
-            half_width,
-        ))
-    return coords
-
-
-def _ring_for_span(
-    left,
-    right,
-    start: int,
-    end: int,
-    points: list[_WherePoint] | None = None,
-    *,
-    cap_start: bool = True,
-    cap_end: bool = True,
-):
+def _ring_for_span(left, right, start: int, end: int):
     if end - start < 1:
         return None
-    span_left = [list(coord) for coord in left[start:end + 1]]
-    span_right = [list(coord) for coord in right[start:end + 1]]
-    if points is not None and len(points) == len(left):
-        ring = list(span_left)
-        if cap_end:
-            end_bearing = _bearing_for_path_point(points, end)
-            end_cap = _cap_coords(points[end], end_bearing, -90.0, 90.0)
-            ring.extend(end_cap[1:])
-            ring.extend(reversed(span_right[:-1]))
-        else:
-            ring.extend(reversed(span_right))
-        if cap_start:
-            start_bearing = _bearing_for_path_point(points, start)
-            start_cap = _cap_coords(points[start], start_bearing, 90.0, 270.0)
-            ring.extend(start_cap[1:])
-    else:
-        ring = span_left + list(reversed(span_right))
+    ring = [list(coord) for coord in left[start:end + 1]]
+    ring.extend(list(coord) for coord in reversed(right[start:end + 1]))
     if any(not _path_coord_is_renderable(coord) for coord in ring):
         return None
     if ring[0] != ring[-1]:
@@ -513,25 +312,17 @@ def _split_ring_antimeridian(ring):
     return pieces
 
 
-def _segment_rings_for_span(left, right, start: int, end: int, points: list[_WherePoint] | None = None):
+def _segment_rings_for_span(left, right, start: int, end: int):
     rings = []
     for index in range(start, end):
-        ring = _ring_for_span(
-            left,
-            right,
-            index,
-            index + 1,
-            points=points,
-            cap_start=index == start,
-            cap_end=index + 1 == end,
-        )
+        ring = _ring_for_span(left, right, index, index + 1)
         if ring is None:
             continue
         rings.extend(_split_ring_antimeridian(ring))
     return rings
 
 
-def _path_polygons(left, right, points: list[_WherePoint] | None = None):
+def _path_polygons(left, right):
     if len(left) < 2 or len(right) < 2 or len(left) != len(right):
         return []
     polygons = []
@@ -542,16 +333,11 @@ def _path_polygons(left, right, points: list[_WherePoint] | None = None):
         nonlocal span_start
         if span_start is None:
             return
-        ring = _ring_for_span(left, right, span_start, end_index, points=points)
-        if ring is None and points is not None:
-            # A rounded cap can itself cross the polar fill cutoff. Keep the
-            # continuous strip with a straight renderer-only edge rather than
-            # degrading the whole span into separately outlined capsules.
-            ring = _ring_for_span(left, right, span_start, end_index)
+        ring = _ring_for_span(left, right, span_start, end_index)
         if ring is not None:
             polygons.extend([[piece] for piece in _split_ring_antimeridian(ring)])
         else:
-            polygons.extend([[r] for r in _segment_rings_for_span(left, right, span_start, end_index, points=points)])
+            polygons.extend([[r] for r in _segment_rings_for_span(left, right, span_start, end_index)])
         span_start = None
 
     for index in range(count):
@@ -606,12 +392,73 @@ def _feature(kind: str, geometry_type: str, coordinates, properties=None):
     }
 
 
+
+
+def _iso_utc(jdut: float) -> str:
+    """ISO 8601 UTC instant, to the second."""
+    label = _utc_label(jdut)  # "YYYY-MM-DD HH:MM:SS UT"
+    return label[:10] + "T" + label[11:19] + "Z"
+
+
+def _hour_minute(jdut: float) -> tuple[int, int]:
+    minutes = int(round(((float(jdut) - 0.5) % 1.0) * 1440.0)) % 1440
+    return minutes // 60, minutes % 60
+
+
+def _run_coords(run) -> list[list[float]]:
+    return [[round(_normalize_lon(p[1]), COORD_DIGITS), round(p[2], COORD_DIGITS)] for p in run]
+
+
+def _multiline(runs) -> list:
+    segments = []
+    for run in runs:
+        segments.extend(_split_antimeridian(_run_coords(run)))
+    return [segment for segment in segments if len(segment) >= 2]
+
+
+def _encloses_pole(ring) -> bool:
+    total = 0.0
+    for a, b in zip(ring, ring[1:]):
+        total += _normalize_lon(float(b[0]) - float(a[0]))
+    return abs(total) > 180.0
+
+
+def _outline_geometry(ring):
+    coords = [[round(c[0], COORD_DIGITS), round(c[1], COORD_DIGITS)] for c in ring]
+    if _encloses_pole(coords) or any(not _path_coord_is_renderable(c) for c in coords):
+        return None
+    pieces = _split_ring_antimeridian(coords)
+    if not pieces:
+        return None
+    if len(pieces) == 1:
+        return "Polygon", [pieces[0]]
+    return "MultiPolygon", [[piece] for piece in pieces]
+
+
+def _rounded_pair(lon: float, lat: float) -> list[float]:
+    return [round(_normalize_lon(lon), COORD_DIGITS), round(lat, COORD_DIGITS)]
+
+
+@lru_cache(maxsize=16)
+def _eclipse_geometry(jd_max: float, jd_begin: float, jd_end: float, step_seconds: int):
+    return eclipsecurves.compute_eclipse_geometry(
+        jd_max, jd_begin, jd_end, step_days=step_seconds / 86400.0,
+    )
+
+
+def _line_feature(features: list, kind: str, runs, properties) -> None:
+    coords = _multiline(runs)
+    if coords:
+        features.append(_feature(kind, "MultiLineString", coords, properties))
+
+
 def build_solar_eclipse_path_geojson(event_or_jdut, retflag=None, sample_seconds=DEFAULT_SAMPLE_SECONDS):
-    """Return a GeoJSON FeatureCollection for a central solar eclipse path.
+    """Return the GeoJSON FeatureCollection of a solar eclipse's shadow geometry.
 
     ``event_or_jdut`` can be an ``eclipses.EclipseEvent`` or a Julian Day UT.
-    Partial eclipses intentionally raise ``EclipsePathError`` because Swiss
-    Ephemeris has no central umbra/antumbra path to draw for them.
+    Central eclipses carry the umbral/antumbral path; every solar eclipse,
+    partial ones included, carries the penumbral curves, isochrones,
+    sunrise/sunset curves, contacts and greatest eclipse.
     """
     if hasattr(event_or_jdut, "jdut"):
         jdut = float(getattr(event_or_jdut, "jdut"))
@@ -623,32 +470,39 @@ def build_solar_eclipse_path_geojson(event_or_jdut, retflag=None, sample_seconds
         jdut = float(event_or_jdut)
     event_retflag, tret = _find_event_near(jdut)
     retflag = _flag_int(retflag) or int(event_retflag)
-    if not (retflag & MAJOR_SOLAR_FLAGS):
-        raise EclipsePathError("Only total, annular, and hybrid solar eclipses have central paths.")
 
     jdut_max = float(tret[0]) if tret and _is_finite_number(tret[0]) else jdut
-    start, end = _event_interval(tret, jdut_max)
-    points = _sample_where_points(start, end, jdut_max, int(sample_seconds))
-    if len(points) < 2:
-        raise EclipsePathError("Swiss Ephemeris did not return enough central-line points.")
+    begin, end = _event_interval(tret, jdut_max)
+    if len(tret) > 3 and _is_finite_number(tret[2]) and _is_finite_number(tret[3]) and tret[3] > tret[2]:
+        begin, end = float(tret[2]), float(tret[3])
+    step_seconds = max(30, int(sample_seconds))
+    try:
+        geo = _eclipse_geometry(round(jdut_max, 8), round(begin, 8), round(end, 8), step_seconds)
+    except eclipsecurves.EclipseGeometryError as exc:
+        raise EclipsePathError(str(exc)) from exc
 
-    center_coords = _line_coords(points)
-    left, right = _limit_coords(points)
-    polygons = _path_polygons(left, right, points=points)
-    polar_polygons = _polar_path_polygons(left, right)
     kind = _solar_kind(retflag)
     base_props = {
         "event_type": kind,
         "label": "%s solar eclipse path" % kind.title(),
-        "jd_ut": jdut_max,
-        "utc": _utc_label(jdut_max),
-        "source": "Swiss Ephemeris smooth-limb solar eclipse routines",
-        "sample_seconds": int(sample_seconds),
-        "width_source": "swe_sol_eclipse_where attr[3] core-shadow diameter",
-        "precision_note": "Smooth-limb umbra/antumbra path; lunar limb/topographic corrections are not applied.",
+        "jd_ut": geo.jd_ge,
+        "utc": _utc_label(geo.jd_ge),
+        "source": "Besselian elements from Swiss Ephemeris apparent Sun and Moon",
+        "sample_seconds": step_seconds,
+        "width_source": "Northern and southern umbral/antumbral limits from Besselian elements",
+        "precision_note": (
+            "Smooth-limb shadow cones on the WGS84 ellipsoid at sea level; lunar limb profile, "
+            "refraction and topography are not applied. Maximum is the least distance from the shadow axis."
+        ),
+        "delta_t_seconds": round(geo.delta_t_seconds, 1),
+        "gamma": round(geo.gamma, 5),
     }
+    event_props = {"event_type": kind}
+    features: list = []
 
-    features = []
+    polygons = _path_polygons(geo.path_north, geo.path_south)
+    polar_polygons = _polar_path_polygons(geo.path_north, geo.path_south)
+    center = _multiline(geo.center)
     if polygons:
         features.append(_feature(
             "ECLIPSE_PATH",
@@ -656,13 +510,8 @@ def build_solar_eclipse_path_geojson(event_or_jdut, retflag=None, sample_seconds
             polygons[0] if len(polygons) == 1 else polygons,
             dict(base_props, display="core-shadow", segment_count=len(polygons)),
         ))
-    else:
-        features.append(_feature(
-            "ECLIPSE_SHADOW",
-            "MultiLineString",
-            _split_antimeridian(center_coords),
-            dict(base_props, display="soft-ribbon"),
-        ))
+    elif center:
+        features.append(_feature("ECLIPSE_SHADOW", "MultiLineString", center, dict(base_props, display="soft-ribbon")))
     if polar_polygons:
         features.append(_feature(
             "ECLIPSE_POLAR_PATH",
@@ -675,38 +524,46 @@ def build_solar_eclipse_path_geojson(event_or_jdut, retflag=None, sample_seconds
                 segment_count=len(polar_polygons),
             ),
         ))
-    features.append(_feature(
-        "ECLIPSE_CENTER",
-        "MultiLineString",
-        _split_antimeridian(center_coords),
-        base_props,
-    ))
-    features.append(_feature(
-        "ECLIPSE_LIMIT",
-        "MultiLineString",
-        _split_antimeridian(left),
-        dict(base_props, side="left"),
-    ))
-    features.append(_feature(
-        "ECLIPSE_LIMIT",
-        "MultiLineString",
-        _split_antimeridian(right),
-        dict(base_props, side="right"),
-    ))
+    if center:
+        features.append(_feature("ECLIPSE_CENTER", "MultiLineString", center, base_props))
+    for edge, side in (("north", "left"), ("south", "right")):
+        _line_feature(features, "ECLIPSE_LIMIT", geo.limits.get(edge) or [], dict(base_props, side=side, edge=edge))
 
-    max_point = min(points, key=lambda point: abs(point.jdut - jdut_max))
-    features.append(_feature(
-        "ECLIPSE_MAX",
-        "Point",
-        [max_point.lon, max_point.lat],
-        dict(
-            base_props,
-            label="%s maximum eclipse" % kind.title(),
-            magnitude=max_point.magnitude,
-            obscuration=max_point.obscuration,
-            width_km=max_point.width_km,
-        ),
-    ))
+    for t, ring in geo.outlines:
+        shape = _outline_geometry(ring)
+        if shape is not None:
+            features.append(_feature(
+                "ECLIPSE_UMBRA_OUTLINE", shape[0], shape[1],
+                dict(event_props, jd_ut=t, utc=_iso_utc(t), interval_minutes=geo.outline_interval_min),
+            ))
+    for level, side, runs in geo.magnitude_isolines:
+        _line_feature(features, "ECLIPSE_MAGNITUDE_ISOLINE", runs, dict(event_props, magnitude=level, side=side))
+    for side in ("north", "south"):
+        _line_feature(features, "ECLIPSE_PENUMBRA_LIMIT", geo.penumbra_limits.get(side) or [], dict(event_props, side=side))
+    for t, runs in geo.isochrones:
+        hour, minute = _hour_minute(t)
+        _line_feature(features, "ECLIPSE_ISOCHRONE", runs, dict(
+            event_props, jd_ut=t, utc=_iso_utc(t), hour=hour, minute=minute,
+        ))
+    for phase in eclipsecurves.RISE_SET_PHASES:
+        _line_feature(features, "ECLIPSE_RISE_SET", geo.rise_set.get(phase) or [], dict(event_props, phase=phase))
+    for contact in geo.contacts:
+        features.append(_feature("ECLIPSE_CONTACT", "Point", _rounded_pair(contact.lon, contact.lat), dict(
+            event_props, contact=contact.name, jd_ut=contact.jd_ut, utc=_iso_utc(contact.jd_ut),
+        )))
+
+    max_props = dict(
+        base_props,
+        label="%s maximum eclipse" % kind.title(),
+        magnitude=round(geo.magnitude, 5),
+        obscuration=round(geo.obscuration, 5),
+    )
+    if geo.width_km is not None:
+        max_props["width_km"] = round(geo.width_km, 1)
+    features.append(_feature("ECLIPSE_MAX", "Point", _rounded_pair(geo.ge_lon, geo.ge_lat), max_props))
+    features.append(_feature("ECLIPSE_SUBSOLAR", "Point", _rounded_pair(*geo.subsolar), dict(
+        event_props, jd_ut=geo.jd_ge, utc=_iso_utc(geo.jd_ge),
+    )))
 
     return {
         "type": "FeatureCollection",

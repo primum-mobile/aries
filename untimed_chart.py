@@ -234,6 +234,9 @@ def sunrise_clock(noon_time, place, options=None):
 		)
 	except Exception:
 		return None
+	# Read the code signed: no rising is -2, which the extension hands over
+	# as 4294967294.
+	ret = astrology.signed_swe_ret(ret)
 	if ret is None or ret < 0 or not (midnight_ut <= rise_ut < midnight_ut + 1.0):
 		return None
 	total = int(round(12 * 3600 + (rise_ut - noon_time.jd) * 86400.0))

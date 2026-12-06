@@ -59,7 +59,7 @@ export type DaemonWorkspaceOptionsChange = {
   refreshMode: string;
   styleOnly: boolean;
   listDataChanged: boolean;
-  retainedListTarget?: "aspect-list" | "speculum" | "outer-ring" | null;
+  retainedListTarget?: "aspect-list" | "speculum" | "outer-ring" | "search" | null;
   /** The one chart input this change alters, when the daemon knows it. */
   listDataDomain?: ListDataDomain | null;
   retainedListDataKey?: string;
@@ -133,6 +133,9 @@ export type DaemonWorkspaceState = {
   lastRetainedDataOptionsChange: DaemonWorkspaceOptionsChange | null;
   /** Latest semantic options transaction relevant to Aspect List. */
   lastAspectListOptionsChange: DaemonWorkspaceOptionsChange | null;
+  /** Latest Search defaults change (options ``search`` group): the Search
+   * pane re-reads its Transit Calendar contents and range defaults. */
+  lastSearchOptionsChange: DaemonWorkspaceOptionsChange | null;
   /** Latest semantic options transaction relevant to the Speculum table. */
   lastSpeculumOptionsChange: DaemonWorkspaceOptionsChange | null;
   /** Retained-data changes for lists that never read houses or cusps: a
@@ -199,7 +202,7 @@ export type DaemonWorkspaceState = {
     refreshMode?: string | null;
     styleOnly?: boolean;
     listDataChanged?: boolean;
-    retainedListTarget?: "aspect-list" | "speculum" | "outer-ring" | null;
+    retainedListTarget?: "aspect-list" | "speculum" | "outer-ring" | "search" | null;
     listDataDomain?: ListDataDomain | null;
     retainedListDataKey?: string;
     secondaryProgressionsDataKey?: string;
@@ -409,6 +412,7 @@ export const useDaemonWorkspaceStore = create<DaemonWorkspaceState>()((set, get)
     }
   },
   lastRetainedDataOptionsChange: null,
+  lastSearchOptionsChange: null,
   lastAspectListOptionsChange: null,
   lastSpeculumOptionsChange: null,
   lastHouseFreeListOptionsChange: null,
@@ -595,6 +599,9 @@ export const useDaemonWorkspaceStore = create<DaemonWorkspaceState>()((set, get)
           (!change.retainedListTarget || change.retainedListTarget === "aspect-list" || change.retainedListTarget === "outer-ring")
             ? optionsChange
             : state.lastAspectListOptionsChange,
+        lastSearchOptionsChange: change.retainedListTarget === "search"
+          ? optionsChange
+          : state.lastSearchOptionsChange,
         lastSpeculumOptionsChange:
           listDataChanged &&
           (!change.retainedListTarget || change.retainedListTarget === "speculum" || change.retainedListTarget === "outer-ring")

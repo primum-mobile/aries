@@ -58,7 +58,7 @@ from webapp.daemon.supplementary_service import (
 )
 from webapp.frontend.scripts import export_chart_json
 
-import arabicparts
+import lots
 import astrology
 import chart
 import chart_bodies
@@ -528,6 +528,24 @@ def _find_fixstar(chrt, lon):
     return best
 
 
+def _fill_asteroid_data(data, chrt, options, asteroid, outer):
+    """Hover facts of a resolved asteroid ring item from its live body."""
+    body_id = int(asteroid["bodyId"])
+    data["body_id"] = body_id
+    data["speed_lon"] = float(asteroid.get("speed", 0.0) or 0.0)
+    data["declination"] = None
+    for body in getattr(getattr(chrt, "asteroids", None), "asteroids", ()) or ():
+        if int(getattr(body, "aId", -1)) != body_id:
+            continue
+        body_data = getattr(body, "data", ()) or ()
+        if len(body_data) > 3:
+            data["declination"] = float(body_data[3])
+        if getattr(body, "number", None) is not None:
+            data["asteroid_number"] = int(body.number)
+        break
+    data["motion_marker"] = _motion_marker(chrt, body_id, data["speed_lon"], options, outer)
+
+
 def _find_asteroid(chrt, options, lon, label=""):
     """Resolve a rendered asteroid label back to its live ephemeris body."""
     try:
@@ -615,55 +633,20 @@ def _secondary_ring_region(
     elif family == "asteroid" and longitude is not None:
         asteroid = _find_asteroid(chrt, options, longitude, label)
         if asteroid is not None:
-            body_id = int(asteroid["bodyId"])
-            data["body_id"] = body_id
-            data["speed_lon"] = float(asteroid.get("speed", 0.0) or 0.0)
-            data["declination"] = None
-            for body in getattr(getattr(chrt, "asteroids", None), "asteroids", ()) or ():
-                if int(getattr(body, "aId", -1)) != body_id:
-                    continue
-                body_data = getattr(body, "data", ()) or ()
-                if len(body_data) > 3:
-                    data["declination"] = float(body_data[3])
-                if getattr(body, "number", None) is not None:
-                    data["asteroid_number"] = int(body.number)
-                break
-            data["motion_marker"] = _motion_marker(
-                chrt,
-                body_id,
-                data["speed_lon"],
-                options,
-                partner_chart is not None,
-            )
+            _fill_asteroid_data(data, chrt, options, asteroid, partner_chart is not None)
             data["title"] = str(asteroid.get("name") or label or "Asteroid")
         elif not data.get("title"):
             data["title"] = label or "Asteroid"
     elif family == "lot":
-        # Faithful port of graphchart.drawArabicParts (graphchart.py:4374-4439):
-        # day/night flag drives the active triplet; the Lot of Fortune itself is
-        # not in options.arabicparts so it uses its own variant-aware formatter.
+        # The formula this chart's sect and sex select; Fortune by its setting.
+        sky = lots.ChartSky(chrt)
+        if label == mtexts.txts.get("LotOfFortune", "Fortuna"):
+            lot = lots.fortune_lot(getattr(options, "lotoffortune", lots.FORTUNE_MOON_SUN))
+        else:
+            lot = next((lot for lot in lots.catalog(options) if lot.name == label), None)
         formula_text = None
-        try:
-            lof_above = bool(chrt.fortune.abovehorizon)
-        except Exception:
-            lof_above = bool(getattr(chrt, "abovehorizonwithorb", True))
-        chart_male = bool(getattr(chrt, "male", True))
-        lof_name = mtexts.txts.get("LotOfFortune", "Fortuna")
-        try:
-            if label == lof_name:
-                formula_text = arabicparts.format_lof_formula_text(
-                    options.lotoffortune, lof_above,
-                )
-            else:
-                ar_item = arabicparts.ArabicParts.find_ar_item_by_name(
-                    getattr(options, "arabicparts", None), label,
-                )
-                if ar_item is not None:
-                    formula_text = arabicparts.ArabicParts.format_formula_text(
-                        ar_item, lof_above, chart_male,
-                    )
-        except Exception:
-            formula_text = None
+        if lot is not None:
+            formula_text = lots.formula_text(lots.active_formula(lot, sky.day, sky.male)[0], options)
         data["formula"] = formula_text
         if not data.get("title"):
             data["title"] = label or "Lot"
@@ -684,17 +667,31 @@ def _secondary_ring_region(
             if not data.get("title"):
                 data["title"] = label or family
     elif family == "parallel_transits":
+        # With a partner, chrt is the transit chart the ring draws
+        # (InspectorService.parallel_transit_partner): bodies and asteroids
+        # take their own equatorial declination from it.
+        transit_resolved = partner_chart is not None
         source_se_id = _overlay_source_se_id(label)
         if source_se_id is not None:
             data["source_name"] = export_chart_json.planet_display_label(source_se_id, options)
             data["glyph"] = common.common.get_planet_glyph(source_se_id)
             data["glyph_font"] = "morinus"
+            if transit_resolved:
+                data["declination"] = _body_declination(chrt, source_se_id)
         elif label == mtexts.txts.get("LotOfFortune", "Fortuna"):
             data["source_name"] = label
             data["glyph"] = common.common.fortune
             data["glyph_font"] = "morinus"
+            if transit_resolved:
+                data["declination"] = _body_declination(chrt, common.CHART_OBJECT_FORTUNE)
         else:
             data["source_name"] = label or None
+            asteroid = (
+                _find_asteroid(chrt, options, longitude, label)
+                if transit_resolved and longitude is not None else None
+            )
+            if asteroid is not None:
+                _fill_asteroid_data(data, chrt, options, asteroid, True)
         data["title"] = label or "Parallel Transit"
     else:
         if not data.get("title"):
@@ -703,7 +700,7 @@ def _secondary_ring_region(
     if longitude is not None and family in (
         "lot", "midpoint", "antiscia", "contra_antiscia", "dodecatemoria",
         "parallel_transits", "surveil", "secondary_ring",
-    ):
+    ) and not (family == "parallel_transits" and data.get("declination") is not None):
         data["declination"] = _ecliptic_declination(chrt, longitude)
 
     return {"kind": "secondary_ring", "object_id": object_id, "chart_role": chart_role, "data": data}
@@ -1378,6 +1375,22 @@ class InspectorService:
         from webapp.daemon.workspace_service import workspace_service
         return workspace_service.inspector_pd_direction_context(str(doc_id))
 
+    @staticmethod
+    def parallel_transit_partner(doc_id, kind, object_id, chart_role, partner_chart):
+        """The transit chart as the outer partner for a Parallel Transit ring
+        item, so the item resolves against the sky the ring draws. Every other
+        hover keeps the partner it had."""
+        if (
+            partner_chart is not None
+            or not doc_id
+            or kind != "secondary_ring"
+            or chart_role != "outer"
+            or str(object_id).split("|", 1)[0] != "parallel_transits"
+        ):
+            return partner_chart
+        from webapp.daemon.workspace_service import workspace_service
+        return workspace_service.inspector_parallel_transit_chart(str(doc_id))
+
     def build_region(self, chrt, partner_chart, options, kind: str, object_id: str, chart_role: str = "primary"):
         """Public alias for ``_build_region`` so sibling services can build the
         identical region dict Zone A hovers."""
@@ -1425,6 +1438,7 @@ class InspectorService:
         coordinate_payload = ascensional_inspector.special_payload(coordinate_context, compact=False)
         if coordinate_payload is not None:
             return coordinate_payload
+        partner_chart = self.parallel_transit_partner(doc_id, kind, object_id, chart_role, partner_chart)
         region = self._build_region(chrt, partner_chart, opts, kind, object_id, chart_role)
         if kind == "term":
             return term_inspector.payload(region, opts, chrt=chrt)
@@ -1491,6 +1505,7 @@ class InspectorService:
         coordinate_payload = ascensional_inspector.special_payload(coordinate_context, compact=True)
         if coordinate_payload is not None:
             return coordinate_payload
+        partner_chart = self.parallel_transit_partner(doc_id, kind, object_id, chart_role, partner_chart)
         region = self._build_region(chrt, partner_chart, opts, kind, object_id, chart_role)
         if kind == "term":
             return term_inspector.payload(region, opts, chrt=chrt, compact=True)

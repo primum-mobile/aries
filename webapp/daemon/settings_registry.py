@@ -61,6 +61,7 @@ SETTINGS_TABS: tuple[dict, ...] = (
     {"id": "timelords", "labelKey": "settings.tabTimeLords", "label": "Time Lords", "menuCommands": ["menu.options.time-lords"]},
     {"id": "relationship", "labelKey": "settings.tabRelationshipCharts", "label": "Relationship Charts", "menuCommands": ["menu.options.relationship-charts"]},
     {"id": "primarydirections", "labelKey": "settings.tabPrimaryDirections", "label": "Primary Directions", "menuCommands": ["menu.options.primary-directions"]},
+    {"id": "search", "labelKey": "settings.tabSearch", "label": "Calendar & Search", "menuCommands": []},
     {"id": "almutens", "labelKey": "settings.tabAlmutens", "label": "Almutens", "menuCommands": ["menu.options.almutens"]},
     {"id": "speculum", "labelKey": "settings.tabSpeculum", "label": "Speculum", "menuCommands": ["menu.options.speculum"]},
     {"id": "fixstars", "labelKey": "settings.tabFixedStars", "label": "Fixed Stars", "menuCommands": ["menu.options.fixed-stars"]},
@@ -169,6 +170,7 @@ MIRRORED_SECTIONS: tuple[dict, ...] = (
             {"id": "astrocart-house-lines", "group": "display", "field": "astrocart_show_house_lines", "kind": "boolean", "label": "House lines", "labelKey": "settings.astrocartHouseLines"},
             {"id": "astrocart-zodiac-lines", "group": "display", "field": "astrocart_show_zodiac_lines", "kind": "boolean", "label": "Zodiac lines", "labelKey": "settings.astrocartZodiacLines"},
             {"id": "astrocart-country-labels", "group": "display", "field": "astrocart_show_country_labels", "kind": "boolean", "label": "Show countries", "labelKey": "settings.astrocartCountryLabels"},
+            {"id": "astrocart-eclipse-details", "group": "display", "field": "astrocart_show_eclipse_details", "kind": "boolean", "label": "Eclipse detail lines", "labelKey": "settings.astrocartEclipseDetails"},
         ],
     },
 )

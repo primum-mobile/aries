@@ -4,7 +4,6 @@
 "use client";
 
 import * as React from "react";
-import { SlidersHorizontal } from "lucide-react";
 
 import {
   DropdownMenu,
@@ -32,6 +31,7 @@ import {
 } from "@/components/ui/sheet";
 import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { MobileManifestMenu, MobileMenuAction } from "./mobile-workspace-nav";
+import { TitlebarGlyph } from "./titlebar-glyphs";
 
 type Props = {
   manifest: WorkspaceManifest | null;
@@ -119,7 +119,7 @@ export function TitlebarOptionsMenu({
           className={triggerClass}
           onClick={() => handleOpenChange(!open)}
         >
-          <SlidersHorizontal className="size-[var(--morinus-header-icon-size)]" />
+          <TitlebarGlyph slot="quickOptions" className="size-[var(--morinus-header-icon-size)]" />
         </button>
         <Sheet open={open} onOpenChange={setOpen}>
           <SheetContent side="bottom" className="aries-mobile-menu-sheet">
@@ -158,7 +158,7 @@ export function TitlebarOptionsMenu({
         title={t("quickopt.quickOptions")}
         className={triggerClass}
       >
-        <SlidersHorizontal className="size-[var(--morinus-header-icon-size)]" />
+        <TitlebarGlyph slot="quickOptions" className="size-[var(--morinus-header-icon-size)]" />
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"

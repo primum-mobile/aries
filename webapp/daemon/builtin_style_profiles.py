@@ -76,6 +76,9 @@ _NASA_ATLAS_REPLACEABLE_CONTENT_HASHES = frozenset({
     # stopped forcing WebKit's background-blend compositor on every retained
     # application surface.
     "252ce50f8f08a757",
+    # Fast compositor path, before the eclipse figure curve colours
+    # (magnitude, time, sunrise/sunset and graticule roles).
+    "85cd67b0cfef0c31",
 })
 
 
@@ -170,6 +173,7 @@ def _color_overrides() -> dict:
         "chart.color.dignity.domicile",
         "chart.color.element.earth",
         "chart.color.houses",
+        "renderer.astrocart.color.mapEclipseTimeColor",
         "renderer.astrolabe.color.equator",
         "renderer.astrolabe.color.equatorLabel",
         "renderer.wheel.color.angloHouseBoundaryRing",
@@ -188,6 +192,7 @@ def _color_overrides() -> dict:
         "renderer.astrocart.color.chromeButtonActiveBg",
         "renderer.astrocart.color.chromeMenuHoverBg",
         "renderer.astrocart.color.mapAsterismHighlightColor",
+        "renderer.astrocart.color.mapEclipseMagnitudeColor",
     )
     assign([126, 159, 181], "app.color.interactiveAccent")
     assign([2, 171, 234, 0.42], "renderer.astrolabe.color.almucantar")
@@ -210,6 +215,7 @@ def _color_overrides() -> dict:
         "app.status.neutral",
         "renderer.astrocart.color.chromeSoft",
         "renderer.astrocart.color.mapBorderColor",
+        "renderer.astrocart.color.mapEclipseGraticuleColor",
         "renderer.astrocart.color.mapMinorPlaceLabelColor",
     )
     assign([102, 102, 102, 0.55], "renderer.astrolabe.color.capricorn")
@@ -261,6 +267,7 @@ def _color_overrides() -> dict:
         "chart.color.element.air",
         "renderer.astrocart.color.chromeKeyParan",
         "renderer.astrocart.color.mapEclipseOutlineColor",
+        "renderer.astrocart.color.mapEclipseRiseSetColor",
         "renderer.astrocart.color.mapParanColor",
     )
     assign([242, 8, 132, 0.45], "renderer.astrolabe.color.tropic")

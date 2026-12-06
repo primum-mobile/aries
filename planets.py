@@ -37,8 +37,8 @@ class Planet:
 	SA = 5         # Semi-Arc (half diurnal/nocturnal arc)
 	MD = 6         # Meridian Distance (angular distance to local meridian)
 	HD = 7         # House Distance (distance within its house, 0-30°)
-	TH = 8         # Temporary House (Placidian house number, 1-12)
-	HOD = 9        # Hour Distance (hourly distance from an angle)
+	TH = 8         # Temporal Hour = SA / 6 (negative when nocturnal)
+	HOD = 9        # Hourly Distance (DH) = MD / |TH|, 0-6 temporal hours from MC or IC
 	PMP = 10       # Placidus Mundane Position (0-360° mundane longitude)
 	ADPH = 11      # Ascensional Difference under Pole of the House
 	POH = 12       # Pole of the House

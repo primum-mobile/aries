@@ -7336,30 +7336,28 @@ function buildOuterItemLabel(
         segment,
       );
     }
-    if (segment.kind !== "planet" || segment.seId == null) {
-      return createRun(
-        segment.text,
-        "ui",
-        segment.color ?? palette.textDim,
-        segment,
-      );
-    }
-    const planet = chart.planets.find((planet) => planet.seId === segment.seId);
-    const projectedColor = segment.dignity && planet
-      ? profiledPlanetColor(
-        { ...planet, dignity: segment.dignity, minorDignityCount: segment.minorDignityCount },
-        Boolean(chart.options.useDignityColors),
-        palette,
-        Boolean(chart.options.blendMinorDignities),
-      )
-      : undefined;
     return createRun(
       segment.text,
-      "symbols",
-      segment.color ?? projectedColor ?? planet?.color ?? palette.planets[segment.seId] ?? palette.textDim,
+      segment.kind === "planet" && segment.seId != null ? "symbols" : "ui",
+      outerSegmentColor(segment, chart, palette),
       segment,
     );
   }));
+}
+
+/** An outer-ring label segment's colour before its Chart Style class paint. */
+function outerSegmentColor(segment: RingLabelSegment, chart: Chart, palette: ChartPalette): string {
+  if (segment.kind === "glyph" || segment.kind !== "planet" || segment.seId == null) return segment.color ?? palette.textDim;
+  const planet = chart.planets.find((planet) => planet.seId === segment.seId);
+  const projectedColor = segment.dignity && planet
+    ? profiledPlanetColor(
+      { ...planet, dignity: segment.dignity, minorDignityCount: segment.minorDignityCount },
+      Boolean(chart.options.useDignityColors),
+      palette,
+      Boolean(chart.options.blendMinorDignities),
+    )
+    : undefined;
+  return segment.color ?? projectedColor ?? planet?.color ?? palette.planets[segment.seId] ?? palette.textDim;
 }
 
 function labelRunsBounds(
@@ -9694,6 +9692,39 @@ function biwheelBodies(chart: Chart, role: "primary" | "outer", style: WheelRend
   return bodies;
 }
 
+/**
+ * The outer chart's outer-ring items, exactly the set the Standard bi-wheel
+ * draws (visibleOuterItems), as members of the transit band: asteroids by
+ * the daemon's short wheelLabel ("Max."), Lots by the Standard ring's own
+ * shortest unique name, positions from the
+ * payload. Antiscia, contra-antiscia and dodecatemoria are left out: in the
+ * transit band they would repeat the transit planets' own glyphs (pending Max).
+ */
+function biwheelRingBodies(snapshot: ChartRenderSnapshot, comparison: Chart, style: WheelRenderStyle): BiwheelBody[] {
+  const items = visibleOuterItems(snapshot).filter(item => !PROJECTED_GLYPH_FAMILIES.has(item.family)
+    && Number.isFinite(pointAngle(item)));
+  if (!items.length) return [];
+  const palette = style.palette as ChartPalette;
+  const names = outerLabelCandidates(items.filter(canAbbreviateOuterName)
+    .map(item => ({label: outerWordName(item), shortLabel: item.shortLabel})));
+  return items.map(item => {
+    const lon = pointAngle(item);
+    const segments = item.segments ?? [];
+    const glyph = segments.length === 1 && segments[0].kind !== "text" ? segments[0] : undefined;
+    const name = outerWordName(item);
+    const choices = names.get(name) ?? [name];
+    const text = glyph?.text ?? item.wheelLabel ?? choices.reduce((best, choice) => choice.length < best.length ? choice : best, choices[0] ?? name);
+    const segment = glyph ?? segments[0];
+    const base = segment ? outerSegmentColor(segment, comparison, palette) : palette.textDim;
+    const classId = outerRingRunClassId(item, segment);
+    const color = classId
+      ? semanticTypographyPaint(style, classId, {font: style.typography.families.ui, size: 10, color: base}).color : base;
+    return {role: "outer" as const, key: `ring:${item.family}:${item.id}`, lon, glyph: text, glyphIsText: !glyph, color,
+      degText: item.degText, minText: item.minText, signGlyph: positionSignGlyph(comparison, lon, signGlyph),
+      signColor: positionSignFill(comparison, palette, positionSignIndex(comparison, lon)), retro: item.motion === "R", ring: true};
+  });
+}
+
 function biwheelInput(snapshot: ChartRenderSnapshot, center: Pt, frameRadius: number, asc: WheelFrame, style: WheelRenderStyle): BiwheelInput {
   const chart = snapshot.primaryChart;
   const comparison = snapshot.comparisonChart ?? chart;
@@ -9720,7 +9751,7 @@ function biwheelInput(snapshot: ChartRenderSnapshot, center: Pt, frameRadius: nu
   return {
     center, frameRadius, frame: asc,
     natal: biwheelBodies(chart, "primary", style, chart),
-    transit: biwheelBodies(comparison, "outer", style, chart),
+    transit: [...biwheelBodies(comparison, "outer", style, chart), ...biwheelRingBodies(snapshot, comparison, style)],
     axes: biwheelAnglePositions(chart, palette),
     cusps,
     signs: Array.from({length: 12}, (_, index) => ({glyph: signGlyph(index, chart.options.signVariant),
@@ -9758,8 +9789,9 @@ function resolveBiwheelScene(
 
 /**
  * Classic / Hamburg hit targets keep their semantic payloads and take the
- * bi-wheel layout's geometry; targets of rings it does not paint (signs,
- * terms, aspects, Chart Style targets) are removed.
+ * bi-wheel layout's geometry (outer-ring items take their transit-band
+ * glyph); targets of rings it does not paint (signs, terms, aspects, Chart
+ * Style targets) are removed.
  */
 function applyBiwheelHitGeometry(regions: ChartHitRegion[], layout: BiwheelLayout) {
   const bodies = new Map(layout.bodies.map(body => [`${body.role}:${body.key}`, body]));
@@ -9771,11 +9803,13 @@ function applyBiwheelHitGeometry(regions: ChartHitRegion[], layout: BiwheelLayou
     const role = "chartRole" in region && region.chartRole === "outer" ? "outer" : "primary";
     const bodyKey = region.kind === "planet" ? region.planetId
       : ["fortune", "vertex", "syzygy", "eclipse"].includes(region.kind) ? `__${region.kind}`
-      : region.kind === "angle" ? `__${region.angleId}` : null;
+      : region.kind === "angle" ? `__${region.angleId}`
+      : region.kind === "secondary_ring" ? `ring:${region.family}:${region.itemId}` : null;
     const body = bodyKey ? bodies.get(`${role}:${bodyKey}`) : undefined;
     if (body) {
-      const target = boxRegion(region, body.anchor, body.box) as ChartHitRegion & {leaderSegments?: unknown; shape?: unknown};
+      const target = boxRegion(region, body.anchor, body.box) as ChartHitRegion & {leaderSegments?: unknown; shape?: unknown; leader?: unknown};
       if (region.kind === "angle") delete target.shape;
+      else if (region.kind === "secondary_ring") target.leader = {start: body.leader[0].start, end: body.leader[body.leader.length - 1].end};
       else target.leaderSegments = body.leader;
       regions[index] = target;
     } else if (region.kind === "angle" && role === "primary") {
@@ -10022,7 +10056,8 @@ export function drawSnapshotLayer(
   const wheelBands: readonly ResolvedWheelBand[] = cachedWheelBands(style, wheelBandInput);
   draw.clear();
   // Classic / Hamburg bi-wheels paint their own frame, ruler and bands in the
-  // canvas material; outer rings and aspects have no room in these designs.
+  // canvas material. The outer chart's outer-ring items sit in its transit
+  // band (biwheelRingBodies); aspects have no room in these designs.
   const biwheelStyle = activeBiwheelStyle(snapshot);
   if (biwheelStyle) {
     if (layer === "outer-label") return;

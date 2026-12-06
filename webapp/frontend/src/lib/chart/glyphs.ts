@@ -88,12 +88,13 @@ export const SIGN_GLYPHS_2 = ["m","n","o","p","q","r","s","t","u","v","w","x"] a
 
 // common.py: Common.MoonPhases — dedicated Morinus lunar-phase artwork in
 // synodic order. These are font slots, not Unicode moon-symbol substitutes.
+// The inked part is the lit part: Full Moon filled, New Moon a ring.
 export type MoonPhaseGlyphId = "new" | "first_quarter" | "full" | "last_quarter";
 export const MOON_PHASE_GLYPHS: Record<MoonPhaseGlyphId, string> = {
-  new: "y",
-  first_quarter: "z",
-  full: "{",
-  last_quarter: "|",
+  new: "{",
+  first_quarter: "|",
+  full: "y",
+  last_quarter: "z",
 };
 
 // common.py:368 — aspect index aligns with chart.Chart aspect constants.

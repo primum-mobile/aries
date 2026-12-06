@@ -10,6 +10,7 @@ import type { TileDef } from "../kit";
 import almuten_chart from "./almuten-chart-legacy";
 import almuten_zodiacal from "./almuten_zodiacal";
 import antiscia from "./antiscia";
+import ascensional_times from "./ascensional_times";
 import dodecatemoria from "./dodecatemoria";
 import fixed_stars from "./fixed_stars";
 import fixed_stars_aspects from "./fixed_stars_aspects";
@@ -20,7 +21,9 @@ import midpoints from "./midpoints";
 import misc from "./misc";
 import mundane_positions from "./mundane_positions";
 import paranatellonta from "./paranatellonta";
+import phasis from "./phasis";
 import planetary_hours from "./planetary_hours";
+import planetary_years from "./planetary_years";
 import rise_set from "./rise_set";
 import speeds from "./speeds";
 import zodpars from "./zodpars";
@@ -33,8 +36,8 @@ export const KIT_TILES: TileDef[] = [
   paranatellonta,
 ];
 
-/** Midpoints: its own tile (group columns), after the design's order. */
-const OWN = new Map([...KIT_TILES, midpoints].map((def) => [def.id, def]));
+/** Midpoints (group columns), Phasis, Ascensional times and Planetary years: their own tiles, after the design's order. */
+const OWN = new Map([...KIT_TILES, midpoints, phasis, ascensional_times, planetary_years].map((def) => [def.id, def]));
 const GENERIC = new Map<string, TileDef>();
 
 /** The tile definition of a table: its own, else the generic Grid. */

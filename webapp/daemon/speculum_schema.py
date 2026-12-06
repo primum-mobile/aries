@@ -22,7 +22,8 @@ REGIO_CAMP_HOUSE_SYSTEMS = frozenset({"R", "C"})
 # ``label``/``labelKey`` is the full name (Settings, header tooltip, text
 # export). ``short``/``shortKey``, when present, is the table header: the
 # abbreviation attested in the primary-direction literature (Estadella, Marr,
-# Polich/Page, Gansten, Millard): RA, Decl, AD, SA, MD, HD, ADP, OA/OD, Pole.
+# Polich/Page, Gansten, Millard): RA, Decl, AD, SA, MD, HD, ADP, OA/OD, Pole;
+# DH is the hourly distance of the Italian Placidian school.
 PLACIDIAN_COLUMNS = (
     {"id": "lon", "idx": 0, "label": "Longitude", "labelKey": "Longitude"},
     {"id": "lat", "idx": 1, "label": "Latitude", "labelKey": "Latitude"},
@@ -39,7 +40,8 @@ PLACIDIAN_COLUMNS = (
     {"id": "hd", "idx": 7, "label": "Horizondist", "labelKey": "Horizondist",
      "short": "HD", "shortKey": "SpeculumHeadHD"},
     {"id": "th", "idx": 8, "label": "Temporalhour", "labelKey": "TemporalHour"},
-    {"id": "hod", "idx": 9, "label": "Hourlydist", "labelKey": "HourlyDist"},
+    {"id": "hod", "idx": 9, "label": "Hourlydist", "labelKey": "HourlyDist",
+     "short": "DH", "shortKey": "SpeculumHeadDH"},
     {"id": "pmp", "idx": 10, "label": "PMP", "labelKey": "PMP"},
     {"id": "adph", "idx": 11, "label": "AD (Pole H.)", "labelKey": "AscDiffPole",
      "short": "ADP", "shortKey": "SpeculumHeadADP"},
@@ -52,6 +54,13 @@ PLACIDIAN_COLUMNS = (
     {"id": "elv", "idx": 15, "label": "Altitude", "labelKey": "ELV"},
 )
 
+# The Regio/Camp family shows the Placidian hourly distance (DH) too. The
+# engine's Regio/Camp tuple has 14 fields, so the table appends the body's
+# Placidian ``hod`` at this index. Visibility is stored per index in
+# ``options.speculums[1]``: a new index after the old ones keeps every saved
+# choice in place, and a saved 14-field row is completed with the default.
+REGIO_HOURLY_DISTANCE_IDX = 14
+
 REGIOMONTAN_COLUMNS = (
     {"id": "lon", "idx": 0, "label": "Longitude", "labelKey": "Longitude"},
     {"id": "lat", "idx": 1, "label": "Latitude", "labelKey": "Latitude"},
@@ -63,6 +72,9 @@ REGIOMONTAN_COLUMNS = (
      "short": "MD", "shortKey": "SpeculumHeadMD"},
     {"id": "hd", "idx": 5, "label": "Horizondist", "labelKey": "Horizondist",
      "short": "HD", "shortKey": "SpeculumHeadHD"},
+    # The Placidian hourly distance of the same body.
+    {"id": "hod", "idx": REGIO_HOURLY_DISTANCE_IDX, "label": "Hourlydist", "labelKey": "HourlyDist",
+     "short": "DH", "shortKey": "SpeculumHeadDH"},
     {"id": "zd", "idx": 6, "label": "ZD", "labelKey": "ZD"},
     {"id": "pole", "idx": 7, "label": "Pole", "labelKey": "Pole"},
     {"id": "q", "idx": 8, "label": "Q", "labelKey": "Q"},

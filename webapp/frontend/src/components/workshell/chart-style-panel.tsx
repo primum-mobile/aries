@@ -4,8 +4,9 @@
 "use client";
 
 import { WHEEL_ARROW_STYLES, type WheelArrowStyle } from "@/lib/chart/wheel-render-style";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { WheelCompositionInspector } from "./wheel-composition-inspector";
-import { WheelPresetControls } from "./wheel-preset-controls";
+import { WheelPresetControls, WheelStyleNameForm, type WheelStyleSaveReport } from "./wheel-preset-controls";
 import { enqueueWheelPresetWrite, saveWheelAsStyle } from "@/lib/daemon/wheel-preset-sync";
 import { applyWheelTheme, checkedStyleLabSaveContext, synchronizeWheelTheme } from "@/lib/daemon/wheel-theme-transition";
 import { drainStyleDraftLane, handleStyleDraftPush, retryStyleDraftWrites, scheduleStyleDraftFlush,
@@ -3531,6 +3532,8 @@ export function ChartStylePanel({
   onClose?: () => void;
 }) {
   const t = useT();
+  // Desktop: the sidebar's corner X closes this view; the phone keeps its own.
+  const mobile = useMobileLayout();
   const compositionProfile = useSceneWheelProfile();
   const selectedElement = useChartStyleEditorStore((state) => state.selectedElement);
   const sceneElements = useChartStyleEditorStore((state) => state.sceneElements);
@@ -3576,6 +3579,8 @@ export function ChartStylePanel({
   const [themeSources, setThemeSources] = useState<readonly StyleLabThemeSource[]>([]);
   // Save as new and Rename share one name form; only one is open at a time.
   const [nameForm, setNameForm] = useState<"saveAs" | "rename" | "wheelStyle" | null>(null);
+  const wheelStyleSectionRef = useRef<HTMLDetailsElement>(null);
+  const wheelStyleInputRef = useRef<HTMLInputElement>(null);
   const [newThemeName, setNewThemeName] = useState("");
   const [deleteThemeSource, setDeleteThemeSource] = useState<StyleLabThemeSource | null>(null);
   const [elementClipboard, setElementClipboard] = useState<ElementStyleClipboard | null>(null);
@@ -3938,21 +3943,36 @@ export function ChartStylePanel({
     t,
   ]);
 
+  // The theme menu item and the wheel style row's Save button open the same
+  // name form, rendered in the wheel style row; its submit is saveWheelStyle
+  // below. The menu item unfolds the wheel style section first.
+  const openWheelStyleForm = useCallback((): void => {
+    if (wheelStyleSectionRef.current) wheelStyleSectionRef.current.open = true;
+    setNewThemeName("");
+    setNameForm("wheelStyle");
+  }, []);
+
+  useEffect(() => {
+    if (nameForm === "wheelStyle") wheelStyleInputRef.current?.scrollIntoView({ block: "nearest" });
+  }, [nameForm]);
+
   // "Save wheel as style…": the catalog gains a copy of the theme's wheel for
-  // the wheel type being edited; the theme itself is not touched.
-  const saveWheelStyle = useCallback((event?: FormEvent<HTMLFormElement>): void => {
+  // the wheel type being edited; the theme itself is not touched. A failure
+  // keeps the field open and shows on the wheel style row.
+  const saveWheelStyle = useCallback((event: FormEvent<HTMLFormElement> | undefined, report: WheelStyleSaveReport): void => {
     event?.preventDefault();
     const name = newThemeName.trim();
     if (!name || syncInFlightRef.current) return;
     syncInFlightRef.current = true;
     void saveWheelAsStyle(compositionProfile, name)
       .then(() => {
+        report(null);
         setNameForm(null);
         setNewThemeName("");
         setSyncStatus("synced", t("styleLab.status.wheelStyleSaved", { name }));
       })
       .catch((error: unknown) => {
-        setSyncStatus("error", userErrorMessage(error, t));
+        report(error);
       })
       .finally(() => {
         syncInFlightRef.current = false;
@@ -4740,7 +4760,12 @@ export function ChartStylePanel({
             >
               <Ellipsis size={14} />
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-auto min-w-[var(--aries-menu-dropdown-min-width)]">
+            <DropdownMenuContent
+              align="end"
+              className="w-auto min-w-[var(--aries-menu-dropdown-min-width)]"
+              // "Save wheel as style…" leaves focus in the row's name field.
+              finalFocus={() => wheelStyleInputRef.current ?? true}
+            >
               <DropdownMenuItem
                 disabled={!canRenameTheme}
                 onClick={() => {
@@ -4761,10 +4786,7 @@ export function ChartStylePanel({
               </DropdownMenuItem>
               <DropdownMenuItem
                 disabled={!canSaveWheelStyle}
-                onClick={() => {
-                  setNewThemeName("");
-                  setNameForm("wheelStyle");
-                }}
+                onClick={openWheelStyleForm}
               >
                 {t("styleLab.action.saveWheelAsStyle")}
               </DropdownMenuItem>
@@ -4789,7 +4811,14 @@ export function ChartStylePanel({
               key={domain}
               type="button"
               aria-pressed={editorDomain === domain}
-              onClick={() => setEditorDomain(domain)}
+              onClick={() => {
+                // The wheel style name field lives in the chart domain's row.
+                if (domain !== "chart" && nameForm === "wheelStyle") {
+                  setNameForm(null);
+                  setNewThemeName("");
+                }
+                setEditorDomain(domain);
+              }}
               className={cn(
                 "h-7 rounded-[var(--aries-radius-control-compact)] text-[length:var(--aries-font-size-small)]",
                 editorDomain === domain
@@ -4802,14 +4831,31 @@ export function ChartStylePanel({
           ))}
         </div>
         {editorDomain === "chart" && (
-          <details className="group mb-2">
+          <details ref={wheelStyleSectionRef} className="group mb-2">
             <summary className="flex min-h-7 cursor-pointer list-none items-center gap-1.5 rounded-[var(--aries-radius-control-compact)] px-1 text-[length:var(--aries-font-size-small)] hover:bg-[var(--aries-navbar-hover-bg)]">
               <ChevronDown aria-hidden="true" size={12} className="-rotate-90 group-open:rotate-0" />
               <span>{t("wheelPreset.title")}</span>
             </summary>
             {/* Keep preset writers and ring selection mounted while folded. */}
             <div className="max-h-[35vh] overflow-y-auto pt-1">
-              <WheelPresetControls profile={compositionProfile} />
+              <WheelPresetControls
+                profile={compositionProfile}
+                canSaveAsStyle={canSaveWheelStyle}
+                onSaveAsStyle={openWheelStyleForm}
+                nameField={nameForm === "wheelStyle" ? (report) => (
+                  <WheelStyleNameForm
+                    inputRef={wheelStyleInputRef}
+                    value={newThemeName}
+                    canSubmit={canSaveAs && wheelContextSource === remoteSourceThemeName}
+                    onChange={setNewThemeName}
+                    onSubmit={(event) => saveWheelStyle(event, report)}
+                    onCancel={() => {
+                      setNameForm(null);
+                      setNewThemeName("");
+                    }}
+                  />
+                ) : undefined}
+              />
               <WheelCompositionInspector profile={compositionProfile} />
             </div>
           </details>
@@ -4879,7 +4925,7 @@ export function ChartStylePanel({
           <IconButton label={t("styleLab.action.redo")} disabled={!redoStack.length} onClick={redo}>
             <Redo2 size={14} />
           </IconButton>
-          {onClose ? (
+          {onClose && mobile ? (
             <IconButton label={t("inspector.closeInspector")} onClick={onClose}>
               <X size={15} />
             </IconButton>
@@ -5057,16 +5103,16 @@ export function ChartStylePanel({
           })
         )}
       </div>
-      {nameForm ? (
+      {nameForm === "saveAs" || nameForm === "rename" ? (
         <form
           className="shrink-0 border-t border-[color:var(--aries-inspector-divider-color)] p-2"
-          onSubmit={nameForm === "rename" ? renameTheme : nameForm === "wheelStyle" ? saveWheelStyle : saveAsTheme}
+          onSubmit={nameForm === "rename" ? renameTheme : saveAsTheme}
         >
           <label
             htmlFor="style-lab-new-theme-name"
             className="mb-1 block text-[length:var(--aries-font-size-micro)] text-[color:var(--aries-inspector-muted-color)]"
           >
-            {nameForm === "wheelStyle" ? t("wheelPreset.name") : t("styleLab.saveAs.name")}
+            {t("styleLab.saveAs.name")}
           </label>
           <input
             data-aries-control-appearance="local"
@@ -5074,7 +5120,7 @@ export function ChartStylePanel({
             autoFocus
             maxLength={80}
             value={newThemeName}
-            placeholder={nameForm === "wheelStyle" ? t("wheelPreset.name") : t("styleLab.saveAs.placeholder")}
+            placeholder={t("styleLab.saveAs.placeholder")}
             className="h-8 w-full rounded-[var(--aries-radius-control-compact)] border border-[color:var(--aries-inspector-divider-color)] bg-[var(--aries-inspector-background)] px-2 text-[length:var(--aries-font-size-small)] text-[color:var(--aries-inspector-value-color)] outline-none focus:border-[color:var(--aries-inspector-interactive-color)]"
             onChange={(event) => setNewThemeName(event.currentTarget.value)}
           />
@@ -5094,12 +5140,10 @@ export function ChartStylePanel({
               disabled={
                 !newThemeName.trim()
                 || (nameForm === "rename" ? !canDeleteTheme : !canSaveAs)
-                || (nameForm === "wheelStyle" && wheelContextSource !== remoteSourceThemeName)
               }
               className="inline-flex h-7 items-center rounded-[var(--aries-radius-control-compact)] border border-[color:var(--aries-inspector-divider-color)] px-2 text-[length:var(--aries-font-size-small)] text-[color:var(--aries-inspector-title-color)] hover:bg-[var(--aries-navbar-hover-bg)] disabled:cursor-default disabled:opacity-30"
             >
-              {nameForm === "rename" ? t("styleLab.rename.save")
-                : nameForm === "wheelStyle" ? t("wheelPreset.save") : t("styleLab.saveAs.save")}
+              {nameForm === "rename" ? t("styleLab.rename.save") : t("styleLab.saveAs.save")}
             </button>
           </div>
         </form>

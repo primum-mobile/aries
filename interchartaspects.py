@@ -46,15 +46,16 @@ def _aspect_delta(inner_lon, outer_lon, aspect_type):
 	return abs(distance - chart.Chart.Aspects[aspect_type]), distance
 
 
-def calc_planetary_interchart_aspects(inner_chart, outer_chart, opts, enabled_aspects=None, traditional_filter=None):
+def calc_planetary_interchart_aspects(inner_chart, outer_chart, opts, enabled_aspects=None, traditional_filter=None, *, include_descnode=False):
 	if inner_chart is None or outer_chart is None:
 		return []
 	inner_planet_ids = common.common.get_visible_chart_planet_ids(
-		inner_chart, opts, include_descnode=False, include_chiron=True
+		inner_chart, opts, include_descnode=include_descnode, include_chiron=True
 	)
 	outer_planet_ids = common.common.get_visible_chart_planet_ids(
-		outer_chart, opts, include_descnode=False, include_chiron=True
+		outer_chart, opts, include_descnode=include_descnode, include_chiron=True
 	)
+	nodes = (astrology.SE_MEAN_NODE, astrology.SE_TRUE_NODE)
 	results = []
 	for outer_idx in outer_planet_ids:
 		outer_body = common.common.get_chart_planet(outer_chart, outer_idx)
@@ -63,6 +64,9 @@ def calc_planetary_interchart_aspects(inner_chart, outer_chart, opts, enabled_as
 		outer_lon = outer_body.data[planets.Planet.LONG]
 		outer_orb_idx = outer_chart.get_planet_orb_index(outer_idx)
 		for inner_idx in inner_planet_ids:
+			# Preserve the existing North Node comparison without adding axis lines.
+			if outer_idx in nodes and inner_idx in nodes and astrology.SE_TRUE_NODE in (outer_idx, inner_idx):
+				continue
 			inner_body = common.common.get_chart_planet(inner_chart, inner_idx)
 			if inner_body is None:
 				continue

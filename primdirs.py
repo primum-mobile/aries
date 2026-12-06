@@ -631,15 +631,10 @@ class PrimDirs:
 				chrt.calcSyzygy()
 
 			needs_parts = (
-				getattr(chrt, 'parts', None) is not None
+				getattr(chrt, 'lots', None) is not None
 				or bool(getattr(opts, 'pdpromarabicparts', False))
 				or bool(getattr(opts, 'pdsigarabicparts', False))
 			)
-			if needs_parts and hasattr(chrt, 'calcArabicParts'):
-				# Lots built from a cusp use the PD system's houses, never
-				# the house system displayed on the wheel.
-				chrt.calcArabicParts(PrimDirs.pd_system_houses(chrt, opts))
-
 			if getattr(chrt, 'fixstars', None) is not None or bool(getattr(opts, 'pdfixstars', False)):
 				if hasattr(chrt, 'rebuildFixStars'):
 					chrt.rebuildFixStars()
@@ -654,6 +649,11 @@ class PrimDirs:
 						chrt.obl[0],
 						getattr(chrt, 'ayanamsha_offset', 0.0),
 					)
+
+			if needs_parts and hasattr(chrt, 'calcLots'):
+				# Lots built from a cusp use the PD system's houses, never
+				# the house system displayed on the wheel.
+				chrt.calcLots(PrimDirs.pd_system_houses(chrt, opts))
 
 			if getattr(opts, 'pdcustomer', False) and hasattr(chrt, '_ensure_pd_customer_point'):
 				chrt._ensure_pd_customer_point(False)

@@ -23,6 +23,7 @@ from engine import prog_log
 from engine import synodic_cycle
 from engine.dignity_display import dignity_color, minor_dignity_count
 import fortune
+import heliacal_events
 import houses
 import mtexts
 import planets
@@ -488,9 +489,11 @@ def search_progress(catalog, chrt, query, start_date, end_date, limit):
 	sign_change_technique = _sign_change_technique(query)
 	if sign_change_technique is not None:
 		for window_start_jd, window_end_jd in _iter_progress_jd_windows(start_jd, end_jd):
-			raw_rows.extend(_search_sign_change_rows(catalog, chrt, query.promittor_ids, window_start_jd, window_end_jd, sign_change_technique))
-			raw_rows.extend(_search_station_rows(catalog, chrt, query.promittor_ids, window_start_jd, window_end_jd, sign_change_technique, runtime))
-			raw_rows.extend(_search_cazimi_rows(catalog, chrt, query.promittor_ids, window_start_jd, window_end_jd, sign_change_technique, runtime))
+			if query.sign_change_ingresses:
+				raw_rows.extend(_search_sign_change_rows(catalog, chrt, query.promittor_ids, window_start_jd, window_end_jd, sign_change_technique))
+			if query.sign_change_synodic:
+				raw_rows.extend(_search_station_rows(catalog, chrt, query.promittor_ids, window_start_jd, window_end_jd, sign_change_technique, runtime))
+				raw_rows.extend(_search_cazimi_rows(catalog, chrt, query.promittor_ids, window_start_jd, window_end_jd, sign_change_technique, runtime))
 			yield (
 				'sign_changes',
 				*_prepare_search_rows(raw_rows, catalog, chrt, query, runtime, limit),
@@ -1047,13 +1050,15 @@ def _search_date_window(
 
 	sign_change_technique = _sign_change_technique(query)
 	if sign_change_technique is not None:
-		raw_rows.extend(_search_sign_change_rows(catalog, chrt, query.promittor_ids, start_jd, end_jd, sign_change_technique))
-		if should_cancel is not None and should_cancel():
-			raise _SearchCursorCancelled()
-		raw_rows.extend(_search_station_rows(catalog, chrt, query.promittor_ids, start_jd, end_jd, sign_change_technique, runtime))
-		if should_cancel is not None and should_cancel():
-			raise _SearchCursorCancelled()
-		raw_rows.extend(_search_cazimi_rows(catalog, chrt, query.promittor_ids, start_jd, end_jd, sign_change_technique, runtime))
+		if query.sign_change_ingresses:
+			raw_rows.extend(_search_sign_change_rows(catalog, chrt, query.promittor_ids, start_jd, end_jd, sign_change_technique))
+			if should_cancel is not None and should_cancel():
+				raise _SearchCursorCancelled()
+		if query.sign_change_synodic:
+			raw_rows.extend(_search_station_rows(catalog, chrt, query.promittor_ids, start_jd, end_jd, sign_change_technique, runtime))
+			if should_cancel is not None and should_cancel():
+				raise _SearchCursorCancelled()
+			raw_rows.extend(_search_cazimi_rows(catalog, chrt, query.promittor_ids, start_jd, end_jd, sign_change_technique, runtime))
 
 	return _prepare_search_rows(raw_rows, catalog, chrt, query, runtime, limit)
 
@@ -3056,12 +3061,28 @@ def _search_heliacal_phases(catalog, chrt, promittor_ids, start_jd, end_jd, runt
 		getattr(getattr(chrt, 'options', None), 'phasismode', phasiscalc.PHASIS_MODE_SIMPLE_SWEP)
 	)
 	calculation_place = _heliacal_calculation_place_payload(chrt)
+	observer = None
 	for kind, target, prom_id in _heliacal_promittors(catalog, promittor_ids):
 		try:
+			# Planets and fixed stars go through the heliacal entry point with
+			# the chart's phasis mode. It fills the per-mode method and mode
+			# defaults. A star the mode does not support yields no event.
+			if observer is None:
+				observer = heliacal_events.ObserverContext.from_chart(chrt)
 			if kind == 'fixstar':
-				events = list(phasiscalc.iter_swe_heliacal_fixstar_events(chrt, target, start_jd, end_jd))
+				body = heliacal_events.HeliacalBody.fixstar(target)
 			else:
-				events = list(phasiscalc.iter_heliacal_planet_events(chrt, target, start_jd, end_jd, mode=phasis_mode))
+				body = heliacal_events.HeliacalBody.planet(target)
+			events = [
+				event.as_dict()
+				for event in heliacal_events.heliacal_events(
+					observer,
+					body,
+					start_jd,
+					end_jd,
+					phasis_mode,
+				)
+			]
 		except Exception:
 			events = []
 		for event in events:
@@ -3082,24 +3103,13 @@ def _search_heliacal_phases(catalog, chrt, promittor_ids, start_jd, end_jd, runt
 			row.event_label = row.notes
 			row.metadata['heliacal'] = True
 			row.metadata['heliacal_code'] = code
-			default_method = phasiscalc.HELIACAL_METHOD_SWISS
-			default_method_label = 'Swiss Ephemeris'
-			if kind != 'fixstar':
-				if int(phasis_mode) == phasiscalc.PHASIS_MODE_HELLENISTIC:
-					default_method = phasiscalc.HELIACAL_METHOD_HELLENISTIC
-					default_method_label = 'Hellenistic 15 deg elongation'
-				elif int(phasis_mode) == phasiscalc.PHASIS_MODE_ASTRONOMICAL:
-					default_method = phasiscalc.HELIACAL_METHOD_ASTRONOMICAL
-					default_method_label = 'Astronomical'
-				elif int(phasis_mode) == phasiscalc.PHASIS_MODE_ARCUS_VISIONIS:
-					default_method = phasiscalc.HELIACAL_METHOD_ARCUS_VISIONIS
-					default_method_label = 'Arcus visionis'
-			row.metadata['heliacal_method'] = event.get('heliacal_method') or default_method
-			row.metadata['heliacal_method_label'] = event.get('heliacal_method_label') or default_method_label
+			# Every event carries the method of the chart's phasis mode from
+			# the entry point.
+			row.metadata['heliacal_method'] = event.get('heliacal_method') or phasiscalc.HELIACAL_METHOD_SWISS
+			row.metadata['heliacal_method_label'] = event.get('heliacal_method_label') or 'Swiss Ephemeris'
 			if kind == 'fixstar':
+				# The mode the star was computed with, which is the chart's mode.
 				row.metadata['heliacal_requested_phasis_mode'] = int(phasis_mode)
-				if int(phasis_mode) != phasiscalc.PHASIS_MODE_SIMPLE_SWEP:
-					row.metadata['heliacal_method_fallback'] = 'fixed_star_swiss'
 			if event.get('phasis_mode') is not None:
 				row.metadata['phasis_mode'] = event.get('phasis_mode')
 				row.metadata['phasis_mode_label'] = event.get('phasis_mode_label')
@@ -3183,6 +3193,23 @@ def _search_lunations(catalog, chrt, query, start_jd, end_jd, runtime, eclipses_
 		if eclipses_only and eclipse_event is None:
 			continue
 
+		technique = (
+			searchquery.SearchQuery.TECHNIQUE_ECLIPSES
+			if eclipses_only
+			else searchquery.SearchQuery.TECHNIQUE_LUNATIONS
+		)
+		# The lunation itself is a sky event. It is listed whenever the
+		# technique is on, independent of the selected points, aspects and the
+		# contact orb; radix contacts below remain separate rows.
+		event_row = searchquery.SearchResult(technique, phase_row.aspect, moon_id, '')
+		_fill_row_from_jd(event_row, catalog, event_jd, calflag)
+		event_row.significator_label = ''
+		_mark_lunation_row(event_row, kind, eclipse_event)
+		event_row.metadata['lunation_event'] = True
+		rows.append(event_row)
+
+		if not getattr(query, 'lunation_contacts', True):
+			continue
 		for sig_id in query.significator_ids:
 			sig = catalog.get(sig_id)
 			if sig is None or getattr(sig, 'longitude', None) is None:
@@ -3195,29 +3222,28 @@ def _search_lunations(catalog, chrt, query, start_jd, end_jd, runtime, eclipses_
 				contact_orb = abs(separation - float(chart.Chart.Aspects[chart_aspect]))
 				if contact_orb > orb:
 					continue
-				technique = (
-					searchquery.SearchQuery.TECHNIQUE_ECLIPSES
-					if eclipses_only
-					else searchquery.SearchQuery.TECHNIQUE_LUNATIONS
-				)
 				row = searchquery.SearchResult(technique, aspect_id, moon_id, sig_id)
 				_fill_row_from_jd(row, catalog, event_jd, calflag)
-				row.metadata['lunation'] = True
-				row.metadata['lunation_kind'] = kind
+				_mark_lunation_row(row, kind, eclipse_event)
 				row.metadata['lunation_contact_orb'] = contact_orb
 				row.metadata['lunation_orb_limit'] = orb
-				if eclipse_event is not None:
-					row.metadata['eclipse'] = True
-					row.metadata['eclipse_kind'] = 'solar' if kind == 'new' else 'lunar'
-					row.metadata['eclipse_classification'] = radixsignals._eclipse_kind_label(eclipse_event)
-					row.metadata['eclipse_saros'] = getattr(eclipse_event, 'saros', None)
-					luminary = mtexts.txts.get('EclipseSolar' if kind == 'new' else 'EclipseLunar', 'Solar' if kind == 'new' else 'Lunar')
-					row.notes = mtexts.txts.get('EclipseLabelFormat', '{kind} {luminary} Eclipse').format(kind=row.metadata['eclipse_classification'], luminary=luminary).strip()
-				else:
-					row.notes = mtexts.txts.get('NewMoon' if kind == 'new' else 'FullMoon', 'New Moon' if kind == 'new' else 'Full Moon')
-				row.event_label = row.notes
 				rows.append(row)
 	return rows
+
+
+def _mark_lunation_row(row, kind, eclipse_event):
+	row.metadata['lunation'] = True
+	row.metadata['lunation_kind'] = kind
+	if eclipse_event is not None:
+		row.metadata['eclipse'] = True
+		row.metadata['eclipse_kind'] = 'solar' if kind == 'new' else 'lunar'
+		row.metadata['eclipse_classification'] = radixsignals._eclipse_kind_label(eclipse_event)
+		row.metadata['eclipse_saros'] = getattr(eclipse_event, 'saros', None)
+		luminary = mtexts.txts.get('EclipseSolar' if kind == 'new' else 'EclipseLunar', 'Solar' if kind == 'new' else 'Lunar')
+		row.notes = mtexts.txts.get('EclipseLabelFormat', '{kind} {luminary} Eclipse').format(kind=row.metadata['eclipse_classification'], luminary=luminary).strip()
+	else:
+		row.notes = mtexts.txts.get('NewMoon' if kind == 'new' else 'FullMoon', 'New Moon' if kind == 'new' else 'Full Moon')
+	row.event_label = row.notes
 
 
 def _apply_heliacal_display_payload(row, chrt, prom, longitude, speed_lon, event_jd):
@@ -3449,13 +3475,17 @@ def _search_solar_conjunction_rows(
 	body_objects = dict((oid, catalog.get(oid)) for oid in body_ids)
 	body_codes_by_id = dict((oid, _weather_body_code(body_objects.get(oid), chrt)) for oid in body_ids)
 
+	order_index = _weather_pair_order(catalog)
 	specs = []
 	for _planet_idx, prom_id in promittors:
+		left, right = prom_id, sun_id
+		if order_index.get(left, 0) > order_index.get(right, 0):
+			left, right = right, left
 		specs.append((
-			prom_id,
-			sun_id,
-			body_index[prom_id],
-			body_index[sun_id],
+			left,
+			right,
+			body_index[left],
+			body_index[right],
 			searchquery.SearchQuery.ASPECT_CONJUNCTION,
 			0.0,
 		))
@@ -3497,7 +3527,7 @@ def _search_solar_conjunction_rows(
 	calflag = _calendar_flag(chrt)
 	flags = _planet_flags(chrt)
 	for row in raw_rows:
-		prom = body_objects[row.promittor_id]
+		prom = body_objects[row.significator_id if row.promittor_id == sun_id else row.promittor_id]
 		prom_state = _live_object_lon_lat_state_uncached(prom, chrt, row.event_jd, flags)
 		sun_state = _live_object_lon_lat_state_uncached(sun, chrt, row.event_jd, flags)
 		if prom_state is None or sun_state is None:
@@ -3970,6 +4000,9 @@ def _row_matches_motion_filters(row, query, catalog, chrt):
 			continue
 		# An ingress destination is a zodiac sign, not a moving significator.
 		if payload_key == 'sig_display' and row.metadata.get('sign_change'):
+			continue
+		# A lunation or eclipse event has no significator to move.
+		if payload_key == 'sig_display' and row.metadata.get('lunation_event'):
 			continue
 		if (
 			motion_filter == searchquery.SearchQuery.MOTION_RX
@@ -4933,8 +4966,7 @@ def _weather_pairs(catalog, query):
 	if len(supported_prom) == 0 or len(supported_sig) == 0:
 		return [], ()
 
-	order = [obj.id for obj in catalog.objects if _is_weather_object(obj)]
-	order_index = dict((oid, idx) for idx, oid in enumerate(order))
+	order_index = _weather_pair_order(catalog)
 	seen = set()
 	pairs = []
 	for prom_id in supported_prom:
@@ -4954,6 +4986,26 @@ def _weather_pairs(catalog, query):
 
 	body_ids = tuple(sorted(set([oid for pair in pairs for oid in pair]), key=lambda oid: order_index.get(oid, 9999)))
 	return pairs, body_ids
+
+
+# Mean daily motion order: the lighter (faster) body stands on the left of a
+# pair, the order in which the lighter applies to the heavier. Asteroids keep
+# their catalog order after Pluto; the nodes and the apogee are points and
+# come last.
+_WEATHER_MEAN_SPEED_ORDER = (
+	'planet:moon', 'planet:mercury', 'planet:venus', 'planet:sun', 'planet:mars',
+	'planet:jupiter', 'planet:saturn', 'planet:chiron', 'planet:uranus',
+	'planet:neptune', 'planet:pluto',
+)
+_WEATHER_POINT_ORDER = ('planet:asc_node', 'planet:desc_node', 'planet:apogee')
+
+
+def _weather_pair_order(catalog):
+	"""Rank of every weather body for the left/right order of a pair."""
+	ranked = list(_WEATHER_MEAN_SPEED_ORDER)
+	ranked.extend(obj.id for obj in catalog.objects if _is_weather_object(obj) and obj.id not in _WEATHER_MEAN_SPEED_ORDER and obj.id not in _WEATHER_POINT_ORDER)
+	ranked.extend(_WEATHER_POINT_ORDER)
+	return dict((oid, idx) for idx, oid in enumerate(ranked))
 
 
 def _compile_weather_specs(pairs, body_ids, aspects):

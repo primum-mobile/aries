@@ -15,6 +15,9 @@ AddType text/javascript .mjs
 
 <IfModule mod_rewrite.c>
   RewriteEngine On
+  # The rules below rewrite to relative paths. Without a base, Apache resolves
+  # them against the site root when the root .htaccess also rewrites.
+  RewriteBase /webapp/
   # Pages: the Next export writes /webapp/<page> as <page>.html next to a
   # <page>/ folder of prefetch data, so /webapp/<page> and /webapp/<page>/
   # both serve <page>.html. A folder with its own index.html (and /webapp

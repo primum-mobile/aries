@@ -96,8 +96,9 @@ import { useChartPickerWorkbenchStore, usePickerPreference, usePickerSession } f
 
 import { ChartSearchMultiChoice } from "./chart-search-multi-choice";
 import { ColumnResizeHandle, useResizableTableColumns } from "./resizable-table-columns";
-import { CollectionTree } from "./collection-tree";
-import { buildCollectionTree, expandCollectionSelection, flattenCollectionTree } from "@/lib/collection-tree";
+import { CollectionDragScope, CollectionTree, useChartRowDrag, type ChartDropHandlers } from "./collection-tree";
+import { captureSidebarTabDragPreview, SidebarTabDragPreview } from "./sidebar-tab-drag-preview";
+import { buildCollectionTree, chartsMovingInto, expandCollectionSelection, flattenCollectionTree } from "@/lib/collection-tree";
 import { subscribeChartCollectionsChanged } from "@/lib/chart-picker/collections-events";
 import { sidebarRowPaddingLeft } from "@/lib/sidebar-tree-indent";
 import { LIST_BUTTON_PROPS } from "@/lib/list-tokens";
@@ -337,6 +338,21 @@ export function SystemChartPicker({
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [filter, setFilter] = React.useState("");
+  const quickFilterRef = React.useRef<HTMLInputElement | null>(null);
+  // Opening the picker (menu, Cmd+O) lands in the quick filter so a name can be
+  // typed at once. The native window is prewarmed hidden and reused, so this
+  // also runs on each "open" event, a frame later, once the window has focus.
+  const focusQuickFilter = React.useCallback(() => {
+    window.requestAnimationFrame(() => {
+      const input = quickFilterRef.current;
+      if (!input) return;
+      input.focus({ preventScroll: true });
+      input.select();
+    });
+  }, []);
+  React.useEffect(() => {
+    focusQuickFilter();
+  }, [focusQuickFilter]);
   const [sort, setSort] = usePickerPreference("listSort");
   const [selectedKeys, setSelectedKeys] = React.useState<Set<string>>(() => new Set());
   const [anchorKey, setAnchorKey] = React.useState<string | null>(null);
@@ -364,6 +380,12 @@ export function SystemChartPicker({
   const [collectionDialogError, setCollectionDialogError] = React.useState<string | null>(null);
   const [mutatingRows, setMutatingRows] = React.useState(false);
   const listRef = React.useRef<HTMLElement | null>(null);
+  // The list element itself, so the row window follows a remounted list.
+  const [listNode, setListNode] = React.useState<HTMLElement | null>(null);
+  const setListRef = React.useCallback((element: HTMLElement | null) => {
+    listRef.current = element;
+    setListNode(element);
+  }, []);
   React.useLayoutEffect(() => {
     const node = listRef.current;
     if (node) node.scrollTop = useChartPickerWorkbenchStore.getState().session.listScrollTop;
@@ -521,7 +543,7 @@ export function SystemChartPicker({
     (state) => state.theme?.appTokens["--aries-control-height"] ?? "",
   );
   const pickerRowHeight = resolveCompactControlHeight(controlHeight);
-  const virtualRows = useVirtualPickerRows(listRef, visibleRows.length, pickerRowHeight, view === "list");
+  const virtualRows = useVirtualPickerRows(listRef, listNode, visibleRows.length, pickerRowHeight, view === "list");
   const renderedRows = React.useMemo(
     () => visibleRows.slice(virtualRows.startIndex, virtualRows.endIndex),
     [visibleRows, virtualRows.startIndex, virtualRows.endIndex],
@@ -575,8 +597,9 @@ export function SystemChartPicker({
   const collectionNameValidationError = React.useMemo(() => {
     if (!collectionDialog) return null;
     const cleanName = normalizedCollectionName(collectionDialog.value);
+    // An empty name is not an error: Create stays disabled until a name is typed.
+    if (!cleanName) return null;
     if (
-      !cleanName ||
       cleanName === "." ||
       cleanName === ".." ||
       cleanName.startsWith(".") ||
@@ -673,6 +696,7 @@ export function SystemChartPicker({
         if (payload.phase === "open" && payload.visible === true) {
           setFilter("");
           dismissPickerDialogs();
+          focusQuickFilter();
           void refreshCollections().catch((err) => {
             console.warn("[chart-picker-collections-open]", err);
           });
@@ -692,7 +716,7 @@ export function SystemChartPicker({
       disposed = true;
       safeShellUnlisten(unlisten);
     };
-  }, [applyRowsPayload, refreshCollections, dismissPickerDialogs]);
+  }, [applyRowsPayload, refreshCollections, dismissPickerDialogs, focusQuickFilter]);
 
   const openRows = React.useCallback(
     async (targets: ChartPickerRow[], asSynastry = false, keepOpen = false) => {
@@ -871,8 +895,41 @@ export function SystemChartPicker({
     }
   }, [mutatingRows, refreshCollections, refreshRows]);
 
+  // Dragging a selected row carries the selection; an unselected row travels alone.
+  // The ghost is the grabbed row itself, as a sidebar tab's is.
+  const [chartDrag, setChartDrag] = React.useState<{
+    rows: ChartPickerRow[];
+    snapshot: HTMLElement;
+    pointer: { x: number; y: number };
+  } | null>(null);
+  const chartDrop = React.useMemo<ChartDropHandlers>(() => ({
+    onStart: (key, pointer) => {
+      const row = visibleRows.find((item) => item.key === key);
+      const element = listRef.current?.querySelector<HTMLElement>(`[data-chart-picker-row-key="${CSS.escape(key)}"]`);
+      if (!row || !element) return;
+      const rect = element.getBoundingClientRect();
+      setChartDrag({
+        rows: selectedKeys.has(key) ? selectedRows : [row],
+        snapshot: captureSidebarTabDragPreview(element),
+        pointer: { x: pointer.x - rect.left, y: pointer.y - rect.top },
+      });
+      if (!selectedKeys.has(key)) {
+        setSelectedKeys(new Set([key]));
+        setAnchorKey(key);
+      }
+    },
+    onDrop: (_key, collectionPath) => {
+      setChartDrag(null);
+      if (chartDrag) void moveRows(chartsMovingInto(menuCollections, chartDrag.rows, collectionPath), collectionPath);
+    },
+    onEnd: () => setChartDrag(null),
+    renderGhost: (_key, overTarget) => chartDrag ? (
+      <SidebarTabDragPreview snapshot={chartDrag.snapshot} pointer={chartDrag.pointer} overTarget={overTarget} />
+    ) : null,
+  }), [chartDrag, menuCollections, moveRows, selectedKeys, selectedRows, visibleRows]);
+
   const commitCollectionDialog = React.useCallback(async () => {
-    if (!collectionDialog || collectionNameValidationError || mutatingRows) return;
+    if (!collectionDialog || !normalizedCollectionName(collectionDialog.value) || collectionNameValidationError || mutatingRows) return;
     const name = collectionDialog.value.trim();
     if (!name) return;
     if (
@@ -1115,11 +1172,36 @@ export function SystemChartPicker({
             <div className="relative w-[var(--aries-control-search-width)]">
               <Search className="pointer-events-none absolute left-[var(--aries-control-padding-x-compact)] top-1/2 size-[var(--aries-control-icon-size)] -translate-y-1/2 text-muted-foreground" />
               <Input
+                ref={quickFilterRef}
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
+                onKeyDown={(event) => {
+                  // Type a name, press Enter: opens the selection, else the top match.
+                  if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                  event.preventDefault();
+                  void openSelected(selectedRows.length === 2);
+                }}
                 placeholder={t("picker.quickFilter")}
-                className="h-[var(--aries-control-height-small)] pl-[calc(var(--aries-control-icon-size)+var(--aries-control-padding-x)+var(--aries-control-gap-compact))] text-[length:var(--aries-font-size-reading)]"
+                className={cn(
+                  "h-[var(--aries-control-height-small)] pl-[calc(var(--aries-control-icon-size)+var(--aries-control-padding-x)+var(--aries-control-gap-compact))] text-[length:var(--aries-font-size-reading)]",
+                  filter && "pr-[var(--aries-control-height-small)]",
+                )}
               />
+              {filter ? (
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  className="absolute right-0 top-1/2 -translate-y-1/2"
+                  aria-label={t("search.clear")}
+                  onClick={() => {
+                    setFilter("");
+                    quickFilterRef.current?.focus();
+                  }}
+                >
+                  <X aria-hidden="true" />
+                </Button>
+              ) : null}
             </div>
             <Button
               type="button"
@@ -1151,6 +1233,11 @@ export function SystemChartPicker({
             </div>
           ) : null}
 
+          <CollectionDragScope
+            collections={menuCollections}
+            onNest={collections.length ? nestCollection : undefined}
+            charts={collectionDrawerOpen && collectionSectionOpen && !mutatingRows ? chartDrop : undefined}
+          >
           <div className="mx-[var(--aries-pane-wide-inset)] flex min-h-0 flex-1 gap-[var(--aries-pane-title-gap)]">
           {collectionDrawerOpen ? (
             <aside className="flex w-[var(--aries-control-search-width)] shrink-0 flex-col overflow-y-auto">
@@ -1213,7 +1300,7 @@ export function SystemChartPicker({
               ) : null}
             </aside>
           ) : null}
-          <main ref={listRef} className="min-h-0 min-w-0 flex-1 overflow-auto border border-border bg-background">
+          <main ref={setListRef} className="min-h-0 min-w-0 flex-1 overflow-auto border border-border bg-background">
             {loading ? (
               <div className="px-[var(--aries-pane-content-padding)] py-[var(--aries-pane-state-padding)] text-[length:var(--aries-font-size-small)] text-muted-foreground">
                 {t("picker.loadingCharts")}
@@ -1292,6 +1379,7 @@ export function SystemChartPicker({
                               key={row.key}
                               row={row}
                               selected={selectedKeys.has(row.key)}
+                              draggable={collectionDrawerOpen && collectionSectionOpen && !mutatingRows}
                               onSelect={selectRow}
                               onOpen={() => openRows([row], false)}
                               onContext={() => ensureContextSelection(row)}
@@ -1397,6 +1485,7 @@ export function SystemChartPicker({
             )}
           </main>
           </div>
+          </CollectionDragScope>
 
           <footer className="flex shrink-0 items-center justify-end gap-[var(--aries-pane-title-gap)] px-[var(--aries-pane-wide-inset)] py-[var(--aries-pane-title-gap)]">
             <div className="mr-auto">
@@ -1627,6 +1716,8 @@ function DeleteChartsDialog({
 
 function useVirtualPickerRows(
   containerRef: React.RefObject<HTMLElement | null>,
+  /** The mounted list; the scroll listener rebinds when it changes. */
+  listNode: HTMLElement | null,
   rowCount: number,
   rowHeight: number,
   active: boolean,
@@ -1651,9 +1742,8 @@ function useVirtualPickerRows(
   }, [containerRef, rowHeight]);
 
   React.useEffect(() => {
-    if (!active) return undefined;
-    const node = containerRef.current;
-    if (!node) return undefined;
+    const node = listNode;
+    if (!active || !node) return undefined;
     const update = () => {
       const next = { scrollTop: node.scrollTop, height: node.clientHeight };
       React.startTransition(() => setViewport(next));
@@ -1666,7 +1756,7 @@ function useVirtualPickerRows(
       node.removeEventListener("scroll", update);
       observer.disconnect();
     };
-  }, [containerRef, active]);
+  }, [listNode, active]);
 
   const startIndex = Math.max(
     0,
@@ -1693,24 +1783,30 @@ function resolveCompactControlHeight(rawControlHeight: string): number {
 function PickerRow({
   row,
   selected,
+  draggable,
   onSelect,
   onOpen,
   onContext,
 }: {
   row: ChartPickerRow;
   selected: boolean;
+  draggable: boolean;
   onSelect: (row: ChartPickerRow, event: React.MouseEvent) => void;
   onOpen: () => void;
   onContext: () => void;
 }) {
   const t = useT();
+  const { setNodeRef, listeners, isDragging } = useChartRowDrag(row.key, !draggable);
   return (
     <TableRow
+      ref={setNodeRef}
+      {...listeners}
       aria-selected={selected}
       data-chart-picker-row-key={row.key}
       className={cn(
         "h-[var(--aries-control-height-compact)] cursor-default select-none",
         selected && "bg-accent text-accent-foreground",
+        isDragging && "opacity-[var(--aries-sidebar-drag-opacity)]",
       )}
       onClick={(event) => onSelect(row, event)}
       onContextMenu={onContext}

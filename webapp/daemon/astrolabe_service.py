@@ -66,7 +66,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-import arabicparts
 import astrology
 import astrolabe_projection as proj  # wx-free stereographic math
 from webapp.daemon import astrolabe_plate_lines as plate_lines
@@ -819,7 +818,7 @@ class _ReteDirectionsCache:
     def _state(chrt):
         dependencies = tuple(getattr(chrt, name, None) for name in (
             "time", "place", "houses", "planets", "chiron", "apogee", "fortune",
-            "syzygy", "parts", "fixstars", "antiscia", "zodpars", "antzodpars",
+            "syzygy", "lots", "fixstars", "antiscia", "zodpars", "antzodpars",
             "asteroids", "cpd", "cpd2", "midpoints", "munfortune",
             "pd_arabic_part_prom", "pd_arabic_part_sig",
         ))
@@ -843,16 +842,15 @@ class _ReteDirectionsCache:
         if getattr(options, "_pd_use_display_house_cusp_significators", False):
             return None
         names = _pd_lot_names(options)
-        if names and getattr(chrt, "parts", None) is None:
+        if names and getattr(chrt, "lots", None) is None:
             # The PD engine computes its directed lots on its own copy of the
             # chart; without the chart's lots a house switch cannot be shown
             # to leave them in place.
             return None
-        lots = getattr(getattr(chrt, "parts", None), "parts", None) or () if names else ()
+        chart_lots = (getattr(chrt, "lots", None) or ()) if names else ()
         return (
             tuple(tuple(row) for row in chrt.houses.ascmc2),
-            tuple((lot[arabicparts.ArabicParts.NAME], lot[arabicparts.ArabicParts.LONG])
-                  for lot in lots if lot[arabicparts.ArabicParts.NAME] in names),
+            tuple((lot.name, lot.lon) for lot in chart_lots if lot.name in names),
         )
 
     def _store(self, chrt, options):

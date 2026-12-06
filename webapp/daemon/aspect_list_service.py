@@ -20,7 +20,6 @@ from typing import Any
 
 import astrology
 import chart_bodies
-import arabicparts
 import chart
 import common
 import dateformat
@@ -776,29 +775,14 @@ def _snapshot_motion_sample(chrt, ref: dict[str, Any]) -> dict[str, Any] | None:
     if kind == "arabicPart":
         try:
             config_index = int(ref["configIndex"])
-            parts_values = list(export_chart_json.ensure_arabic_parts(chrt) or ())
-            active_indices = []
-            for index, item in enumerate(getattr(chrt.options, "arabicparts", ()) or ()):
-                try:
-                    if not arabicparts.ArabicParts.is_active_item(item):
-                        continue
-                except Exception:
-                    pass
-                active_indices.append(index)
-            active_index = active_indices.index(config_index)
-            longitude = float(parts_values[active_index][arabicparts.ArabicParts.LONG])
-            regimes = tuple(
-                getattr(getattr(chrt, "parts", None), "motion_regimes_by_config", None)
-                or ()
-            )
-            regime = regimes[config_index] if config_index < len(regimes) else None
-            if regime is None:
-                return None
-        except (ValueError, IndexError, KeyError, TypeError):
+        except (KeyError, TypeError, ValueError):
+            return None
+        lot = next((lot for lot in export_chart_json.ensure_lots(chrt) if lot.index == config_index), None)
+        if lot is None:
             return None
         return {
-            "longitude": util.normalize(longitude),
-            "regime": ("rebuiltArabicPart", config_index, regime),
+            "longitude": util.normalize(lot.lon),
+            "regime": ("rebuiltArabicPart", config_index, lot.regime),
             "canAct": False,
             "valid": True,
         }

@@ -1814,60 +1814,14 @@ def compute_natal_ascendant_acg_for_chart(
 # ---------------------------------------------------------------------------
 # Convenience: build point sets from an existing Morinus chart
 
-def points_from_chart(chart, *, include_parts: bool = True) -> tuple[ACGPoint, ...]:
-    """Full ACG point set for a chart: default luminaries/planets/nodes/Chiron
-    plus Arabic parts (if present). Fixed stars are *not* included by default
-    (they need an explicit selection — typically done via ``fixstarspddlg``).
+def points_from_chart(chart) -> tuple[ACGPoint, ...]:
+    """Default ACG point set: luminaries, planets, nodes and Chiron. Lots and
+    fixed stars come from the point records (``astrocart_spec``) as explicit
+    selections.
 
-    The caller is expected to route this through ``compute_acg``. The function
-    is intentionally permissive: missing attributes on the chart are skipped.
+    The caller is expected to route this through ``compute_acg``.
     """
-    out: list[ACGPoint] = list(DEFAULT_POINTS)
-
-    if include_parts:
-        parts = getattr(chart, "arabicparts", None)
-        if parts is not None:
-            for ap in _iter_arabic_parts(parts):
-                pid, label, lon = ap
-                out.append(ACGPoint(
-                    id=f"lot_{pid}",
-                    label=label,
-                    kind=KIND_LOT,
-                    ecliptic=(float(lon), 0.0),
-                ))
-
-    return tuple(out)
-
-
-def _iter_arabic_parts(parts_obj):
-    """Best-effort iteration over a Morinus ArabicParts-ish container.
-
-    Yields (slug, label, ecliptic_lon_deg) tuples. Tolerant of shape since
-    the Morinus arabic-parts structure varies (list / dict / custom object).
-    """
-    items = None
-    if hasattr(parts_obj, "parts"):
-        items = parts_obj.parts
-    elif isinstance(parts_obj, (list, tuple)):
-        items = parts_obj
-    elif isinstance(parts_obj, dict):
-        items = parts_obj.items()
-    if items is None:
-        return
-
-    for entry in items:
-        try:
-            if isinstance(entry, tuple) and len(entry) == 2:
-                key, val = entry
-                label = str(key)
-                lon = float(getattr(val, "lon", val))
-            else:
-                label = str(getattr(entry, "name", None) or getattr(entry, "label", None) or "lot")
-                lon = float(getattr(entry, "lon", None) or getattr(entry, "longitude", None))
-        except Exception:
-            continue
-        slug = label.lower().replace(" ", "_")
-        yield slug, label, lon
+    return tuple(DEFAULT_POINTS)
 
 
 def star_point(name: str, label: str | None = None) -> ACGPoint:

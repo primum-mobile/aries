@@ -879,6 +879,8 @@ class TransitSearchService:
             "builtinSignificatorIds": catalog.builtin_significator_ids[:],
             "partIds": catalog.part_ids[:],
             "aspects": self._aspect_payloads(),
+            # Transit Calendar contents and range defaults (options ``search`` group).
+            "searchOptions": self._search_options(opts),
             "presets": {
                 "transitCalendar": self._transit_calendar_ids(catalog, point_options or opts),
                 "aspects": {
@@ -919,6 +921,8 @@ class TransitSearchService:
                 # Find transits targets the clicked point; ingresses have no
                 # receiving point and belong to the general Search defaults.
                 "includeSignChanges": False if initial_id else bool(getattr(opts, "search_sign_changes", False)),
+                "signChangeIngresses": bool(getattr(opts, "search_sign_change_ingresses", True)),
+                "signChangeSynodic": bool(getattr(opts, "search_sign_change_synodic", True)),
                 "promittorMotion": self._valid_motion_filter(
                     getattr(opts, "search_promittor_motion", "")
                 ),
@@ -927,6 +931,8 @@ class TransitSearchService:
                 ),
                 "moonPhase": str(getattr(opts, "search_moon_phase", "") or ""),
                 "lunationOrb": float(getattr(opts, "search_lunation_orb", 3.0)),
+                # Find transits is a natal search; only the Transit Calendar turns contacts off.
+                "lunationContacts": True if initial_id else bool(getattr(opts, "search_lunation_contacts", True)),
                 "partFilter": str(getattr(opts, "search_part_filter", "") or ""),
                 "defaultOffsetMonths": self._coerce_month_option("search_default_offset_months", -2, -120, 120),
                 "defaultRangeMonths": self._coerce_month_option("search_default_range_months", 12, 1, 120),
@@ -1405,6 +1411,10 @@ class TransitSearchService:
             ])
         query.set_aspects(self._valid_aspects(payload.get("aspects")))
         query.set_include_sign_changes(bool(payload.get("includeSignChanges", False)))
+        query.set_sign_change_parts(
+            ingresses=bool(payload.get("signChangeIngresses", True)),
+            synodic=bool(payload.get("signChangeSynodic", True)),
+        )
         query.set_object_motion_filters(payload.get("objectMotionFilters") or {})
         query.set_promittor_motion_filter(
             self._valid_motion_filter(payload.get("promittorMotion"))
@@ -1414,6 +1424,7 @@ class TransitSearchService:
         )
         query.set_moon_phase_filter(payload.get("moonPhase"))
         query.set_lunation_orb(payload.get("lunationOrb", 3.0))
+        query.set_lunation_contacts(payload.get("lunationContacts", True) is not False)
         progression_method = payload.get("progressionMethod")
         if progression_method is not None:
             try:
@@ -1554,6 +1565,10 @@ class TransitSearchService:
         )
         query.set_aspects(self._valid_aspects(payload.get("aspects")))
         query.set_include_sign_changes(bool(payload.get("includeSignChanges", False)))
+        query.set_sign_change_parts(
+            ingresses=bool(payload.get("signChangeIngresses", True)),
+            synodic=bool(payload.get("signChangeSynodic", True)),
+        )
         query.set_promittor_motion_filter(
             self._valid_motion_filter(payload.get("promittorMotion"))
         )
@@ -1562,6 +1577,7 @@ class TransitSearchService:
         )
         query.set_moon_phase_filter(payload.get("moonPhase"))
         query.set_lunation_orb(payload.get("lunationOrb", 3.0))
+        query.set_lunation_contacts(payload.get("lunationContacts", True) is not False)
         start_date = self._parse_date(payload.get("fromDate")) or datetime.date.today()
         end_date = self._parse_date(payload.get("toDate")) or start_date
         self._persist_search_options(query, start_date, end_date, payload, catalog=catalog)
@@ -1956,7 +1972,7 @@ class TransitSearchService:
             "techniqueLabel": searchbackend.format_result_technique_label(row),
             "aspect": row.aspect,
             "aspectLabel": searchbackend.ASPECT_LABEL_BY_ID.get(row.aspect, row.aspect),
-            "aspectGlyph": "" if row.metadata.get("sign_change") or row.metadata.get("station") or row.metadata.get("cazimi") or row.metadata.get("heliacal") else searchbackend._search_aspect_glyph(row.aspect),
+            "aspectGlyph": "" if row.metadata.get("sign_change") or row.metadata.get("station") or row.metadata.get("heliacal") or row.metadata.get("lunation_event") else searchbackend._search_aspect_glyph(self._display_aspect(row)),
             "eventGlyph": common.get_moon_phase_glyph(moon_phase_kind),
             "eventGlyphFont": "morinus",
             "promittorId": row.promittor_id,
@@ -2021,13 +2037,21 @@ class TransitSearchService:
             payload["temporal"] = temporal
         return payload
 
+    @staticmethod
+    def _display_aspect(row: searchquery.SearchResult) -> str:
+        """The aspect a row draws: a cazimi is a conjunction with the Sun and
+        shows its glyph and colour; the Tech column names it Cazimi."""
+        if row.aspect == searchquery.SearchQuery.ASPECT_CAZIMI:
+            return searchquery.SearchQuery.ASPECT_CONJUNCTION
+        return row.aspect
+
     def _aspect_color(self, row: searchquery.SearchResult, display_options=None) -> str:
         display_options = display_options or effective_display_options(
             chart_snapshot_service.options
         )
         if row.metadata.get("sign_change"):
             return self._rgb_css(getattr(display_options, "clrtexts", (0, 0, 0)))
-        chart_aspect = searchbackend.ASPECT_INDEX_BY_ID.get(row.aspect)
+        chart_aspect = searchbackend.ASPECT_INDEX_BY_ID.get(self._display_aspect(row))
         if chart_aspect is None:
             return self._rgb_css(getattr(display_options, "clrtexts", (0, 0, 0)))
         colors = getattr(display_options, "clraspect", ())
@@ -2047,7 +2071,7 @@ class TransitSearchService:
         color = self._aspect_color(row, display_options)
         return aspect_color_role(
             display_options,
-            searchbackend.ASPECT_INDEX_BY_ID.get(row.aspect),
+            searchbackend.ASPECT_INDEX_BY_ID.get(self._display_aspect(row)),
             resolved_color=color,
         )
 
@@ -2274,6 +2298,12 @@ class TransitSearchService:
         ]
 
     @staticmethod
+    def _search_options(opts: Any) -> dict[str, Any]:
+        from webapp.daemon.options_service import OptionsService
+
+        return OptionsService._read_search(opts)
+
+    @staticmethod
     def _transit_calendar_ids(catalog: searchcatalog.SearchCatalog, opts: Any) -> list[str]:
         """Sun..Pluto without the Moon, minus the modern planets the user has switched off."""
         modern = {
@@ -2393,10 +2423,13 @@ class TransitSearchService:
             catalog, query.significator_ids, getattr(opts, "search_significator_ids", []),
         )
         opts.search_sign_changes = bool(query.include_sign_changes)
+        opts.search_sign_change_ingresses = bool(query.sign_change_ingresses)
+        opts.search_sign_change_synodic = bool(query.sign_change_synodic)
         opts.search_promittor_motion = query.promittor_motion_filter
         opts.search_significator_motion = query.significator_motion_filter
         opts.search_moon_phase = query.moon_phase_filter
         opts.search_lunation_orb = query.lunation_orb
+        opts.search_lunation_contacts = bool(query.lunation_contacts)
         opts.search_part_filter = str(payload.get("partFilter") or "")
         opts.search_from = (start_date.year, start_date.month, start_date.day)
         opts.search_to = (end_date.year, end_date.month, end_date.day)

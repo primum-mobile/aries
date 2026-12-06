@@ -15,17 +15,17 @@ state is built only when a selected ring family needs it.
 """
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import antiscia
-import arabicparts
 import astrology
 import chart
+import chart_bodies
+import chart_points
 import common
 import eclipses
-import fortune
 import houses
+import lots
 import options as options_mod
 import placspec
 import planets
@@ -77,18 +77,6 @@ def _fixed_star_flags(chrt) -> int:
     if int(getattr(chrt.options, "ayanamsha", 0) or 0):
         flags |= astrology.SEFLG_SIDEREAL
     return flags
-
-
-def _active_part_config_indices(options) -> tuple[int, ...]:
-    result = []
-    for index, item in enumerate(getattr(options, "arabicparts", ()) or ()):
-        try:
-            if not arabicparts.ArabicParts.is_active_item(item):
-                continue
-        except Exception:
-            pass
-        result.append(index)
-    return tuple(result)
 
 
 class ChartMotionEvaluator:
@@ -529,7 +517,7 @@ class ChartMotionEvaluator:
         self._eclipse_cache[key] = result
         return result
 
-    def _arabic_parts(self, jd: float) -> dict[str, Any] | None:
+    def _lots(self, jd: float) -> dict[int, lots.Lot] | None:
         key = self._jd_key(jd)
         if key in self._parts_cache:
             return self._parts_cache[key]
@@ -537,88 +525,18 @@ class ChartMotionEvaluator:
         fort = self.fortune(jd)
         if house_state is None or fort is None:
             return None
-        hs, ayan = house_state
-        simple_planets = []
-        for body_id in range(planets.Planets.PLANETS_NUM):
-            state = self.planet(body_id, jd)
-            if state is None:
-                return None
-            simple_planets.append(SimpleNamespace(data=(state["longitude"], 0.0, 0.0, state.get("speed", 0.0))))
-        pls = SimpleNamespace(planets=simple_planets)
-        fort_obj = SimpleNamespace(
-            fortune=(float(fort["longitude"]), 0.0, 0.0, 0.0),
-            abovehorizon=bool(fort["regime"][2]),
-            regime=fort["regime"],
-        )
-
-        evaluator = self
-
-        class LazySyzygy:
-            """Resolve prenatal phase only if the selected formula reaches it."""
-
-            state: dict[str, Any] | None = None
-            attempted = False
-
-            def _resolve(self) -> dict[str, Any]:
-                if not self.attempted:
-                    self.state = evaluator._syzygy(jd, hs)
-                    self.attempted = True
-                if self.state is None:
-                    raise ValueError("Unable to resolve prenatal syzygy")
-                return self.state
-
-            @property
-            def lon(self) -> float:
-                return float(self._resolve()["longitude"])
-
-            @property
-            def regime(self) -> Any:
-                return self._resolve()["regime"]
-
-        syz = LazySyzygy()
-        try:
-            calculated = arabicparts.ArabicParts(
-                getattr(self.chart.options, "arabicparts", None),
-                hs.ascmc,
-                pls,
-                hs,
-                hs.cusps,
-                fort_obj,
-                syz,
-                self.chart.options,
-                ayan,
-                bool(getattr(self.chart, "male", True)),
-            )
-            values = list(getattr(calculated, "parts", None) or [])
-            regimes_by_config = tuple(
-                getattr(calculated, "motion_regimes_by_config", None) or ()
-            )
-        except Exception:
-            return None
-        result = {
-            "values": values,
-            "activeIndices": _active_part_config_indices(self.chart.options),
-            "regimesByConfig": regimes_by_config,
-        }
+        sky = _MomentSky(self, jd, house_state[0], bool(fort["regime"][2]))
+        result = {lot.index: lot for lot in lots.compute(lots.catalog(self.chart.options), sky)}
         self._parts_cache[key] = result
         return result
 
     def arabic_part(self, config_index: int, jd: float) -> dict[str, Any] | None:
-        bundle = self._arabic_parts(jd)
-        if bundle is None:
-            return None
-        try:
-            active_index = bundle["activeIndices"].index(int(config_index))
-            part = bundle["values"][active_index]
-            lon = float(part[arabicparts.ArabicParts.LONG])
-            regime = bundle["regimesByConfig"][int(config_index)]
-            if regime is None:
-                return None
-        except (ValueError, IndexError, TypeError, KeyError):
+        lot = (self._lots(jd) or {}).get(int(config_index))
+        if lot is None:
             return None
         return {
-            "longitude": util.normalize(lon),
-            "regime": (regime, int(config_index)),
+            "longitude": util.normalize(lot.lon),
+            "regime": (lot.regime, int(config_index)),
             "canAct": False,
             "valid": True,
         }
@@ -747,6 +665,46 @@ class ChartMotionEvaluator:
         if kind == "arabicPart":
             return self.arabic_part(int(ref["configIndex"]), jd)
         return None
+
+
+class _MomentSky:
+    """One sampled moment as a sky for lots."""
+
+    def __init__(self, evaluator: ChartMotionEvaluator, jd: float, hs, day: bool):
+        self.evaluator = evaluator
+        self.jd = jd
+        self.houses = hs
+        self.day = day
+        self.options = evaluator.chart.options
+        self.male = bool(getattr(evaluator.chart, "male", True))
+
+    def position(self, point_id: str):
+        family, _, key = point_id.partition(":")
+        ev, jd = self.evaluator, self.jd
+        if family in ("angle", "house-cusp") or point_id == "point:vertex":
+            lon = chart_points.longitude(ev.chart, point_id, self.houses)
+            return None if lon is None else (lon, None)
+        if family == "planet":
+            body = chart_points.PLANET_SLOTS.get(key)
+            if key == "chiron":
+                body = astrology.SE_CHIRON
+            elif key == "apogee":
+                body = chart_bodies.apogee_id(self.options)
+            sample = ev.planet(body, jd) if body is not None else None
+            return None if sample is None else (sample["longitude"], None)
+        if family == "asteroid":
+            sample = ev.planet(int(key), jd)
+            return None if sample is None else (sample["longitude"], None)
+        if family == "fixstar":
+            sample = ev.fixed_star(key, jd)
+            return None if sample is None else (sample["longitude"], None)
+        if point_id == "point:syzygy":
+            sample = ev._syzygy(jd, self.houses)
+        elif point_id == "point:eclipse":
+            sample = ev.eclipse(jd)
+        else:
+            return None
+        return None if sample is None else (float(sample["longitude"]), sample["regime"])
 
 
 def sampled_speed(

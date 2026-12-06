@@ -1805,15 +1805,36 @@ fn build_chart_picker_window(
 
 /// Tauri hands the app-wide menu to every window that has none of its own. On
 /// Windows that is a Win32 menu bar (with Ctrl+H Hide and a Quit that skips
-/// the quit preflight) inside a frameless tool window. Windows builds install
-/// no app menu today; this keeps tool windows menu-free if one is ever added.
+/// the quit preflight) inside a frameless tool window; on Linux it is a GTK
+/// menu bar inside the same frameless tool window. Windows builds install no
+/// app menu today; this keeps tool windows menu-free if one is ever added.
 fn detach_app_menu(window: &WebviewWindow<Wry>) {
-    #[cfg(target_os = "windows")]
-    if let Err(error) = window.remove_menu() {
-        log::warn!("failed to detach the app menu from {}: {error}", window.label());
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    if window.menu().is_some() {
+        if let Err(error) = window.remove_menu() {
+            log::warn!("failed to detach the app menu from {}: {error}", window.label());
+        }
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let _ = window;
+}
+
+/// Linux: `app.set_menu` hands the new menu to every window that has none,
+/// tool windows included, and packs the main window's new GTK menu bar into
+/// a window that is already on screen. GTK keeps the old allocation until
+/// something else relayouts the window, so the bar stays invisible until
+/// then. A hide/show cycle queues that relayout at once.
+#[cfg(target_os = "linux")]
+fn settle_linux_menu_bars(app: &AppHandle) {
+    for (label, window) in app.webview_windows() {
+        if label == "main" {
+            if let Err(error) = window.hide_menu().and_then(|()| window.show_menu()) {
+                log::warn!("failed to relayout the main menu bar: {error}");
+            }
+        } else {
+            detach_app_menu(&window);
+        }
+    }
 }
 
 fn show_chart_picker_window(window: WebviewWindow<Wry>) -> Result<(), String> {
@@ -2102,6 +2123,8 @@ fn install_daemon_native_menu(app: &AppHandle, daemon_base_url: &str, daemon_tok
         scope_transit_search_accelerator(&menu, true).map_err(|error| error.to_string())?;
     }
     app.set_menu(menu).map_err(|error| error.to_string())?;
+    #[cfg(target_os = "linux")]
+    settle_linux_menu_bars(app);
     app.state::<NativeMenuCommandIds>().replace_from_manifest(&manifest)?;
     Ok(())
 }

@@ -11,6 +11,7 @@ import * as React from "react";
 import { ChevronLeft, ChevronUp, X } from "lucide-react";
 
 import { useT } from "@/lib/i18n/i18n";
+import { paneTitleKey } from "@/lib/pane-title-key";
 import type { RightPaneModuleKind } from "@/stores/frame-layout-store";
 import { useFrameLayoutStore } from "@/stores/frame-layout-store";
 import {
@@ -84,52 +85,7 @@ function useTouchPaneTitle(activeRightPane: RightPaneModuleKind | null): string 
   const t = useT();
   const titleKey = useWorkspaceStore((s) => {
     const key = openWorkspacePaneKey(s);
-    switch (key) {
-      case "transitSearchPane":
-        return "toolbar.transitSearch";
-      case "transitListPane":
-        return "sidebar.action.transits";
-      case "directionsPane": {
-        const tab = s.directionsPane?.initialTab;
-        if (tab === "secondary") return "dirview.secondaryProgressions";
-        if (tab === "circumambulation") return "dirview.circumambulations";
-        return "dirview.primaryDirections";
-      }
-      case "timeLordPane":
-        return "sidebar.group.time-lords";
-      case "zodiacalReleasingPane":
-        return "zrview.zodiacalReleasing";
-      case "firdariaPane":
-        return "firdview.firdaria";
-      case "decennialsPane":
-        return "decview.decennials";
-      case "profectionsPane":
-        return "profview.profections";
-      case "eclipsesPane":
-        return "eclipsesView.eclipses";
-      case "pdPositionsPane":
-        return "table.pd_positions";
-      case "synodicCyclesPane":
-        return "table.synodic_cycles";
-      case "chartEventsPane":
-        return "chartEvents.title";
-      case "aspectListPane":
-        return "aspectList.title";
-      case "calendarPane":
-        return "editor.calendar";
-      case "ephemerisControlsPane":
-        return "ephem.viewControls";
-      case "featureCatalogPane": {
-        const content = s.featureCatalogPane?.content;
-        if (content === "help") return "help.title";
-        if (content === "whats-new") return "license.whatsNewTitle";
-        if (content === "notices") return "about.link.notices";
-        if (content === "license") return "about.link.license";
-        return "featureCatalog.title";
-      }
-      default:
-        return null;
-    }
+    return key ? paneTitleKey(key, s[key]) : null;
   });
   if (titleKey) return t(titleKey);
   return activeRightPane === "chart-style" ? t("styleLab.title") : t("notes.title");

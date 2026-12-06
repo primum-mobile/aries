@@ -27,9 +27,12 @@ import {
   type ListFollowPolicy,
 } from "@/lib/list-follow-policy";
 import { sameRetainedPaneActivation } from "@/lib/retained-pane-activation.mjs";
-import { hasRadixPane, livePane, radixPaneOwner, retainRadixPanes } from "@/lib/radix-pane-state";
+import { livePane, radixPaneOwner } from "@/lib/radix-pane-state";
+import * as sidebarModel from "@/lib/sidebar-model";
+import type { SidebarState, SidebarView } from "@/lib/sidebar-model";
+import { mobileLayoutMatches } from "@/hooks/use-mobile-layout";
 import { noteTouchPaneOpened, restoreTouchPane } from "@/stores/touch-pane-store";
-import { rightPaneWidthPolicy, useFrameLayoutStore } from "@/stores/frame-layout-store";
+import { rightPaneWidthPolicy, useFrameLayoutStore, type NotesFocusRequest } from "@/stores/frame-layout-store";
 import { activeRightPaneModule } from "@/components/workshell/right-pane-layout";
 import type { EclipseSarosRequest } from "@/lib/eclipse-saros";
 
@@ -551,6 +554,10 @@ type RightPaneKey =
   | "ephemerisControlsPane"
   | "featureCatalogPane";
 
+type SidebarListState = { list: { kind: string; pane: object } | null; shown: boolean };
+
+const NO_SIDEBAR_LIST: SidebarListState = { list: null, shown: false };
+
 export const RIGHT_PANE_KEYS = [
   "transitSearchPane",
   "transitListPane",
@@ -644,7 +651,6 @@ export type WorkspaceDocument = {
     | "astrolog-sphere"
     | "ephemeris"
     | "transit-search"
-    | "ascensional-transits"
     | "table";
   /** Hors.jsonl chart name for the root radix of this branch. */
   sourceName: string;
@@ -688,8 +694,6 @@ export type WorkspaceDocument = {
   /** Astrocart docs opened via "Show Eclipse Path on Map" carry the solar
    * eclipse to overlay (wx AstrocartPanel eclipse_event, morin.py:16198-16227). */
   eclipseEvent?: { jdUt: number; retflag: number } | null;
-  ascensionalEventJd?: number | null;
-  ascensionalEventPlace?: Record<string, unknown> | null;
   ascensionalApplyPrecession?: boolean | null;
   title: string;
   /** Daemon-reported unsaved-changes flag (slice 3). Drives the sidebar dirty
@@ -758,6 +762,9 @@ type WorkspaceState = {
   astrocartControlsPane: AstrocartControlsPaneState | null;
   ephemerisControlsPane: EphemerisControlsPaneState | null;
   featureCatalogPane: FeatureCatalogPaneState | null;
+  /** The titlebar List glyph: whether the active tab has a list, and whether it shows. */
+  /** The tab's remembered list (null when it has none that fits) and whether a list shows. */
+  sidebarList: SidebarListState;
   timedChartListRowLinkDocumentIds: Record<string, true>;
 
   // Click-to-toggle aspects selection state — PURE UI interaction state (the
@@ -879,10 +886,26 @@ type WorkspaceState = {
   openLegalDocumentPane: (document: "license" | "notices") => void;
   openWhatsNewPane: (version: string, notes: string) => void;
   closeFeatureCatalogPane: () => void;
-  closeAllRightPanes: () => void;
-  /** Hide frame panes when another pane takes over. */
-  suspendFramePanes: () => boolean;
-  reopenRightPane: (options?: { skipStyleEditor?: boolean }) => boolean;
+  /** I, the title-bar Inspector glyph, a map's Map button, the ephemeris controls button: show the home, or hide the sidebar from it. */
+  toggleInspector: () => void;
+  /** The title-bar List glyph: brings back the tab's last list, or closes the list showing. */
+  toggleList: () => void;
+  /** Inspector on top of the active tab's history (touch layout). */
+  openInspector: () => void;
+  closeInspector: () => void;
+  /** The Notes toggle; Notes opens beside an Inspector on top. */
+  toggleNotes: (focusRequest?: NotesFocusRequest) => void;
+  closeNotes: () => void;
+  openChartStyleLab: () => void;
+  closeChartStyleLab: () => void;
+  /** The sash dragged shut and the phone's chart changes: hides the sidebar, every tab's memory kept. Returns whether it was open. */
+  closeSidebar: () => boolean;
+  /** Esc: the view showing gives way to the tab's home (on the phone the sheet closes). Returns whether anything changed. */
+  showSidebarHome: () => boolean;
+  /** The sidebar's corner X: a view goes home, Notes closes, the home hides the sidebar. */
+  closeShownView: () => void;
+  /** A launcher that switches to `documentId` before the daemon confirms: its opens belong to that tab. */
+  targetPanesAt: (documentId: string | null) => void;
   reconcileWorkspaceChrome: (documents: WorkspaceDocument[]) => void;
   applyWorkspaceOpenResult: (
     result: WorkspaceOpenResult,
@@ -960,52 +983,71 @@ const EMPTY_RIGHT_PANES = {
   featureCatalogPane: null,
 } satisfies Pick<WorkspaceState, RightPaneKey>;
 
-// Both helpers serve explicit pane opens only (radix restores write the store
-// directly), so an open also brings a minimized touch-layout view back.
-function openExclusiveRightPane<K extends RightPaneKey>(
-  key: K,
-  value: WorkspaceState[K],
-): Pick<WorkspaceState, RightPaneKey> {
-  restoreTouchPane();
-  noteTouchPaneOpened(value);
-  return { ...EMPTY_RIGHT_PANES, [key]: value } as Pick<WorkspaceState, RightPaneKey>;
-}
-
-function activateRetainedRightPane<K extends RightPaneKey>(
-  current: WorkspaceState,
+// Every pane open is a sidebar command on the target tab. An open also brings
+// a minimized touch-layout view back.
+function openPane<K extends RightPaneKey>(
   key: K,
   requested: Exclude<WorkspaceState[K], null>,
   remountOnSemanticChange = false,
-): WorkspaceState | Pick<WorkspaceState, RightPaneKey> {
+): void {
   restoreTouchPane();
-  const active = current[key] as Record<string, unknown> | null;
+  const tab = commandTab();
+  const existing = sidebarModel.paneOf(sidebar, tab, key) as Record<string, unknown> | null;
   const next = (
     remountOnSemanticChange
-      ? {
-          ...requested,
-          openSeq: Number(active?.openSeq ?? 0) + 1,
-        }
+      ? { ...requested, openSeq: Number(existing?.openSeq ?? 0) + 1 }
       : requested
   ) as Exclude<WorkspaceState[K], null>;
-  if (
-    active &&
-    sameRetainedPaneActivation(
-      active,
-      next as Record<string, unknown>,
-    )
-  ) {
-    return current;
+  if (existing && sameRetainedPaneActivation(existing, next as Record<string, unknown>)) {
+    dispatchSidebar(sidebarModel.openView(sidebar, tab, { kind: key, pane: existing }));
+    return;
   }
-  return openExclusiveRightPane(key, next as WorkspaceState[K]);
+  noteTouchPaneOpened(next);
+  dispatchSidebar(sidebarModel.openView(sidebar, tab, { kind: key, pane: next }));
+}
+
+function openFreshPane<K extends RightPaneKey>(key: K, value: Exclude<WorkspaceState[K], null>): void {
+  restoreTouchPane();
+  noteTouchPaneOpened(value);
+  dispatchSidebar(sidebarModel.openView(sidebar, commandTab(), { kind: key, pane: value }));
+}
+
+// A view that must finish something before it closes (Notes flushes its
+// editor) registers its own close; the corner X runs it instead of the model.
+const sidebarCloseHandlers = new Map<string, () => void>();
+
+/** Register the close the corner X runs while `kind` shows; returns the unregister. */
+export function registerSidebarCloseHandler(kind: "notes", close: () => void): () => void {
+  sidebarCloseHandlers.set(kind, close);
+  return () => {
+    if (sidebarCloseHandlers.get(kind) === close) sidebarCloseHandlers.delete(kind);
+  };
+}
+
+/** Notes closed from outside its pane (the sash dragged shut): its editor flushes first, as with its own X. */
+export function requestCloseSidebarNotes(): void {
+  const handler = sidebarCloseHandlers.get("notes");
+  if (handler) handler();
+  else useWorkspaceStore.getState().closeNotes();
+}
+
+// A close gives way to the tab's home; on the phone, where views are sheets, it hides the sidebar.
+function closePane(key: RightPaneKey | "inspector" | "notes" | "lab"): void {
+  const tab = commandTab();
+  dispatchSidebar(sidebarModel.closeView(sidebar, tab, key, viewFits, homeView(tab), mobileLayoutMatches()));
+}
+
+function nextOpenSeq(key: RightPaneKey): number {
+  const pane = sidebarModel.paneOf(sidebar, commandTab(), key) as { openSeq?: number } | null;
+  return (pane?.openSeq ?? 0) + 1;
 }
 
 function applyDaemonWorkspaceOpenResult(
   result: WorkspaceOpenResult,
   options?: { preserveRightPane?: boolean; incrementalDocuments?: boolean },
 ): Partial<WorkspaceState> {
-  const originPanes = options?.preserveRightPane
-    ? Object.fromEntries(RIGHT_PANE_KEYS.map((key) => [key, useWorkspaceStore.getState()[key]])) as Pick<WorkspaceState, RightPaneKey>
-    : null;
+  // A timed row open keeps its originating list: the destination tab gets it on top.
+  if (options?.preserveRightPane) pendingInheritFrom = sidebarTab;
   const activeDocumentId = result.activeDocumentId ?? result.documentId ?? null;
   if (result.documents) {
     if (options?.incrementalDocuments) {
@@ -1021,9 +1063,8 @@ function applyDaemonWorkspaceOpenResult(
   if (activeDocumentId && result.snapshot) {
     useDaemonWorkspaceStore.getState().pushCommandSnapshot(activeDocumentId, result.snapshot);
   }
-  // The daemon activation restores the destination radix's chrome. Clearing
-  // here would erase that restored pane after an open command completes.
-  return originPanes ?? {};
+  pendingInheritFrom = undefined;
+  return {};
 }
 
 function defaultFollowPolicyForPane(
@@ -1047,14 +1088,6 @@ function reconcileWorkspaceChromeState(
   const documentIds = new Set(documents.map((doc) => doc.id));
   const next: Partial<WorkspaceState> = {};
   let changed = false;
-
-  for (const key of RIGHT_PANE_KEYS) {
-    const pane = state[key];
-    const live = livePane(pane, documentIds);
-    if (live === pane) continue;
-    (next as Record<RightPaneKey, unknown>)[key] = live;
-    changed = true;
-  }
 
   // Row-link marks for documents that left the tree are dead — prune them so
   // the map cannot grow across a long session.
@@ -1105,6 +1138,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   astrocartControlsPane: null,
   ephemerisControlsPane: null,
   featureCatalogPane: null,
+  sidebarList: NO_SIDEBAR_LIST,
   timedChartListRowLinkDocumentIds: {},
   selectedAspectBody: null,
   hideAllAspects: false,
@@ -1124,25 +1158,21 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   },
   setInspectorActiveRegion: (region) => set({ inspectorActiveRegion: region }),
   openTransitSearchPane: (state) =>
-    set((current) =>
-      activateRetainedRightPane(current, "transitSearchPane", {
+    openPane("transitSearchPane", {
         ...state,
         followPolicy: state.followPolicy ?? defaultFollowPolicyForPane(state.documentId),
         significatorId: state.significatorId ?? null,
         chartRole: state.chartRole ?? null,
         customPoints: state.customPoints ?? [],
       }),
-    ),
-  closeTransitSearchPane: () => set({ transitSearchPane: null }),
+  closeTransitSearchPane: () => closePane("transitSearchPane"),
   openTransitListPane: (state) =>
-    set((current) =>
-      activateRetainedRightPane(current, "transitListPane", {
+    openPane("transitListPane", {
         ...state,
         followPolicy: state.followPolicy ?? defaultFollowPolicyForPane(state.documentId),
         focusDatetime: state.focusDatetime ?? null,
       }, true),
-    ),
-  closeTransitListPane: () => set({ transitListPane: null }),
+  closeTransitListPane: () => closePane("transitListPane"),
   setTransitListPreferences: (documentId, patch) => {
     set((current) => {
       const defaults =
@@ -1175,8 +1205,7 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
       sidebarListPreferencesHydrated: true,
     })),
   openDirectionsPane: (state) =>
-    set((current) =>
-      activateRetainedRightPane(current, "directionsPane", {
+    openPane("directionsPane", {
         ...state,
         followPolicy:
           state.followPolicy ??
@@ -1186,15 +1215,13 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
             state.focusDatetime ?? null,
           ),
       }, true),
-    ),
-  setDirectionsPaneView: (view) =>
-    set((current) => {
-      const pane = current.directionsPane;
-      if (!pane || (pane.view?.tab === view.tab && pane.view?.surface === view.surface)) return current;
-      // A view patch, not a new activation: no openSeq bump or remount.
-      return { directionsPane: { ...pane, view } };
-    }),
-  closeDirectionsPane: () => set({ directionsPane: null }),
+  setDirectionsPaneView: (view) => {
+    const pane = get().directionsPane;
+    if (!pane || (pane.view?.tab === view.tab && pane.view?.surface === view.surface)) return;
+    // A view patch, not a new activation: no openSeq bump or remount.
+    dispatchSidebar(sidebarModel.patchView(sidebar, commandTab(), "directionsPane", { ...pane, view }));
+  },
+  closeDirectionsPane: () => closePane("directionsPane"),
   setSecondaryProgressionsPreferences: (documentId, patch) => {
     set((current) => {
       const defaults =
@@ -1221,65 +1248,51 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     persistSidebarListPreferencePatch({ secondaryProgressions: patch });
   },
   openTimeLordPane: (state) =>
-    set((current) =>
-      activateRetainedRightPane(current, "timeLordPane", {
+    openPane("timeLordPane", {
         ...state,
         followPolicy: state.followPolicy ?? defaultFollowPolicyForPane(state.documentId),
       }),
-    ),
-  closeTimeLordPane: () => set({ timeLordPane: null }),
+  closeTimeLordPane: () => closePane("timeLordPane"),
   openZodiacalReleasingPane: (state) =>
-    set((current) =>
-      activateRetainedRightPane(current, "zodiacalReleasingPane", {
+    openPane("zodiacalReleasingPane", {
         ...state,
         followPolicy: state.followPolicy ?? defaultFollowPolicyForPane(state.documentId),
       }),
-    ),
-  closeZodiacalReleasingPane: () => set({ zodiacalReleasingPane: null }),
+  closeZodiacalReleasingPane: () => closePane("zodiacalReleasingPane"),
   openFirdariaPane: (state) =>
-    set((current) =>
-      activateRetainedRightPane(current, "firdariaPane", {
+    openPane("firdariaPane", {
         ...state,
         followPolicy: state.followPolicy ?? defaultFollowPolicyForPane(state.documentId),
       }),
-    ),
-  closeFirdariaPane: () => set({ firdariaPane: null }),
+  closeFirdariaPane: () => closePane("firdariaPane"),
   openDecennialsPane: (state) =>
-    set((current) =>
-      activateRetainedRightPane(current, "decennialsPane", {
+    openPane("decennialsPane", {
         ...state,
         followPolicy: state.followPolicy ?? defaultFollowPolicyForPane(state.documentId),
       }),
-    ),
-  closeDecennialsPane: () => set({ decennialsPane: null }),
+  closeDecennialsPane: () => closePane("decennialsPane"),
   openProfectionsPane: (state) =>
-    set((current) =>
-      activateRetainedRightPane(current, "profectionsPane", {
+    openPane("profectionsPane", {
         ...state,
         followPolicy: state.followPolicy ?? defaultFollowPolicyForPane(state.documentId),
       }),
-    ),
-  closeProfectionsPane: () => set({ profectionsPane: null }),
+  closeProfectionsPane: () => closePane("profectionsPane"),
   openEclipsesPane: (state) =>
-    set((current) =>
-      activateRetainedRightPane(current, "eclipsesPane", {
+    openPane("eclipsesPane", {
         ...state,
         followPolicy: state.followPolicy ?? defaultFollowPolicyForPane(state.documentId),
       }),
-    ),
-  closeEclipsesPane: () => set({ eclipsesPane: null }),
+  closeEclipsesPane: () => closePane("eclipsesPane"),
   openPdPositionsPane: (state) =>
-    set((current) => activateRetainedRightPane(current, "pdPositionsPane", state)),
-  closePdPositionsPane: () => set({ pdPositionsPane: null }),
+    openPane("pdPositionsPane", state),
+  closePdPositionsPane: () => closePane("pdPositionsPane"),
   openSynodicCyclesPane: (state) =>
-    set((current) =>
-      activateRetainedRightPane(current, "synodicCyclesPane", {
+    openPane("synodicCyclesPane", {
         ...state,
         followPolicy: state.followPolicy ?? defaultFollowPolicyForPane(state.documentId),
         focusDatetime: state.focusDatetime ?? null,
       }, true),
-    ),
-  closeSynodicCyclesPane: () => set({ synodicCyclesPane: null }),
+  closeSynodicCyclesPane: () => closePane("synodicCyclesPane"),
   setSynodicListPreferences: (documentId, patch) => {
     set((current) => {
       const defaults =
@@ -1305,17 +1318,15 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     });
     persistSidebarListPreferencePatch({ synodicList: patch });
   },
-  openChartEventsPane: (state) => set((current) => activateRetainedRightPane(current, "chartEventsPane", state)),
-  closeChartEventsPane: () => set({ chartEventsPane: null }),
+  openChartEventsPane: (state) => openPane("chartEventsPane", state),
+  closeChartEventsPane: () => closePane("chartEventsPane"),
   openAspectListPane: (state) =>
-    set((current) =>
-      activateRetainedRightPane(current, "aspectListPane", {
+    openPane("aspectListPane", {
         ...state,
         followPolicy: state.followPolicy ?? defaultFollowPolicyForPane(state.documentId),
         focusDatetime: state.focusDatetime ?? null,
       }, true),
-    ),
-  closeAspectListPane: () => set({ aspectListPane: null }),
+  closeAspectListPane: () => closePane("aspectListPane"),
   setAspectListPreferences: (documentId, patch) => {
     set((current) => {
       const defaults =
@@ -1342,57 +1353,85 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
     persistSidebarListPreferencePatch({ aspectList: patch });
   },
   openCalendarPane: (state) =>
-    set((current) => activateRetainedRightPane(current, "calendarPane", state)),
-  closeCalendarPane: () => set({ calendarPane: null }),
+    openPane("calendarPane", state),
+  closeCalendarPane: () => closePane("calendarPane"),
   setCalendarViewDate: (date) =>
     set((current) => (current.calendarViewDate === date ? current : { calendarViewDate: date })),
   setCalendarView: (view) =>
     set((current) => (current.calendarView === view ? current : { calendarView: view })),
   setCalendarEvents: (events) => set({ calendarEvents: events }),
-  openAstrocartControlsPane: (state) =>
-    set(openExclusiveRightPane("astrocartControlsPane", state)),
-  closeAstrocartControlsPane: () => set({ astrocartControlsPane: null }),
+  openAstrocartControlsPane: (state) => openFreshPane("astrocartControlsPane", state),
+  closeAstrocartControlsPane: () => closePane("astrocartControlsPane"),
   openEphemerisControlsPane: (state) =>
-    set((current) => activateRetainedRightPane(current, "ephemerisControlsPane", state)),
-  closeEphemerisControlsPane: () => set({ ephemerisControlsPane: null }),
+    openPane("ephemerisControlsPane", state),
+  closeEphemerisControlsPane: () => closePane("ephemerisControlsPane"),
   openFeatureCatalogPane: () =>
-    set((current) =>
-      openExclusiveRightPane("featureCatalogPane", {
-        content: "features",
-        openSeq: (current.featureCatalogPane?.openSeq ?? 0) + 1,
-      }),
-    ),
+    openFreshPane("featureCatalogPane", { content: "features", openSeq: nextOpenSeq("featureCatalogPane") }),
   openHelpPane: () =>
-    set((current) =>
-      openExclusiveRightPane("featureCatalogPane", {
-        content: "help",
-        openSeq: (current.featureCatalogPane?.openSeq ?? 0) + 1,
-      }),
-    ),
+    openFreshPane("featureCatalogPane", { content: "help", openSeq: nextOpenSeq("featureCatalogPane") }),
   openLegalDocumentPane: (document) =>
-    set((current) =>
-      openExclusiveRightPane("featureCatalogPane", {
-        content: document,
-        openSeq: (current.featureCatalogPane?.openSeq ?? 0) + 1,
-      }),
-    ),
+    openFreshPane("featureCatalogPane", { content: document, openSeq: nextOpenSeq("featureCatalogPane") }),
   openWhatsNewPane: (version, notes) =>
-    set((current) =>
-      openExclusiveRightPane("featureCatalogPane", {
-        content: "whats-new",
-        version,
-        notes,
-        openSeq: (current.featureCatalogPane?.openSeq ?? 0) + 1,
-      }),
-    ),
-  closeFeatureCatalogPane: () => set({ featureCatalogPane: null }),
-  closeAllRightPanes: () => set(EMPTY_RIGHT_PANES),
-  suspendFramePanes: () => suspendFramePanes(),
-  reopenRightPane: (options) => reopenRememberedRadixPane(options),
-  reconcileWorkspaceChrome: (documents) =>
-    set((state) =>
-      reconcileWorkspaceChromeState(state, documents),
-    ),
+    openFreshPane("featureCatalogPane", { content: "whats-new", version, notes, openSeq: nextOpenSeq("featureCatalogPane") }),
+  closeFeatureCatalogPane: () => closePane("featureCatalogPane"),
+  toggleInspector: () => {
+    const tab = commandTab();
+    dispatchSidebar(sidebarModel.toggleInspector(sidebar, tab, viewFitsTab(tab), homeView(tab)));
+  },
+  toggleList: () => dispatchSidebar(sidebarModel.toggleList(sidebar, commandTab(), viewFits)),
+  openInspector: () => dispatchSidebar(sidebarModel.showInspector(sidebar, commandTab(), viewFits)),
+  closeInspector: () => closePane("inspector"),
+  toggleNotes: (focusRequest) => {
+    const tab = commandTab();
+    const next = sidebarModel.toggleNotes(sidebar, tab, viewFits);
+    const opening = next.open && sidebarModel.shownView(next, tab, viewFits)?.kind === "notes" &&
+      !(sidebar.open && sidebarModel.shownView(sidebar, tab, viewFits)?.kind === "notes");
+    if (opening) {
+      restoreTouchPane();
+      noteTouchPaneOpened("notes");
+    }
+    dispatchSidebar(next);
+    if (opening && focusRequest) useFrameLayoutStore.setState({ notesFocusRequest: focusRequest });
+  },
+  closeNotes: () => closePane("notes"),
+  openChartStyleLab: () => {
+    restoreTouchPane();
+    noteTouchPaneOpened("chart-style");
+    dispatchSidebar(sidebarModel.openView(sidebar, commandTab(), { kind: "lab" }));
+  },
+  closeChartStyleLab: () => closePane("lab"),
+  closeSidebar: () => {
+    const wasOpen = sidebar.open;
+    dispatchSidebar(sidebarModel.closeSidebar(sidebar));
+    return wasOpen;
+  },
+  showSidebarHome: () => {
+    const before = sidebar;
+    if (mobileLayoutMatches()) dispatchSidebar(sidebarModel.closeSidebar(sidebar));
+    else {
+      const tab = commandTab();
+      dispatchSidebar(sidebarModel.showHome(sidebar, tab, viewFitsTab(tab), homeView(tab)));
+    }
+    return sidebar !== before;
+  },
+  closeShownView: () => {
+    const tab = commandTab();
+    const fits = viewFitsTab(tab);
+    const shown = sidebar.open ? sidebarModel.shownView(sidebar, tab, fits) : null;
+    // Notes alone closes through its editor. Below the Inspector the X hides the sidebar instead.
+    const notesBelowHome = shown?.kind === "notes" && "withInspector" in shown && shown.withInspector;
+    const handler = shown && !notesBelowHome ? sidebarCloseHandlers.get(shown.kind) : undefined;
+    if (handler) handler();
+    else dispatchSidebar(sidebarModel.closeShownView(sidebar, tab, fits, homeView(tab)));
+  },
+  targetPanesAt: (documentId) => {
+    paneTarget = documentId && documentId !== sidebarTab ? documentId : null;
+  },
+  reconcileWorkspaceChrome: (documents) => {
+    const ids = new Set(documents.map((doc) => doc.id));
+    dispatchSidebar(sidebarModel.pruneSidebar(sidebar, ids, (pane) => livePane(pane, ids)));
+    set((state) => reconcileWorkspaceChromeState(state, documents));
+  },
   applyWorkspaceOpenResult: (result, options) =>
     set(applyDaemonWorkspaceOpenResult(result, options)),
   applyTimedChartOpenResult: (result) => {
@@ -1439,200 +1478,169 @@ export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
   },
 }));
 
-// Remember radix content; keep an open sidebar useful with Inspector wherever
-// the destination has no content. Inspector has no per-tab visibility policy.
-type RadixPaneChrome = Pick<WorkspaceState, RightPaneKey> & {
-  inspectorPane: object | null;
-  notesPane: object | null;
-  stylePane: object | null;
-};
-type FramePaneState = Pick<ReturnType<typeof useFrameLayoutStore.getState>,
-  "inspectorOpen" | "notesPaneOpen" | "styleEditorOpen">;
-const OPEN_FRAME_PANE = {};
-const EMPTY_RADIX_CHROME: RadixPaneChrome = {
-  ...EMPTY_RIGHT_PANES, inspectorPane: null, notesPane: null, stylePane: null,
-};
+// The right sidebar: one model in
+// `src/lib/sidebar-model.ts`, changed only by the commands above, projected
+// here onto the pane fields and the frame flags. Nothing else writes them.
+let sidebarTab = useDaemonWorkspaceStore.getState().activeDocumentId;
+let sidebarRadix = radixPaneOwner(useDaemonWorkspaceStore.getState().documents, sidebarTab);
+let sidebar: SidebarState = startupSidebar();
+// A launcher that activates another tab first: its opens belong to that tab
+// while the daemon confirms the switch, and the sidebar already shows them.
+let paneTarget: string | null = null;
+// A timed row open in progress: the destination inherits this tab's view.
+let pendingInheritFrom: string | null | undefined;
 
-function radixPaneChrome(
-  workspace: WorkspaceState,
-  frame: FramePaneState = useFrameLayoutStore.getState(),
-): RadixPaneChrome {
-  const panes = Object.fromEntries(RIGHT_PANE_KEYS.map((key) => [key, workspace[key]])) as Pick<WorkspaceState, RightPaneKey>;
-  const listOpen = hasRadixPane(panes);
-  return {
-    ...panes,
-    inspectorPane: !listOpen && frame.inspectorOpen ? OPEN_FRAME_PANE : null,
-    notesPane: !listOpen && frame.notesPaneOpen ? OPEN_FRAME_PANE : null,
-    stylePane: !listOpen && frame.styleEditorOpen ? OPEN_FRAME_PANE : null,
-  };
+function startupSidebar(): SidebarState {
+  const frame = useFrameLayoutStore.getState();
+  const state = sidebarModel.initialSidebarState(frame.rightSidebarOpen);
+  // A Notes pane open at quit comes back; any other view starts as Inspector.
+  return frame.rightSidebarOpen && frame.notesPaneOpen
+    ? sidebarModel.openView(state, sidebarTab, { kind: "notes", withInspector: frame.inspectorOpen })
+    : state;
 }
 
-function compatibleRadixPane(chrome: RadixPaneChrome, owner: string | null): RadixPaneChrome {
-  if (chrome.chartEventsPane && owner) {
-    return { ...EMPTY_RADIX_CHROME, chartEventsPane: { documentId: owner } };
-  }
-  if (chrome.inspectorPane || chrome.notesPane || chrome.stylePane) {
-    return {
-      ...EMPTY_RADIX_CHROME,
-      inspectorPane: chrome.inspectorPane,
-      notesPane: chrome.notesPane,
-      stylePane: chrome.stylePane,
-    };
-  }
-  return { ...EMPTY_RADIX_CHROME, inspectorPane: OPEN_FRAME_PANE };
+function commandTab(): string | null {
+  return paneTarget ?? sidebarTab;
 }
 
-function radixPaneModule(chrome: RadixPaneChrome) {
-  const daemon = useDaemonWorkspaceStore.getState();
-  const active = daemon.documents.find((doc) => doc.documentId === daemon.activeDocumentId);
-  const map = active?.kind === "astrocart" ? active : daemon.documents.find(
+function activeSurfaces(tab: string | null) {
+  const documents = useDaemonWorkspaceStore.getState().documents;
+  const active = documents.find((doc) => doc.documentId === tab);
+  const map = active?.kind === "astrocart" ? active : documents.find(
     (doc) => doc.documentId === active?.parentDocumentId && doc.kind === "astrocart",
   );
-  return activeRightPaneModule({
-    ...chrome,
-    inspectorOpen: chrome.inspectorPane !== null,
-    notesOpen: chrome.notesPane !== null,
-    styleEditorOpen: chrome.stylePane !== null,
+  return {
     activeAstrocartDocumentId: map?.documentId ?? null,
     activeEphemerisDocumentId: active?.launcherKind === "ephemeris" ? active.documentId : null,
-  });
+  };
 }
 
-function preservePaneWidth(chrome: RadixPaneChrome): void {
-  const kind = radixPaneModule(chrome);
-  if (!kind) return;
-  const frame = useFrameLayoutStore.getState();
-  const width = Math.max(frame.rightPaneWidth, rightPaneWidthPolicy(kind).minContentWidth);
-  if (width !== frame.rightPaneWidth) frame.setRightPaneWidth(width);
+/** The panes a map's own sidebar shows; anything else waits for a chart tab. */
+const MAP_VIEWS = new Set(["astrocartControlsPane", "featureCatalogPane", "eclipsesPane"]);
+
+/** Map and ephemeris controls show only on their own surface; a map shows only its own panes. */
+function viewFitsTab(tab: string | null): sidebarModel.ViewFits {
+  const surfaces = activeSurfaces(tab);
+  return (view: SidebarView) => {
+    if (surfaces.activeAstrocartDocumentId && !MAP_VIEWS.has(view.kind)) return false;
+    if (!sidebarModel.isPaneView(view)) return true;
+    const documentId = (view.pane as { documentId?: string }).documentId;
+    if (view.kind === "astrocartControlsPane") return documentId === surfaces.activeAstrocartDocumentId;
+    if (view.kind === "ephemerisControlsPane") return documentId === surfaces.activeEphemerisDocumentId;
+    return true;
+  };
 }
 
-let activePaneRadix = radixPaneOwner(
-  useDaemonWorkspaceStore.getState().documents,
-  useDaemonWorkspaceStore.getState().activeDocumentId,
-);
-let panesByRadix: Record<string, RadixPaneChrome> = {};
-let restoringRadixPane = false;
+// One home view object per surface document, so the projection keeps its identity.
+const surfaceHomes = new Map<string, SidebarView>();
 
-function contentChrome(chrome: RadixPaneChrome): RadixPaneChrome {
-  // Inspector alone is the global fallback, not remembered radix content.
-  // Keep the combined Inspector/Notes view as real content.
-  return chrome.inspectorPane && !chrome.notesPane && !chrome.stylePane
-    ? { ...chrome, inspectorPane: null } : chrome;
+function surfaceHome(kind: "astrocartControlsPane" | "ephemerisControlsPane", documentId: string): SidebarView {
+  const id = `${kind}:${documentId}`;
+  let view = surfaceHomes.get(id);
+  if (!view) {
+    view = { kind, pane: { documentId } };
+    surfaceHomes.set(id, view);
+  }
+  return view;
 }
 
-function rememberRadixPane(): void {
-  if (restoringRadixPane) return;
-  const chrome = contentChrome(radixPaneChrome(useWorkspaceStore.getState()));
-  if (activePaneRadix && hasRadixPane(chrome)) panesByRadix[activePaneRadix] = chrome;
-  preservePaneWidth(chrome);
+/** The tab's home: a map's or ephemeris's own controls, else the Inspector. */
+function homeView(tab: string | null): SidebarView {
+  const surfaces = activeSurfaces(tab);
+  if (surfaces.activeAstrocartDocumentId) return surfaceHome("astrocartControlsPane", surfaces.activeAstrocartDocumentId);
+  if (surfaces.activeEphemerisDocumentId) return surfaceHome("ephemerisControlsPane", surfaces.activeEphemerisDocumentId);
+  return sidebarModel.INSPECTOR;
 }
 
-function applyRadixPaneChrome(next: RadixPaneChrome): void {
+function viewFits(view: SidebarView): boolean {
+  return viewFitsTab(commandTab())(view);
+}
+
+function dispatchSidebar(next: SidebarState): void {
+  if (next === sidebar) return;
+  sidebar = next;
+  applySidebar();
+}
+
+/** Write the projection into the stores, by identity: an unchanged view writes nothing. */
+function applySidebar(): void {
+  const tab = commandTab();
+  const fits = viewFitsTab(tab);
+  const shown = sidebarModel.projectSidebar(sidebar, tab, fits, homeView(tab));
+  const panes: Record<RightPaneKey, unknown> = { ...EMPTY_RIGHT_PANES };
+  if (shown.paneKind) panes[shown.paneKind as RightPaneKey] = shown.pane;
   const current = useWorkspaceStore.getState();
   const frame = useFrameLayoutStore.getState();
-  const framePatch = {
-    inspectorOpen: next.inspectorPane !== null,
-    notesPaneOpen: next.notesPane !== null,
-    styleEditorOpen: next.stylePane !== null,
-  };
-  const frameChanged = frame.inspectorOpen !== framePatch.inspectorOpen ||
-    frame.notesPaneOpen !== framePatch.notesPaneOpen || frame.styleEditorOpen !== framePatch.styleEditorOpen;
-  const panesChanged = RIGHT_PANE_KEYS.some((key) => current[key] !== next[key]);
-  if (!frameChanged && !panesChanged) return;
-  restoringRadixPane = true;
-  try {
-    preservePaneWidth(next);
-    if (frameChanged) useFrameLayoutStore.setState({ ...framePatch, notesFocusRequest: null });
-    if (panesChanged) {
-      useWorkspaceStore.setState(Object.fromEntries(RIGHT_PANE_KEYS.map((key) => [key, next[key]])) as Pick<WorkspaceState, RightPaneKey>);
-    }
-  } finally {
-    restoringRadixPane = false;
+  const panesChanged = RIGHT_PANE_KEYS.some((key) => current[key] !== panes[key]);
+  const list = sidebarModel.listOf(sidebar, tab);
+  const remembered = list !== null && "pane" in list && fits(list) ? list : null;
+  const listShown = shown.paneKind !== null && sidebarModel.isListKind(shown.paneKind);
+  const listChanged = current.sidebarList.list !== remembered || current.sidebarList.shown !== listShown;
+  const frameChanged = frame.inspectorOpen !== shown.inspector || frame.notesPaneOpen !== shown.notes ||
+    frame.styleEditorOpen !== shown.lab || frame.rightSidebarOpen !== sidebar.open;
+  if (!panesChanged && !frameChanged && !listChanged) return;
+  const kind = activeRightPaneModule({
+    ...(panes as Pick<WorkspaceState, RightPaneKey>),
+    inspectorOpen: shown.inspector,
+    notesOpen: shown.notes,
+    styleEditorOpen: shown.lab,
+    ...activeSurfaces(tab),
+  });
+  if (kind) {
+    const width = Math.max(frame.rightPaneWidth, rightPaneWidthPolicy(kind).minContentWidth);
+    if (width !== frame.rightPaneWidth) frame.setRightPaneWidth(width);
+  }
+  if (frameChanged) {
+    useFrameLayoutStore.setState({
+      inspectorOpen: shown.inspector,
+      notesPaneOpen: shown.notes,
+      styleEditorOpen: shown.lab,
+      rightSidebarOpen: sidebar.open,
+      ...(shown.notes ? {} : { notesFocusRequest: null }),
+    });
+  }
+  if (panesChanged || listChanged) {
+    useWorkspaceStore.setState({
+      ...(panesChanged ? (panes as Pick<WorkspaceState, RightPaneKey>) : {}),
+      ...(listChanged ? { sidebarList: { list: remembered, shown: listShown } } : {}),
+    });
   }
 }
 
-function suspendFramePanes(): boolean {
-  const frame = useFrameLayoutStore.getState();
-  if (!frame.inspectorOpen && !frame.notesPaneOpen && !frame.styleEditorOpen) return false;
-  restoringRadixPane = true;
-  try {
-    useFrameLayoutStore.setState({ inspectorOpen: false, notesPaneOpen: false, styleEditorOpen: false, notesFocusRequest: null });
-  } finally {
-    restoringRadixPane = false;
-  }
-  return true;
-}
-
-function reopenRememberedRadixPane(options?: { skipStyleEditor?: boolean }): boolean {
-  if (hasRadixPane(radixPaneChrome(useWorkspaceStore.getState()))) return false;
-  const daemon = useDaemonWorkspaceStore.getState();
-  const restored = retainRadixPanes(
-    daemon.documents, null, activePaneRadix, EMPTY_RADIX_CHROME, panesByRadix, EMPTY_RADIX_CHROME,
-  );
-  panesByRadix = restored.retained;
-  const next = restored.panes;
-  if (!hasRadixPane(next)) return false;
-  if ((next.astrocartControlsPane || next.ephemerisControlsPane) && !radixPaneModule(next)) return false;
-  // Inspector intent must not revive the editor; branch navigation still can.
-  if (options?.skipStyleEditor && next.stylePane) return false;
-  // Reopen the saved object directly: no activation counter, new launch seed,
-  // preference write, or Inspector selection replaces the remembered list.
-  applyRadixPaneChrome(next);
-  return true;
-}
-
-useWorkspaceStore.subscribe((state, previous) => {
-  if (!RIGHT_PANE_KEYS.some((key) => state[key] !== previous[key])) return;
-  if (restoringRadixPane) return;
-  // Also covers timed row opens which restore their originating list after
-  // daemon activation has temporarily selected a destination fallback.
-  if (RIGHT_PANE_KEYS.some((key) => state[key] !== null)) {
-    // A list takes over the shared frame.
-    suspendFramePanes();
-  }
-  rememberRadixPane();
-});
-useFrameLayoutStore.subscribe((state, previous) => {
-  if (state.inspectorOpen === previous.inspectorOpen &&
-      state.notesPaneOpen === previous.notesPaneOpen &&
-      state.styleEditorOpen === previous.styleEditorOpen) return;
-  if (restoringRadixPane) return;
-  const chrome = radixPaneChrome(useWorkspaceStore.getState(), state);
-  if (activePaneRadix && chrome.inspectorPane && !chrome.notesPane && !chrome.stylePane) {
-    // Explicit Inspector intent selects the default instead of restoring the
-    // previous list/editor on the next visit. Automatic fallback is guarded.
-    delete panesByRadix[activePaneRadix];
-  }
-  rememberRadixPane();
-});
+applySidebar();
 
 useDaemonWorkspaceStore.subscribe((state, previous) => {
   if (state.documents === previous.documents && state.activeDocumentId === previous.activeDocumentId) return;
-  const nextOwner = radixPaneOwner(state.documents, state.activeDocumentId);
-  const current = useWorkspaceStore.getState();
-  const chrome = radixPaneChrome(current);
-  const wasOpen = hasRadixPane(chrome);
-  const changedTab = state.activeDocumentId !== previous.activeDocumentId;
-  if (changedTab && useFrameLayoutStore.getState().notesFocusRequest) {
-    useFrameLayoutStore.setState({ notesFocusRequest: null });
+  let next = sidebar;
+  const changedTab = state.activeDocumentId !== sidebarTab;
+  const from = sidebarTab;
+  const fromRadix = sidebarRadix;
+  sidebarTab = state.activeDocumentId;
+  sidebarRadix = radixPaneOwner(state.documents, sidebarTab);
+  if (changedTab) {
+    paneTarget = null;
+    if (useFrameLayoutStore.getState().notesFocusRequest) useFrameLayoutStore.setState({ notesFocusRequest: null });
+    next = sidebarModel.activateTab(next, {
+      from,
+      to: sidebarTab,
+      owner: sidebarRadix,
+      sameFamily: sidebarRadix !== null && sidebarRadix === fromRadix,
+      inheritFrom: pendingInheritFrom,
+      fits: viewFitsTab(sidebarTab),
+      eventsFor: (owner) => ({ kind: "chartEventsPane", pane: { documentId: owner } }),
+    });
+    pendingInheritFrom = undefined;
   }
-  const restored = retainRadixPanes(state.documents, activePaneRadix, nextOwner, contentChrome(chrome), panesByRadix, EMPTY_RADIX_CHROME);
-  panesByRadix = restored.retained;
-  const sameRadix = activePaneRadix === nextOwner;
-  activePaneRadix = nextOwner;
-  let next = !wasOpen && changedTab && nextOwner
-    ? panesByRadix[nextOwner] ?? restored.panes : restored.panes;
-  if ((next.astrocartControlsPane || next.ephemerisControlsPane) && !radixPaneModule(next)) {
-    next = EMPTY_RADIX_CHROME;
+  // Prune after activation: a closed tab's history is still there to inherit.
+  if (state.documents !== previous.documents) {
+    const ids = new Set(state.documents.map((doc) => doc.documentId));
+    next = sidebarModel.pruneSidebar(next, ids, (pane) => livePane(pane, ids));
+    for (const [id, view] of surfaceHomes) {
+      if (!ids.has((view as { pane: { documentId: string } }).pane.documentId)) surfaceHomes.delete(id);
+    }
   }
-  // Same-tab updates never undo a close. Keep visible Inspector chrome even
-  // though it is deliberately absent from the retained radix content.
-  if (!changedTab && sameRadix && (hasRadixPane(next) || !wasOpen)) {
-    applyRadixPaneChrome({ ...next, inspectorPane: chrome.inspectorPane });
-    return;
-  }
-  if (!hasRadixPane(next) && wasOpen) next = compatibleRadixPane(chrome, nextOwner);
-  applyRadixPaneChrome(next);
+  sidebar = next;
+  applySidebar();
 });
 
 // A row-link mark freezes cursor-aware lists against the opened chart's

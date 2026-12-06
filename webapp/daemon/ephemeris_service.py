@@ -1127,15 +1127,15 @@ def _syzygy_event(options, kind: str, jd: float, eclipses_near) -> tuple[float, 
 
 
 def _eclipse_path_fields(eclipse, solar: bool) -> dict:
-    """The engine retflag and whether the eclipse has a central path, as the
-    Eclipse list row decides it (tables_service has_path): the disc menu's
-    "Show eclipse path on map" opens the same astrocartography overlay."""
+    """The engine retflag and whether the eclipse has a map, as the Eclipse
+    list row decides it (tables_service has_path): every solar eclipse,
+    partial ones included. The disc menu's "Show eclipse path on map" opens
+    the same astrocartography overlay."""
     try:
         retflag = int(getattr(eclipse, "retflag", 0))
     except (TypeError, ValueError):
         return {}
-    bold = int(getattr(eclipses, "SOLAR_BOLD_FLAGS", 0))
-    return {"eclipseRetflag": retflag, "eclipsePath": bool(solar and retflag & bold)}
+    return {"eclipseRetflag": retflag, "eclipsePath": bool(solar)}
 
 
 def _eclipse_saros_fields(eclipse) -> dict:

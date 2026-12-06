@@ -19,7 +19,6 @@
 
 import { create } from "zustand";
 
-import { useFrameLayoutStore } from "@/stores/frame-layout-store";
 
 type TouchPaneState = {
   /** Identity of the minimized pane (its workspace pane object or frame key). */
@@ -65,12 +64,3 @@ export function noteTouchPaneOpened(token: unknown): void {
 export function touchPaneOpenedByCurrentAction(token: unknown): boolean {
   return token !== null && token === freshToken;
 }
-
-// Opening Notes or the Chart Style Lab from app chrome shows it full screen.
-useFrameLayoutStore.subscribe((state, previous) => {
-  const notesOpened = state.notesPaneOpen && !previous.notesPaneOpen;
-  const styleOpened = state.styleEditorOpen && !previous.styleEditorOpen;
-  if (!notesOpened && !styleOpened) return;
-  restoreTouchPane();
-  noteTouchPaneOpened(styleOpened ? "chart-style" : "notes");
-});

@@ -140,7 +140,6 @@ export function WorkspaceFrame({
     activeDocument &&
       activeDocument.kind !== "directions" &&
       activeDocument.kind !== "transit-search" &&
-      activeDocument.kind !== "ascensional-transits" &&
       activeDocument.kind !== "table",
   );
   const handleCopyChart = React.useCallback(

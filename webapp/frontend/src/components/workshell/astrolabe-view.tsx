@@ -3382,8 +3382,7 @@ export function AstrolabeView({
   const onKeyDown = React.useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
       const zoomKey = e.key === "+" || e.key === "=" ? 1
-        : e.key === "-" || e.key === "_" || e.key === "\u2212" ? -1
-          : e.key === "0" ? 0 : null;
+        : e.key === "-" || e.key === "_" || e.key === "\u2212" ? -1 : null;
       // Tab steps through the plates: stereographic, polar, Miller, and round.
       if (e.key === "Tab" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
         const order = ASTROLABE_PROJECTION_CHOICES.map(([value]) => value);
@@ -3393,8 +3392,7 @@ export function AstrolabeView({
         return;
       }
       if (zoomKey != null && !e.altKey) {
-        if (zoomKey === 0) resetZoom();
-        else zoomBy(zoomKey > 0 ? KEY_ZOOM_STEP : 1 / KEY_ZOOM_STEP);
+        zoomBy(zoomKey > 0 ? KEY_ZOOM_STEP : 1 / KEY_ZOOM_STEP);
         e.preventDefault();
         e.stopPropagation();
         return;
@@ -3409,7 +3407,7 @@ export function AstrolabeView({
       e.preventDefault();
       e.stopPropagation();
     },
-    [resetZoom, selectProjection, stepArc, zoomBy],
+    [selectProjection, stepArc, zoomBy],
   );
 
   return (
@@ -3420,6 +3418,7 @@ export function AstrolabeView({
             <div
               ref={registerKeyboardFocusTarget}
               tabIndex={0}
+              data-aries-zoom-keys=""
               onKeyDown={onKeyDown}
               className="group/astrolabe relative h-full w-full min-w-0 flex-1 min-h-0 overflow-hidden outline-none"
             >

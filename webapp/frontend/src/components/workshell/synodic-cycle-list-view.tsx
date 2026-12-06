@@ -5,6 +5,7 @@
 
 import { useTablePrecision } from "./table-precision-menu";
 import { formatTableDegrees } from "@/lib/table/angle-precision";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import * as React from "react";
 import { useRetainedListRevision, useHouseFreeListOptionsRevision } from "./step-refresh";
 import { useRetainedListRequests } from "@/lib/table/use-retained-list-requests";
@@ -143,6 +144,8 @@ export function SynodicCycleListView({
   onClose?: () => void;
 }) {
   const t = useT();
+  // Desktop: the sidebar's corner X closes this view; the phone keeps its own.
+  const mobile = useMobileLayout();
   const viewStateKey = includeTemporal ? `${documentId}:temporal-confluence` : documentId;
   const rowHeight = useListRowHeight("symbolic");
   const rowHeightRef = React.useRef(rowHeight);
@@ -939,7 +942,7 @@ export function SynodicCycleListView({
         {!embedded ? (
           <div className={LIST_PANE_CLASSES.titleRow}>
             <div className={LIST_PANE_CLASSES.titleLeading}>
-              {onClose ? (
+              {onClose && mobile ? (
                 <Button
                   type="button"
                   {...LIST_BUTTON_PROPS.icon}
@@ -1054,7 +1057,9 @@ export function SynodicCycleListView({
             {error}
           </div>
         ) : null}
-        <div ref={scrollerRef} className={LIST_PANE_CLASSES.scroller}>
+        {/* The list shifts its own scroll offset for prepended months and
+            filter anchors; browser scroll anchoring would shift it twice. */}
+        <div ref={scrollerRef} className={cn(LIST_PANE_CLASSES.scroller, "[overflow-anchor:none]")}>
           {error && !store ? (
             <div className={LIST_PANE_CLASSES.error}>{error}</div>
           ) : (

@@ -210,8 +210,6 @@ function AppSidebarComponent({
 }: Props) {
   const dragReady = useHydrated();
   const openEclipsesPane = useWorkspaceStore((s) => s.openEclipsesPane);
-  const setInspectorOpen = useFrameLayoutStore((s) => s.setInspectorOpen);
-  const setNotesPaneOpen = useFrameLayoutStore((s) => s.setNotesPaneOpen);
   // Phone: every launcher choice closes the launcher sheet, so the chart,
   // table or pane it opened is what the user sees next.
   const mobile = useMobileLayout();
@@ -236,14 +234,12 @@ function AppSidebarComponent({
             documentId: launchParent.id,
             sourceName: launchParent.sourceName,
           });
-          setInspectorOpen(false);
-          setNotesPaneOpen(false);
           return;
         }
       }
       onSelect(id);
     },
-    [activeDocumentId, closeLauncher, documents, onSelect, openEclipsesPane, setInspectorOpen, setNotesPaneOpen],
+    [activeDocumentId, closeLauncher, documents, onSelect, openEclipsesPane],
   );
 
   const editing = useSidebarVisibilityStore((s) => s.editing);

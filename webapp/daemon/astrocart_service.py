@@ -153,7 +153,7 @@ _MORINUS_PLUTO_VARIANTS = ("J", "7", "8", "9")
 # opposition line labels in place of a localized word.
 _MORINUS_OPPOSITION_GLYPH = "W"
 
-ASTROCART_STYLE_SCHEMA_VERSION = 10
+ASTROCART_STYLE_SCHEMA_VERSION = 11
 ASTROCART_TITLEBAR_SAFE_TOP = 34
 
 _ASTROCART_PROFILE_CHROME_STRINGS = {
@@ -228,6 +228,10 @@ _ASTROCART_PROFILE_RENDERER_COLORS = {
     "renderer.astrocart.color.mapEclipseOutlineColor": "eclipseOutlineColor",
     "renderer.astrocart.color.mapEclipseCenterColor": "eclipseCenterColor",
     "renderer.astrocart.color.mapEclipseHaloColor": "eclipseHaloColor",
+    "renderer.astrocart.color.mapEclipseMagnitudeColor": "eclipseMagnitudeColor",
+    "renderer.astrocart.color.mapEclipseTimeColor": "eclipseTimeColor",
+    "renderer.astrocart.color.mapEclipseRiseSetColor": "eclipseRiseSetColor",
+    "renderer.astrocart.color.mapEclipseGraticuleColor": "eclipseGraticuleColor",
     "renderer.astrocart.color.mapAsterismHighlightColor": "asterismHighlightColor",
     "renderer.astrocart.color.mapAsterismShadowColor": "asterismShadowColor",
     "renderer.astrocart.color.mapReferenceEclipticColor": "referenceEclipticColor",
@@ -331,6 +335,11 @@ _ASTROCART_PROFILE_RENDERER_NUMBERS = {
     "renderer.astrocart.metric.mapEclipseLabelSpacing": "eclipseLabelSpacing",
     "renderer.astrocart.metric.mapEclipseLabelHaloWidth": "eclipseLabelHaloWidth",
     "renderer.astrocart.metric.mapEclipseLabelOpacity": "eclipseLabelOpacity",
+    "renderer.astrocart.metric.mapEclipseCurveWidth": "eclipseCurveWidth",
+    "renderer.astrocart.metric.mapEclipseCurveOpacity": "eclipseCurveOpacity",
+    "renderer.astrocart.metric.mapEclipseGraticuleWidth": "eclipseGraticuleWidth",
+    "renderer.astrocart.metric.mapEclipseGraticuleOpacity": "eclipseGraticuleOpacity",
+    "renderer.astrocart.metric.mapEclipseContactRadius": "eclipseContactRadius",
     "renderer.astrocart.metric.mapAsterismLineWidth": "asterismLineWidth",
     "renderer.astrocart.metric.mapAsterismLineOpacity": "asterismLineOpacity",
     "renderer.astrocart.metric.mapAsterismStarRadiusMin": "asterismStarRadiusMin",
@@ -438,6 +447,17 @@ def _profile_color(value) -> str | None:
         return None
 
 
+# Eclipse figure curve families (NASA global eclipse figure): each takes a
+# colour role the same theme already owns until the theme names its own.
+# Saved copies of shipped themes predate these roles.
+_ECLIPSE_CURVE_ROLE_SOURCES = {
+    "renderer.astrocart.color.mapEclipseMagnitudeColor": ("eclipseMagnitudeColor", "asterismShadowColor"),
+    "renderer.astrocart.color.mapEclipseTimeColor": ("eclipseTimeColor", "fallbackAscColor"),
+    "renderer.astrocart.color.mapEclipseRiseSetColor": ("eclipseRiseSetColor", "asterismHighlightColor"),
+    "renderer.astrocart.color.mapEclipseGraticuleColor": ("eclipseGraticuleColor", "borderColor"),
+}
+
+
 def _apply_astrocart_profile(payload: dict, profile: dict | None) -> None:
     overrides = (profile or {}).get("overrides")
     if not isinstance(overrides, dict):
@@ -462,6 +482,9 @@ def _apply_astrocart_profile(payload: dict, profile: dict | None) -> None:
         value = overrides.get(semantic_id)
         if isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value):
             payload["renderer"][field] = float(value)
+    for semantic_id, (field, source_field) in _ECLIPSE_CURVE_ROLE_SOURCES.items():
+        if _profile_color(overrides.get(semantic_id)) is None:
+            payload["renderer"][field] = payload["renderer"][source_field]
     for point_id, (color_id, width_id, opacity_id) in _ASTROCART_PROFILE_POINT_ROLES.items():
         semantic_aliases = globals().get("_SEMANTIC_POINT_TO_LEGACY_ID", {})
         point_ids = (
@@ -575,6 +598,10 @@ def _astrocart_renderer_style(is_dark: bool) -> dict:
         "eclipseOutlineColor": "#c8c2b5" if is_dark else "#5e6872",
         "eclipseCenterColor": "#00bfff" if is_dark else "#112bcd",
         "eclipseHaloColor": "rgba(8, 11, 15, 0.92)" if is_dark else "rgba(255, 255, 255, 0.92)",
+        "eclipseMagnitudeColor": "#4f8cff" if is_dark else "#376ec7",
+        "eclipseTimeColor": "#2ecc71",
+        "eclipseRiseSetColor": "#c9a7ff" if is_dark else "#6d3fb2",
+        "eclipseGraticuleColor": "#59616a" if is_dark else "#8a929d",
         "asterismHighlightColor": "#c9a7ff" if is_dark else "#6d3fb2",
         "asterismShadowColor": "#4f8cff" if is_dark else "#376ec7",
         "referenceEclipticColor": "#d7d7d9" if is_dark else "#111111",
@@ -707,6 +734,11 @@ def _astrocart_renderer_style(is_dark: bool) -> dict:
         "eclipseLabelSpacing": 0.0,
         "eclipseLabelHaloWidth": 1.3,
         "eclipseLabelOpacity": 1.0,
+        "eclipseCurveWidth": 0.8,
+        "eclipseCurveOpacity": 0.9,
+        "eclipseGraticuleWidth": 0.4,
+        "eclipseGraticuleOpacity": 0.5,
+        "eclipseContactRadius": 2.5,
         "asterismLineWidth": 0.7,
         "asterismLineOpacity": 0.52,
         "asterismStarRadiusMin": 0.85,
@@ -1905,6 +1937,7 @@ class AstrocartService:
                 "showMcCircle": bool(getattr(opts, "astrocart_show_mc_circle", False)),
                 "showHouseLines": bool(getattr(opts, "astrocart_show_house_lines", False)),
                 "showZodiacLines": bool(getattr(opts, "astrocart_show_zodiac_lines", False)),
+                "showEclipseDetails": bool(getattr(opts, "astrocart_show_eclipse_details", True)),
                 "lineLabelGlyphs": normalized_astrocart_line_labels(
                     _astrocart_view_preference(opts, "lineLabels")
                 ) == "glyphs",

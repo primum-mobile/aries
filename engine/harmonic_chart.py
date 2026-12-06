@@ -18,6 +18,7 @@ frame, so neither projection applies ayanamsha again.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import math
 from typing import Any
 
@@ -621,8 +622,8 @@ def _derive_secondary_point_families(chart_obj: Any) -> None:
 	therefore applied after the harmonic operator; transforming the already
 	derived radix overlay would reverse that order and can change the result.
 	"""
-	if getattr(chart_obj, "parts", None) is not None and hasattr(chart_obj, "calcArabicParts"):
-		chart_obj.calcArabicParts()
+	if getattr(chart_obj, "lots", None) is not None and hasattr(chart_obj, "calcLots"):
+		chart_obj.calcLots()
 	if getattr(chart_obj, "midpoints", None) is not None and hasattr(chart_obj, "calcMidPoints"):
 		chart_obj.calcMidPoints()
 	if getattr(chart_obj, "antiscia", None) is not None and hasattr(chart_obj, "calcAntiscia"):
@@ -864,13 +865,10 @@ def _transform_varga_resolved_points(chart_obj: Any, division: int) -> None:
 				varga_longitude(speculum[planets.Planet.LONG], division),
 			)
 
-	parts_obj = getattr(chart_obj, "parts", None)
-	if parts_obj is not None and getattr(parts_obj, "parts", None) is not None:
-		parts_obj.parts = [
-			_replace_index(row, 3, varga_longitude(row[3], division))
-			if row is not None and len(row) > 3 else row
-			for row in parts_obj.parts
-		]
+	if getattr(chart_obj, "lots", None) is not None:
+		chart_obj.lots = tuple(
+			dataclasses.replace(lot, lon=varga_longitude(lot.lon, division)) for lot in chart_obj.lots
+		)
 
 	for midpoint in list(getattr(getattr(chart_obj, "midpoints", None), "mids", ()) or ()) + list(
 		getattr(getattr(chart_obj, "midpoints", None), "midslat", ()) or ()

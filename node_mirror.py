@@ -2,10 +2,10 @@
 
 The North and South Node are always exactly opposite, so any body in aspect
 to one is in the mirrored aspect to the other (conjunction/opposition,
-trine/sextile, square/square, ...). Display surfaces list that contact once:
+trine/sextile, square/square, ...). Lists and tables show that contact once:
 the conjunction wins, otherwise the North Node contact stays.
 
-Presentation only: the engine and searches still see both nodes.
+The wheel, engine and searches can show or use both contacts.
 """
 
 import astrology

@@ -251,6 +251,9 @@ class InspectorZoneBService:
                     "packId": pack_id,
                     "section": None,
                 }
+            partner_chart = inspector_service.parallel_transit_partner(
+                doc_id, kind, object_id, chart_role, partner_chart,
+            )
             region = inspector_service.build_region(
                 chrt,
                 partner_chart,

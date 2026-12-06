@@ -7,6 +7,7 @@ import * as React from "react";
 import { X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import type {
   ShortcutEntry,
   WorkspaceManifest,
@@ -24,6 +25,7 @@ import {
   useAppleShortcuts,
   useShortcutModifierLabels,
 } from "@/lib/shortcut-display";
+import helpSections from "@/shortcuts/help-sections.json";
 import { useWorkspaceManifest } from "@/stores/use-workspace-manifest";
 import { useUraniaTourStore } from "@/stores/urania-tour-store";
 
@@ -37,41 +39,30 @@ type ShortcutRow = {
   manifestGroup: string;
 };
 
-const ORDERED_SHORTCUT_SECTIONS = [
-  {
-    titleKey: "help.shortcuts.chartNavigation",
-    actions: [
-      "help.shortcut.toggleComparisonOrDashboard", "help.shortcut.dashboardAnyChart", "help.shortcut.resetInitialChart",
-      "help.shortcut.contextualStep", "help.shortcut.weekOrListStep",
-    ],
-  },
-  {
-    titleKey: "help.shortcuts.transitSteps",
-    actions: [
-      "help.shortcut.finerStep", "help.shortcut.finestStep", "help.shortcut.secondStep",
-      "help.shortcut.monthStep", "help.shortcut.yearStep", "help.shortcut.lunarQuarter",
-    ],
-    noteKey: "help.timeBody",
-  },
-  {
-    titleKey: "help.shortcuts.find",
-    actions: ["help.shortcut.openSpotlight", "help.shortcut.openSpotlightSeeded", "transit-search"],
-  },
-];
-
-const CHART_TOOL_ACTIONS = new Set([
-  "ascensional-view", "ascensional-transits", "astrocartography", "synastry",
-  "open-style-lab", "quick.options.house:next", "menu.chart.square",
-]);
-
-const COMMAND_LABEL_KEYS: Record<string, string> = {
-  "menu.data": "help.shortcut.editData",
-  "toggle-aspects": "help.shortcut.aspects",
-  "toggle-houses": "help.shortcut.houses",
-  "toggle-inspector": "help.shortcut.inspector",
-  "toggle-minor-aspects": "help.shortcut.minorAspects",
-  "workspace.close-active": "help.shortcut.closeDocument",
+type HelpFixedRow = { keys: string; labelKey: string; label: string };
+type HelpShortcutSection = {
+  titleKey: string;
+  group?: string;
+  actions?: string[];
+  rows?: HelpFixedRow[];
+  noteKey?: string;
+  note?: string;
 };
+
+// Shared with scripts/gen_shortcut_docs.py, which writes the same sections into
+// the README and doc/aries-help.md.
+const SHORTCUT_SECTIONS: readonly HelpShortcutSection[] = helpSections.sections;
+const ARROW_GROUPS_KEPT = new Set<string>(helpSections.arrowGroupsKept);
+const ARROW_GLYPHS = /[←→↑↓]/;
+
+/** Help explains the arrow-key time steps once, in the section with fixed
+ * rows. Each technique's own arrow rows stay out of Help. */
+function isSummarizedArrowRow(row: ShortcutRow): boolean {
+  return ARROW_GLYPHS.test(row.keys) && !ARROW_GROUPS_KEPT.has(row.manifestGroup);
+}
+const VIEW_GROUPS = new Set(
+  SHORTCUT_SECTIONS.flatMap((section) => (section.group && !section.actions ? [section.group] : [])),
+);
 
 function shortcutAction(
   shortcut: ShortcutEntry,
@@ -80,15 +71,7 @@ function shortcutAction(
   if (shortcut.commandId === "ascensional-view") {
     return tf("help.shortcut.ascensionalChart", shortcut.label);
   }
-  if (shortcut.labelKey) return tf(shortcut.labelKey, shortcut.label);
-  const explicitKey = shortcut.commandId
-    ? COMMAND_LABEL_KEYS[shortcut.commandId]
-    : undefined;
-  if (explicitKey) return tf(explicitKey, shortcut.label);
-  if (shortcut.commandId) {
-    return tf(`sidebar.action.${shortcut.commandId}`, shortcut.label);
-  }
-  return shortcut.label;
+  return shortcut.labelKey ? tf(shortcut.labelKey, shortcut.label) : shortcut.label;
 }
 
 export function collectShortcutRows(
@@ -101,9 +84,11 @@ export function collectShortcutRows(
   const rows: ShortcutRow[] = [];
   const seen = new Set<string>();
   for (const shortcut of manifest.shortcuts) {
-    if (!shortcut.bound || shortcut.hidden || shortcut.keys === "?") continue;
+    if (!shortcut.bound || shortcut.hidden) continue;
     if (!glyphShortcutAvailable(shortcut.keys, applePlatform)) continue;
-    const chord = shortcut.keys.replaceAll(" ", "").toLowerCase();
+    // A view's own keys may repeat a global chord; each view is its own scope.
+    const scope = VIEW_GROUPS.has(shortcut.group) ? shortcut.group : "";
+    const chord = `${scope}\u0000${shortcut.keys.replaceAll(" ", "").toLowerCase()}`;
     if (seen.has(chord)) continue;
     seen.add(chord);
     rows.push({
@@ -116,22 +101,45 @@ export function collectShortcutRows(
   return rows;
 }
 
-export function groupShortcutRows(rows: ShortcutRow[]) {
-  const remaining = new Set(rows);
-  const sections = ORDERED_SHORTCUT_SECTIONS.map(({ titleKey, actions, noteKey }) => {
-    const matches = actions.flatMap((action) => rows.filter((row) => row.actionId === action));
-    for (const row of matches) remaining.delete(row);
-    return { titleKey, rows: matches, noteKey };
-  });
-  const chartTools = [...remaining].filter(
-    (row) => row.manifestGroup === "CHART MODES" || CHART_TOOL_ACTIONS.has(row.actionId ?? ""),
-  );
-  for (const row of chartTools) remaining.delete(row);
-  return [
-    ...sections,
-    { titleKey: "help.shortcuts.chartTools", rows: chartTools, noteKey: undefined },
-    { titleKey: "help.shortcuts.workspace", rows: [...remaining], noteKey: undefined },
-  ].filter((section) => section.rows.length > 0);
+/** Sections in help-sections.json order. A view row goes to its group's
+ * section; any other row to the first section naming its action, else the
+ * first naming its group, else the last section. */
+export function groupShortcutRows(
+  rows: ShortcutRow[],
+  tf: (key: string, fallback: string) => string = (_key, fallback) => fallback,
+) {
+  const buckets = SHORTCUT_SECTIONS.map(() => [] as ShortcutRow[]);
+  const home = (row: ShortcutRow): number => {
+    if (VIEW_GROUPS.has(row.manifestGroup)) {
+      return SHORTCUT_SECTIONS.findIndex((section) => section.group === row.manifestGroup);
+    }
+    const byAction = SHORTCUT_SECTIONS.findIndex((section) => section.actions?.includes(row.actionId ?? ""));
+    if (byAction >= 0) return byAction;
+    const byGroup = SHORTCUT_SECTIONS.findIndex((section) => section.group === row.manifestGroup);
+    return byGroup >= 0 ? byGroup : SHORTCUT_SECTIONS.length - 1;
+  };
+  for (const row of rows) {
+    if (!isSummarizedArrowRow(row)) buckets[home(row)].push(row);
+  }
+  return SHORTCUT_SECTIONS.map((section, index) => {
+    const note = section.noteKey ? tf(section.noteKey, section.note ?? "") : undefined;
+    if (section.rows) {
+      const fixedRows = section.rows.map((row): ShortcutRow => ({
+        keys: row.keys,
+        action: tf(row.labelKey, row.label),
+        actionId: row.labelKey,
+        manifestGroup: "",
+      }));
+      return { titleKey: section.titleKey, rows: fixedRows, note };
+    }
+    const sectionRows = buckets[index];
+    // A section listed only by actions shows them in that order.
+    if (section.actions && !section.group) {
+      const order = section.actions;
+      sectionRows.sort((a, b) => order.indexOf(a.actionId ?? "") - order.indexOf(b.actionId ?? ""));
+    }
+    return { titleKey: section.titleKey, rows: sectionRows, note };
+  }).filter((section) => section.rows.length > 0);
 }
 
 function HelpSection({
@@ -158,12 +166,14 @@ function HelpSection({
  * gestures so the manual never advertises an obsolete wx-only binding. */
 export function HelpView({ onClose }: { onClose: () => void }) {
   const t = useT();
+  // Desktop: the sidebar's corner X closes this view; the phone keeps its own.
+  const mobile = useMobileLayout();
   const tf = useTFallback();
   const manifest = useWorkspaceManifest();
   const appleShortcutPlatform = useAppleShortcuts();
   const modifierLabels = useShortcutModifierLabels();
   const shortcutSections = React.useMemo(
-    () => groupShortcutRows(collectShortcutRows(manifest, tf, appleShortcutPlatform)),
+    () => groupShortcutRows(collectShortcutRows(manifest, tf, appleShortcutPlatform), tf),
     [appleShortcutPlatform, manifest, tf],
   );
 
@@ -171,14 +181,16 @@ export function HelpView({ onClose }: { onClose: () => void }) {
     <section className={LIST_PANE_CLASSES.root} aria-label={t("help.title")}>
       <header className={LIST_PANE_CLASSES.compactHeader}>
         <h1 className={LIST_PANE_CLASSES.title}>{t("help.title")}</h1>
-        <Button
-          type="button"
-          {...LIST_BUTTON_PROPS.icon}
-          onClick={onClose}
-          aria-label={t("help.close")}
-        >
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
-        </Button>
+        {mobile ? (
+          <Button
+            type="button"
+            {...LIST_BUTTON_PROPS.icon}
+            onClick={onClose}
+            aria-label={t("help.close")}
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </Button>
+        ) : null}
       </header>
 
       <div className={`${LIST_PANE_CLASSES.scroller} px-[var(--aries-pane-content-padding)] py-[var(--aries-panel-padding-y)]`}>
@@ -192,7 +204,7 @@ export function HelpView({ onClose }: { onClose: () => void }) {
                     <th scope="col">{t("help.shortcutFunction")}</th>
                   </tr>
                 </thead>
-                {shortcutSections.map(({ titleKey, rows, noteKey }) => (
+                {shortcutSections.map(({ titleKey, rows, note }) => (
                   <tbody key={titleKey}>
                     <tr className="border-b border-border">
                       <th scope="rowgroup" colSpan={2} className="aries-list-head whitespace-normal font-semibold text-foreground">
@@ -216,11 +228,13 @@ export function HelpView({ onClose }: { onClose: () => void }) {
                         </td>
                       </tr>
                     ))}
-                    {noteKey && (
-                      <tr className="border-b border-border">
-                        <td colSpan={2} className="aries-list-cell whitespace-normal">{t(noteKey)}</td>
+                    {note ? (
+                      <tr className="aries-list-row border-b border-border/70">
+                        <td colSpan={2} className="aries-list-cell whitespace-normal align-top text-muted-foreground">
+                          {note}
+                        </td>
                       </tr>
-                    )}
+                    ) : null}
                   </tbody>
                 ))}
               </table>

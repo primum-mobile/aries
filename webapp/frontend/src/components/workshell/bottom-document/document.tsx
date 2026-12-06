@@ -342,7 +342,7 @@ export function BottomPaneDocument({ documentId, parentDocumentId, chart, tiles,
   chart: ChartRenderSnapshot | null;
   /** The open tiles, in order (the daemon's `bottomPaneDocument`). */
   tiles: readonly string[];
-  /** The Speculum heads the document (not for a chart whose Speculum is directed). */
+  /** The Speculum heads the document (a PDs-in-Chart chart's is its directed speculum). */
   head: boolean;
   onOpenAsteroidSettings?: () => void;
 }) {

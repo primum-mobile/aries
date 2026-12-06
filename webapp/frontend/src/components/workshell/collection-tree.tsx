@@ -12,13 +12,18 @@
 import * as React from "react";
 import {
   DndContext,
+  DragOverlay,
   PointerSensor,
+  pointerWithin,
+  rectIntersection,
   useDraggable,
   useDroppable,
   useSensor,
   useSensors,
+  type CollisionDetection,
   type DragEndEvent,
 } from "@dnd-kit/core";
+import { createPortal } from "react-dom";
 import { ChevronDown, ChevronRight } from "lucide-react";
 
 import {
@@ -39,6 +44,122 @@ import { sidebarRowPaddingLeft } from "@/lib/sidebar-tree-indent";
 import { cn } from "@/lib/utils";
 
 const ALL_ID = "\u0000all";
+const CHART_DRAG_PREFIX = "\u0000chart:";
+
+/** Drag id for a chart row dropped onto a collection. */
+export function chartDragId(key: string): string {
+  return CHART_DRAG_PREFIX + key;
+}
+
+function chartKeyOf(id: string | null): string | null {
+  return id?.startsWith(CHART_DRAG_PREFIX) ? id.slice(CHART_DRAG_PREFIX.length) : null;
+}
+
+export type ChartDropHandlers = {
+  /** A chart row started dragging at this pointer; the caller decides which charts travel with it. */
+  onStart: (key: string, pointer: { x: number; y: number }) => void;
+  onDrop: (key: string, collectionPath: string) => void;
+  /** The drag finished without a drop on a collection. */
+  onEnd: () => void;
+  /** What follows the pointer while charts are dragged; `overTarget` while a collection takes the drop. */
+  renderGhost: (key: string, overTarget: boolean) => React.ReactNode;
+};
+
+type DragScope = {
+  activeId: string | null;
+  overId: string | null;
+  dropAllowed: (activeId: string | null, targetId: string) => boolean;
+};
+
+const DragScopeContext = React.createContext<DragScope | null>(null);
+
+// Chart rows are wide; their target is the collection under the pointer.
+const collisionDetection: CollisionDetection = (args) =>
+  chartKeyOf(String(args.active.id)) !== null ? pointerWithin(args) : rectIntersection(args);
+
+/**
+ * One drag world for the collection tree and anything dropped onto it. Wrap
+ * the tree and the chart list in it to let chart rows land on collections;
+ * a tree outside a scope makes its own (nesting only).
+ */
+export function CollectionDragScope({
+  collections,
+  onNest,
+  charts,
+  children,
+}: {
+  collections: readonly CollectionTreeItem[];
+  onNest?: (source: string, parent: string | null) => void;
+  charts?: ChartDropHandlers;
+  children: React.ReactNode;
+}) {
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
+  const [activeId, setActiveId] = React.useState<string | null>(null);
+  const [overId, setOverId] = React.useState<string | null>(null);
+
+  const dropAllowed = React.useCallback((active: string | null, targetId: string) => {
+    if (active === null) return false;
+    if (chartKeyOf(active) !== null) {
+      return !!charts && targetId !== ALL_ID && collections.some((item) => item.path === targetId);
+    }
+    return !!onNest && canNestCollection(collections, active, targetId === ALL_ID ? null : targetId);
+  }, [charts, collections, onNest]);
+
+  const scope = React.useMemo(() => ({ activeId, overId, dropAllowed }), [activeId, overId, dropAllowed]);
+  const end = () => {
+    setActiveId(null);
+    setOverId(null);
+  };
+  const onDragEnd = (event: DragEndEvent) => {
+    end();
+    const source = String(event.active.id);
+    const target = event.over ? String(event.over.id) : null;
+    const chartKey = chartKeyOf(source);
+    if (!target || !dropAllowed(source, target)) {
+      if (chartKey !== null) charts?.onEnd();
+      return;
+    }
+    if (chartKey !== null) charts?.onDrop(chartKey, target);
+    else onNest?.(source, target === ALL_ID ? null : target);
+  };
+  const chartKey = chartKeyOf(activeId);
+
+  return (
+    <DndContext
+      sensors={sensors}
+      collisionDetection={collisionDetection}
+      onDragStart={(event) => {
+        const id = String(event.active.id);
+        setActiveId(id);
+        const key = chartKeyOf(id);
+        const pointer = event.activatorEvent as PointerEvent;
+        if (key !== null) charts?.onStart(key, { x: pointer.clientX, y: pointer.clientY });
+      }}
+      onDragOver={(event) => setOverId(event.over ? String(event.over.id) : null)}
+      onDragEnd={onDragEnd}
+      onDragCancel={(event) => {
+        end();
+        if (chartKeyOf(String(event.active.id)) !== null) charts?.onEnd();
+      }}
+    >
+      <DragScopeContext.Provider value={scope}>{children}</DragScopeContext.Provider>
+      {charts && typeof document !== "undefined"
+        ? createPortal(
+            <DragOverlay dropAnimation={null}>
+              {chartKey !== null ? charts.renderGhost(chartKey, overId !== null && dropAllowed(activeId, overId)) : null}
+            </DragOverlay>,
+            document.body,
+          )
+        : null}
+    </DndContext>
+  );
+}
+
+/** Makes a chart row draggable onto the collection tree of the enclosing scope. */
+export function useChartRowDrag(key: string, disabled = false) {
+  const drag = useDraggable({ id: chartDragId(key), disabled });
+  return { setNodeRef: drag.setNodeRef, listeners: drag.listeners, isDragging: drag.isDragging };
+}
 
 export type CollectionTreeProps<T extends CollectionTreeItem> = {
   collections: readonly T[];
@@ -54,7 +175,17 @@ export type CollectionTreeProps<T extends CollectionTreeItem> = {
   showAll?: boolean;
 };
 
-export function CollectionTree<T extends CollectionTreeItem>({
+export function CollectionTree<T extends CollectionTreeItem>(props: CollectionTreeProps<T>) {
+  const scope = React.useContext(DragScopeContext);
+  if (scope) return <CollectionTreeBody {...props} />;
+  return (
+    <CollectionDragScope collections={props.collections} onNest={props.onNest}>
+      <CollectionTreeBody {...props} />
+    </CollectionDragScope>
+  );
+}
+
+function CollectionTreeBody<T extends CollectionTreeItem>({
   collections,
   selectedPaths,
   onSelectionChange,
@@ -76,15 +207,13 @@ export function CollectionTree<T extends CollectionTreeItem>({
   const [focusedId, setFocusedId] = React.useState<string | null>(null);
   const [renaming, setRenaming] = React.useState<{ path: string; value: string } | null>(null);
   const [menuPath, setMenuPath] = React.useState<string | null>(null);
-  const [overId, setOverId] = React.useState<string | null>(null);
+  const { activeId: activeDrag, overId, dropAllowed } = React.useContext(DragScopeContext)!;
   const itemRefs = React.useRef(new Map<string, HTMLElement>());
   const registerItem = React.useCallback((id: string, element: HTMLElement | null) => {
     if (element) itemRefs.current.set(id, element);
     else itemRefs.current.delete(id);
   }, []);
   const tabStop = focusedId && ids.includes(focusedId) ? focusedId : ids[0] ?? null;
-
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
 
   const isSelected = (id: string) =>
     id === ALL_ID ? selectedPaths === null : selectedPaths?.has(id) === true;
@@ -186,35 +315,10 @@ export function CollectionTree<T extends CollectionTreeItem>({
     event.stopPropagation();
   };
 
-  const onDragEnd = (event: DragEndEvent) => {
-    setOverId(null);
-    const source = String(event.active.id);
-    const target = event.over ? String(event.over.id) : null;
-    if (!target || !onNest) return;
-    const parent = target === ALL_ID ? null : target;
-    if (canNestCollection(collections, source, parent)) onNest(source, parent);
-  };
-
-  const dropAllowed = (activeId: string | null, targetId: string) =>
-    activeId !== null && canNestCollection(collections, activeId, targetId === ALL_ID ? null : targetId);
-
-  const [activeDrag, setActiveDrag] = React.useState<string | null>(null);
   const menuNode = menuPath ? nodeById(menuPath) : null;
 
   return (
-    <DndContext
-      sensors={sensors}
-      onDragStart={(event) => setActiveDrag(String(event.active.id))}
-      onDragOver={(event) => setOverId(event.over ? String(event.over.id) : null)}
-      onDragEnd={(event) => {
-        setActiveDrag(null);
-        onDragEnd(event);
-      }}
-      onDragCancel={() => {
-        setActiveDrag(null);
-        setOverId(null);
-      }}
-    >
+    <>
       <ContextMenu onOpenChange={(open) => { if (!open) setMenuPath(null); }}>
         <ContextMenuTrigger
           render={
@@ -260,6 +364,7 @@ export function CollectionTree<T extends CollectionTreeItem>({
                   }}
                   onToggle={() => setNodeExpanded(node.item.path, !expanded.has(node.item.path))}
                   onContextMenu={() => setMenuPath(node.item.path)}
+                  onRename={onRename ? () => startRename(node.item.path) : undefined}
                   renaming={renaming?.path === node.item.path ? renaming.value : null}
                   renameLabel={t("picker.collectionTree.nameLabel")}
                   onRenameChange={(value) => setRenaming((current) => current ? { ...current, value } : current)}
@@ -288,7 +393,7 @@ export function CollectionTree<T extends CollectionTreeItem>({
           </ContextMenuContent>
         ) : null}
       </ContextMenu>
-    </DndContext>
+    </>
   );
 }
 
@@ -307,6 +412,7 @@ function CollectionTreeRow<T extends CollectionTreeItem>({
   onClick,
   onToggle,
   onContextMenu,
+  onRename,
   renaming = null,
   renameLabel,
   onRenameChange,
@@ -327,6 +433,8 @@ function CollectionTreeRow<T extends CollectionTreeItem>({
   onClick: (event: React.MouseEvent) => void;
   onToggle?: () => void;
   onContextMenu?: () => void;
+  /** Double-click renames, as in a Finder sidebar; the chevron expands. */
+  onRename?: () => void;
   renaming?: string | null;
   renameLabel?: string;
   onRenameChange?: (value: string) => void;
@@ -361,14 +469,15 @@ function CollectionTreeRow<T extends CollectionTreeItem>({
       className={cn(
         "flex h-[var(--aries-sidebar-row-height)] cursor-default select-none items-center gap-[var(--aries-control-gap-compact)] rounded-[var(--morinus-row-radius)] pr-[var(--morinus-row-pad-x)] text-[length:var(--aries-font-size-base)] outline-none hover:bg-[color:var(--aries-sidebar-row-soft)] focus-visible:ring-1 focus-visible:ring-[color:var(--aries-focus-ring)]",
         selected && "bg-accent text-accent-foreground hover:bg-accent",
-        dropTarget && "ring-1 ring-[color:var(--aries-sidebar-drop-indicator)]",
+        // A collection that takes the drop fills as the sidebar's drop preview does.
+        dropTarget && "bg-[color:var(--aries-sidebar-row-strong)] hover:bg-[color:var(--aries-sidebar-row-strong)]",
         drag.isDragging && "opacity-[var(--aries-sidebar-drag-opacity)]",
       )}
       style={{ paddingLeft: sidebarRowPaddingLeft(depth) }}
       onFocus={(event) => { if (event.target === event.currentTarget) onFocus(); }}
       onClick={onClick}
       onContextMenu={onContextMenu}
-      onDoubleClick={onToggle}
+      onDoubleClick={onRename}
     >
       <span className="flex size-[var(--aries-sidebar-action-icon-size)] shrink-0 items-center justify-center">
         {expanded !== undefined ? (

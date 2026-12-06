@@ -715,8 +715,11 @@ def _raise_inspector_lookup_error(exc: ValueError) -> None:
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+def health() -> dict[str, Any]:
+    from webapp.daemon import dev_reload
+
+    # loadedAt lets `make web-tauri-status` prove the dev smoke runs the newest sources.
+    return {"status": "ok", "loadedAt": dev_reload.LOADED_AT}
 
 
 @app.get("/api/app/splash")
@@ -821,32 +824,20 @@ class SpotlightExecutePayload(BaseModel):
     place: SpotlightPlaceSelectionPayload | None = None
 
 
+class RelocatePayload(BaseModel):
+    text: str = ""
+    place: SpotlightPlaceSelectionPayload | None = None
+
+
 class WorkspaceOpenTablePayload(BaseModel):
     parentRadixId: str
     tableId: str
     binding: dict | None = None
 
 
-class WorkspaceOpenAscensionalTransitsPayload(BaseModel):
-    parentRadixId: str
-    sourceDocumentId: Optional[str] = None
-
-
 class WorkspaceAscensionalMethodPayload(BaseModel):
     documentId: str
     applyPrecession: bool
-
-
-class WorkspaceAscensionalEventPlacePayload(BaseModel):
-    documentId: str
-    place: dict
-
-
-class WorkspaceAscensionalEventPlaceFromMapPayload(BaseModel):
-    documentId: str
-    lon: float
-    lat: float
-    placeName: str = ""
 
 
 class WorkspaceRectifyRadixTimePayload(BaseModel):
@@ -1049,6 +1040,29 @@ def spotlight_execute(payload: SpotlightExecutePayload) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except SystemExit as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/relocate/state")
+def relocate_state() -> dict:
+    """The active chart's place and whether the Relocate window can move it."""
+    try:
+        return spotlight_service.relocate_state()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/relocate/execute")
+def relocate_execute(payload: RelocatePayload) -> dict:
+    """Move the active chart to the typed place at the same moment."""
+    try:
+        return spotlight_service.relocate(
+            payload.text,
+            place=payload.place.model_dump() if payload.place is not None else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -2573,9 +2587,11 @@ def astrocart_eclipse_path(jd: float, retflag: int = 0) -> dict:
     overlay. Wx twin: AstrocartPanel.set_eclipse_event (astrocartframe.py:326-342)
     calling eclipsepath.build_solar_eclipse_path_geojson; the React iframe pushes
     the result via the aries.setEclipseData postMessage bridge instead of
-    RunScript."""
+    RunScript. ``properties.caption`` is the map's corner caption."""
     try:
-        return eclipsepath.build_solar_eclipse_path_geojson(float(jd), int(retflag) or None)
+        from webapp.daemon.tables_service import eclipse_path_geojson_with_caption
+
+        return eclipse_path_geojson_with_caption(options_service.options, float(jd), int(retflag) or None)
     except eclipsepath.EclipsePathError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -3743,6 +3759,7 @@ class OptionsPatchPayload(BaseModel):
     #   almutens           -> _apply_almutens (almutenchartdlg scoring weights)
     #   firdaria           -> _apply_firdaria (firdariadlg nocturnal order)
     #   eclipses           -> _apply_eclipses (eclipse chart-moment radio)
+    #   search             -> _apply_search (Transit Calendar contents, range defaults)
     #   relationshipCharts -> _apply_relationship_charts (compositeoptsdlg + launcher)
     #   languages          -> _apply_languages (langsdlg; persistence only)
     # Pydantic silently DROPS fields not declared here (the profections-table
@@ -3751,6 +3768,7 @@ class OptionsPatchPayload(BaseModel):
     firdaria: Optional[dict] = None
     timeLords: Optional[dict] = None
     eclipses: Optional[dict] = None
+    search: Optional[dict] = None
     #   fixedStars -> _apply_fixed_stars (which-stars SE-catalog picker:
     #   selectedCodes set; options.fixstars key set + alias map + rebuildFixStars)
     fixedStars: Optional[dict] = None
@@ -3777,18 +3795,14 @@ class SidebarListPreferencesPatchPayload(BaseModel):
 
 
 class ArabicPartSpecPayload(BaseModel):
-    # One lot-formula calculator state (options_service.preview_arabic_part /
-    # _build_part_from_fields). refdeg slots are ints, name strings, or
-    # embedded-formula lists (arabicpartsdlg.py parts_refdeg shapes).
+    # One lot from the editor (options_service.preview_arabic_part /
+    # _lot_from_fields). Terms are point ids, ruler:, degree: or lot: terms.
     name: Optional[str] = None
-    codes: list
-    refdeg: Optional[list] = None
-    diurnal: bool = False
-    gendered: bool = False
-    femaleCodes: Optional[list] = None
-    femaleRefdeg: Optional[list] = None
-    nocturnalCodes: Optional[list] = None
-    nocturnalRefdeg: Optional[list] = None
+    terms: list
+    nightTerms: Optional[list] = None
+    femaleTerms: Optional[list] = None
+    reverseAtNight: bool = False
+    reverseForFemale: bool = False
 
 
 class ArabicPartsImportPayload(BaseModel):
@@ -5012,9 +5026,7 @@ def options_set(payload: OptionsPatchPayload, origin: Optional[str] = None) -> d
 
 @app.post("/api/options/arabic-parts/preview")
 def options_arabic_parts_preview(payload: ArabicPartSpecPayload) -> dict:
-    """Parse + format a candidate lot formula (the wx calculator's live
-    Formula column, arabicpartsdlg.py:110-111). No options are written; the
-    Python brain owns all formula semantics."""
+    """Formula text of an unsaved lot. No options are written."""
     try:
         return options_service.preview_arabic_part(
             {k: v for k, v in payload.model_dump().items() if v is not None})
@@ -5026,9 +5038,7 @@ def options_arabic_parts_preview(payload: ArabicPartSpecPayload) -> dict:
 
 @app.get("/api/options/arabic-parts/export")
 def options_arabic_parts_export() -> PlainTextResponse:
-    """JSON export of all user-defined Arabic Parts — byte-compatible with the
-    wx OnExport file (arabicpartsdlg.py:2426-2469), serialized by Python so the
-    bytes match json.dump(..., ensure_ascii=False, indent=2)."""
+    """JSON export of the lots."""
     try:
         text = options_service.export_arabic_parts_text()
     except Exception as exc:
@@ -5038,10 +5048,9 @@ def options_arabic_parts_export() -> PlainTextResponse:
 
 @app.post("/api/options/arabic-parts/import")
 def options_arabic_parts_import(payload: ArabicPartsImportPayload) -> dict:
-    """Append parts from a JSON export (wx OnImport semantics — duplicate/
-    invalid items are skipped, name references resolved in a second pass,
-    arabicpartsdlg.py:2478-2660), then refresh + broadcast like any options
-    patch. Returns imported/skipped/unresolved counts."""
+    """Append lots from an export file (new or old format); a taken name or
+    an unreadable formula is skipped. Refreshes and broadcasts like any
+    options patch. Returns imported/skipped/unresolved counts."""
     try:
         result = options_service.import_arabic_parts(payload.parts)
     except ValueError as exc:
@@ -5451,6 +5460,8 @@ class TransitSearchPayload(BaseModel):
     significatorIds: list[str] = Field(default_factory=list)
     aspects: list[str] = Field(default_factory=list)
     includeSignChanges: bool = False
+    signChangeIngresses: bool = True
+    signChangeSynodic: bool = True
     includeTemporal: bool = False
     includeOrbTemporal: bool = False
     partFilter: str = ""
@@ -5460,6 +5471,7 @@ class TransitSearchPayload(BaseModel):
     significatorMotion: str = ""
     moonPhase: str = ""
     lunationOrb: float = 3.0
+    lunationContacts: bool = True
     limit: int = 500
     persistSettings: bool = True
     ownerScope: str = "search"
@@ -5486,6 +5498,8 @@ class TransitSearchContextRunPayload(TransitSearchContextPayload):
     significatorIds: list[str] = Field(default_factory=list)
     aspects: list[str] = Field(default_factory=list)
     includeSignChanges: bool = False
+    signChangeIngresses: bool = True
+    signChangeSynodic: bool = True
     includeTemporal: bool = False
     includeOrbTemporal: bool = False
     partFilter: str = ""
@@ -5495,6 +5509,7 @@ class TransitSearchContextRunPayload(TransitSearchContextPayload):
     significatorMotion: str = ""
     moonPhase: str = ""
     lunationOrb: float = 3.0
+    lunationContacts: bool = True
     limit: int = 500
     persistSettings: bool = True
     ownerScope: str = "search"
@@ -6637,8 +6652,10 @@ def _document_table_payload(
             "from": [from_year, 1, 1],
             "to": [to_year, 12, 31],
         }
+    # A PDs-in-Chart chart's Speculum is built as its directed speculum
+    # (table_context); the caller's id, cache and live key stay "positions".
     return tables_service().payload_for_chart(
-        table_id,
+        context.get("build_table_id") or table_id,
         context["chart"],
         binding=binding,
         current_datetime=focus_datetime or context.get("current_datetime"),
@@ -6810,68 +6827,12 @@ def workspace_open_table(payload: WorkspaceOpenTablePayload) -> dict:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
-@app.post("/api/workspace/open-ascensional-transits")
-def workspace_open_ascensional_transits(payload: WorkspaceOpenAscensionalTransitsPayload) -> dict:
-    """Toggle the active chart between its zodiac and Ascensional/MDO views."""
-    try:
-        return workspace_service.open_ascensional_transits(
-            payload.parentRadixId,
-            source_document_id=payload.sourceDocumentId,
-        )
-    except (ValueError, RuntimeError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-
 @app.post("/api/workspace/ascensional-method")
 def workspace_ascensional_method(payload: WorkspaceAscensionalMethodPayload) -> dict:
     try:
         return workspace_service.set_ascensional_method(payload.documentId, payload.applyPrecession)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@app.post("/api/workspace/ascensional-event-place")
-def workspace_ascensional_event_place(payload: WorkspaceAscensionalEventPlacePayload) -> dict:
-    """Session-bound Ascensional Transits event-place override.
-
-    Source twin: morin.py:2660-2700 and ascensional_transit_wnd.py:1029-1062.
-    The daemon mutates the AT session and rebuilds its event chart; React only
-    forwards the chosen place payload.
-    """
-    try:
-        return workspace_service.update_ascensional_event_place(
-            payload.documentId,
-            payload.place,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-
-@app.post("/api/workspace/ascensional-event-place/from-map")
-def workspace_ascensional_event_place_from_map(
-    payload: WorkspaceAscensionalEventPlaceFromMapPayload,
-) -> dict:
-    """Set an AT event place from the shared astrocart map surface.
-
-    The daemon resolves the clicked lon/lat through the same localcities/name
-    path used by default-location map clicks, then applies the ordinary
-    session-bound AT place update.
-    """
-    try:
-        return workspace_service.update_ascensional_event_place_from_map(
-            payload.documentId,
-            lon=payload.lon,
-            lat=payload.lat,
-            place_name=payload.placeName,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 class WorkspaceCircumambulationSignificatorPayload(BaseModel):
@@ -7229,6 +7190,12 @@ async def websocket_events(websocket: WebSocket) -> None:
         return
     await workspace_service.manager.connect(websocket)
     await websocket.send_json({"type": "daemon.ready"})
+    from webapp.daemon import dev_reload
+
+    if dev_reload.just_reloaded():
+        # Dev only: the daemon re-executed with new code. This window's open
+        # charts and retained lists refetch through the ordinary options-change path.
+        await websocket.send_json(workspace_service.options_changed_event(refresh_mode="recalc"))
     try:
         while True:
             await websocket.receive_text()

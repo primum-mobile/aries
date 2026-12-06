@@ -1,0 +1,25 @@
+{
+  "comment": "Section layout of the keyboard shortcuts in Help. Read by help-dialog.tsx and scripts/gen_shortcut_docs.py, so the app, the README and doc/aries-help.md list the same sections. Global rows go to the first section naming their action (commandId, else labelKey); view rows go to the section naming their group; chart tools take the rest of their group and actions; everything else lands in the last section. Arrow-key time steps are explained once, by the section with fixed rows; every other arrow row is left out of Help, except in the groups listed in arrowGroupsKept.",
+  "arrowGroupsKept": ["EVENTS"],
+  "sections": [
+    { "titleKey": "help.shortcuts.chartNavigation", "actions": ["help.shortcut.toggleComparisonOrDashboard", "help.shortcut.dashboardAnyChart", "help.shortcut.resetInitialChart"] },
+    {
+      "titleKey": "help.shortcuts.timeSteps",
+      "rows": [
+        { "keys": "← / →", "labelKey": "help.shortcut.stepInTime", "label": "Step back or forward in time" },
+        { "keys": "⇧ + ← / →", "labelKey": "help.shortcut.smallerStep", "label": "Smaller step" },
+        { "keys": "⌥ + ← / →", "labelKey": "help.shortcut.smallestStep", "label": "Smallest step" },
+        { "keys": "↑ / ↓", "labelKey": "help.shortcut.largerStep", "label": "Larger step" }
+      ],
+      "noteKey": "help.shortcuts.timeStepsNote",
+      "note": "Each technique steps in its own units. In transit charts the arrow keys step one day."
+    },
+    { "titleKey": "help.shortcuts.find", "actions": ["help.shortcut.openSpotlight", "help.shortcut.openSpotlightSeeded", "transit-search"] },
+    { "titleKey": "help.shortcuts.chartTools", "group": "CHART MODES", "actions": ["ascensional-view", "astrocartography", "synastry", "open-style-lab", "quick.options.house:next", "menu.chart.square"] },
+    { "titleKey": "help.shortcuts.astrolabe", "group": "ASTROLABE" },
+    { "titleKey": "help.shortcuts.ephemeris", "group": "GRAPHIC_EPHEMERIS" },
+    { "titleKey": "help.shortcuts.events", "group": "EVENTS" },
+    { "titleKey": "help.shortcuts.chartPicker", "group": "CHART_PICKER" },
+    { "titleKey": "help.shortcuts.workspace" }
+  ]
+}

@@ -647,8 +647,9 @@ def apply_to_snapshot(snapshot, charts, opts, presentation, *, document_id,
         # never the symbolic display date interpreted by this adapter.
         for item in snapshot.get('outerRingItems', {}).get('parallel_transits', []):
             suffix = item['id'].removeprefix('parallel-transit-')
-            ref = ({'kind': 'planet', 'bodyId': int(suffix[7:])} if suffix.startswith('planet-')
-                   else {'kind': suffix})
+            ref = item.get('motionRef') or (
+                {'kind': 'planet', 'bodyId': int(suffix[7:])} if suffix.startswith('planet-')
+                else {'kind': suffix})
             coordinates = mundane_points._coordinates(parallel_chart,
                 {'longitude': item['longitude'], 'metadata': {'motionRef': ref}})
             position = mundane_points._position(parallel_chart, coordinates)
@@ -848,9 +849,8 @@ def apply_to_snapshot(snapshot, charts, opts, presentation, *, document_id,
     # Recover the source item from the semantic universe, not its legacy PMP-as-
     # longitude compatibility copy.
     mode = registry._active_outer_ring_mode(opts)
-    role_index = len(charts) - 1 if len(charts) > 1 and mode in (
-        'arabic_parts', 'antiscia', 'contra_antiscia', 'dodecatemoria',
-    ) else 0
+    role_index = (len(charts) - 1 if len(charts) > 1
+                  and mode in export_chart_json.COMPARISON_RING_MODES else 0)
     filter_mdo = mundane_points.mdo_hit_filtered(mode, opts) and not (
         legacy_payload and legacy_payload.get('visualMode') == 'mundane')
     target_frame = ((at_frame if role_index or len(charts) == 1 else None) if at_frame is not None

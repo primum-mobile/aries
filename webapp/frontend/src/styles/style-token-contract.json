@@ -3,10 +3,10 @@
   "inventoryPath": "src/styles/style-token-inventory.generated.json",
   "publicManifestPath": "src/styles/style-token-public.generated.json",
   "expected": {
-    "cssTokens": 1666,
-    "runtimeOnlyTokens": 28,
+    "cssTokens": 1683,
+    "runtimeOnlyTokens": 32,
     "externalTokens": 10,
-    "inventoryTokens": 1701
+    "inventoryTokens": 1722
   },
   "legacyOverlay": {
     "source": "src/styles/style-tokens.ts",
@@ -277,6 +277,58 @@
       "class": "runtime",
       "role": "measured-right-pane-width",
       "owner": "workspace-right-pane",
+      "provider": "react-inline",
+      "providerFile": "src/components/workshell/workspace-content.tsx",
+      "scope": "component",
+      "type": "number",
+      "unit": "px"
+    },
+    {
+      "name": "--titlebar-field-left",
+      "default": "0px",
+      "family": "runtime.titlebar",
+      "class": "runtime",
+      "role": "measured-titlebar-field-left",
+      "owner": "workspace-titlebar",
+      "provider": "react-inline",
+      "providerFile": "src/components/workshell/workspace-content.tsx",
+      "scope": "component",
+      "type": "number",
+      "unit": "px"
+    },
+    {
+      "name": "--titlebar-field-right",
+      "default": "0px",
+      "family": "runtime.titlebar",
+      "class": "runtime",
+      "role": "measured-titlebar-field-right",
+      "owner": "workspace-titlebar",
+      "provider": "react-inline",
+      "providerFile": "src/lib/titlebar-field.ts",
+      "scope": "component",
+      "type": "number",
+      "unit": "px"
+    },
+    {
+      "name": "--titlebar-left-reserve",
+      "default": "0px",
+      "family": "runtime.titlebar",
+      "class": "runtime",
+      "role": "measured-titlebar-left-reserve",
+      "owner": "workspace-titlebar",
+      "provider": "react-inline",
+      "providerFile": "src/components/workshell/workspace-content.tsx",
+      "scope": "component",
+      "type": "number",
+      "unit": "px"
+    },
+    {
+      "name": "--titlebar-right-reserve",
+      "default": "0px",
+      "family": "runtime.titlebar",
+      "class": "runtime",
+      "role": "measured-titlebar-right-reserve",
+      "owner": "workspace-titlebar",
       "provider": "react-inline",
       "providerFile": "src/components/workshell/workspace-content.tsx",
       "scope": "component",
@@ -1452,6 +1504,7 @@
         "--aries-titlebar-padding-x",
         "--aries-titlebar-title-padding-x",
         "--aries-titlebar-cluster-gap",
+        "--aries-titlebar-group-gap",
         "--aries-unsaved-indicator",
         "--aries-validation-error",
         "--aries-font-size-micro",
@@ -1464,6 +1517,7 @@
         "--aries-font-size-nav",
         "--aries-font-size-nav-section",
         "--aries-font-line-height-reading",
+        "--aries-font-line-height-splash",
         "--aries-radius-md",
         "--aries-segmented-control-padding",
         "--aries-segmented-control-item-min-width",
@@ -1545,6 +1599,7 @@
         "--aries-inspector-padding-bottom",
         "--aries-inspector-heading-gap",
         "--aries-inspector-row-gap",
+        "--aries-inspector-speculum-leading",
         "--aries-inspector-section-gap",
         "--aries-inspector-column-gap",
         "--aries-inspector-label-width",
@@ -1789,6 +1844,10 @@
         "--sidebar-width",
         "--sidebar-width-icon",
         "--right-pane-width",
+        "--titlebar-field-left",
+        "--titlebar-field-right",
+        "--titlebar-left-reserve",
+        "--titlebar-right-reserve",
         "--right-pane-min-content-width",
         "--right-pane-preferred-width",
         "--bottom-pane-height",
@@ -3177,6 +3236,28 @@
         "Keep each action distinct while preserving room for the centered title."
       ]
     },
+    "--aries-titlebar-group-gap": {
+      "semanticId": "app.shell.titlebarGroupGap",
+      "label": "Titlebar group gap",
+      "description": "Spacing that sets Settings and the Inspector glyph apart from the trailing titlebar's chart and sidebar glyphs, which share one pitch.",
+      "tier": "component",
+      "scope": "app",
+      "effectiveAuthority": "css-root",
+      "editTarget": "webapp/frontend/src/app/globals.css :root --aries-titlebar-group-gap",
+      "affectedSurfaces": [
+        "workspace titlebar actions"
+      ],
+      "inheritanceMode": "concrete-css-default",
+      "handoffStatus": "editable",
+      "bounds": {
+        "min": 4,
+        "max": 32,
+        "step": 1
+      },
+      "safetyNotes": [
+        "Keep it wider than the action gap so the groups read apart, while preserving room for the centered title."
+      ]
+    },
     "--aries-inspector-hover-flag-viewport-margin": {
       "semanticId": "app.inspector.hoverFlag.viewportMargin",
       "label": "Hover flag viewport margin",
@@ -4439,6 +4520,50 @@
       },
       "safetyNotes": [
         "Verify dense inspector content and both light and dark palettes after changing this role."
+      ]
+    },
+    "--aries-inspector-speculum-leading": {
+      "semanticId": "app.inspector.layout.speculumLeading",
+      "label": "Inspector speculum line height",
+      "description": "Line height of the inspector Speculum rows, independent of the typeface leading.",
+      "tier": "component",
+      "scope": "app",
+      "effectiveAuthority": "css-root",
+      "editTarget": "webapp/frontend/src/app/globals.css :root --aries-inspector-speculum-leading",
+      "affectedSurfaces": [
+        "inspector speculum rows"
+      ],
+      "inheritanceMode": "concrete-css-default",
+      "handoffStatus": "editable",
+      "bounds": {
+        "min": 1,
+        "max": 2,
+        "step": 0.05
+      },
+      "safetyNotes": [
+        "Verify the Speculum in Hershey Simplex and the system face after changing this role."
+      ]
+    },
+    "--aries-font-line-height-splash": {
+      "semanticId": "app.type.lineHeightSplash",
+      "label": "Splash line height",
+      "description": "Line height of the empty-workspace splash text, independent of the typeface leading.",
+      "tier": "component",
+      "scope": "app",
+      "effectiveAuthority": "css-root",
+      "editTarget": "webapp/frontend/src/app/globals.css :root --aries-font-line-height-splash",
+      "affectedSurfaces": [
+        "empty workspace splash"
+      ],
+      "inheritanceMode": "concrete-css-default",
+      "handoffStatus": "editable",
+      "bounds": {
+        "min": 1,
+        "max": 2,
+        "step": 0.05
+      },
+      "safetyNotes": [
+        "Verify the splash in Hershey Simplex and the system face after changing this role."
       ]
     },
     "--aries-inspector-section-gap": {

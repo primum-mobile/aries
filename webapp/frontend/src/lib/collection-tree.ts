@@ -158,3 +158,16 @@ export function collectionAncestors(items: readonly CollectionTreeItem[], path: 
   }
   return out;
 }
+
+/**
+ * Charts dropped on a collection move into it. Returns the charts that would
+ * move: those not already there. An unknown target (or "All charts") takes none.
+ */
+export function chartsMovingInto<R extends { source: string }>(
+  items: readonly CollectionTreeItem[],
+  rows: readonly R[],
+  target: string | null,
+): R[] {
+  if (target === null || !items.some((item) => item.path === target)) return [];
+  return rows.filter((row) => row.source !== target);
+}

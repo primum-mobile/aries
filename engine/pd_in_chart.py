@@ -1016,8 +1016,8 @@ def radix_in_pd_houses(radix, options):
         return radix
     view = copy.copy(radix)
     view.houses = pd_houses
-    if getattr(radix, "parts", None) is not None:
-        view.calcArabicParts()
+    if getattr(radix, "lots", None) is not None:
+        view.calcLots()
     return view
 
 

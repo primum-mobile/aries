@@ -24,6 +24,12 @@ const dropdownSubmenuAlignOffset = rootCssPixelOffset(
   -3,
 )
 
+// The app keeps macOS scrollbars hidden until a scroll starts, which hides
+// that a long menu scrolls. A menu taller than the window paints its own
+// thumb whenever it overflows; a menu that fits shows no bar at all.
+const dropdownScrollbar =
+  "[&::-webkit-scrollbar]:w-(--morinus-scrollbar-width) [&::-webkit-scrollbar]:h-(--morinus-scrollbar-width) [&::-webkit-scrollbar-track]:my-(--aries-radius-popover) [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-(--morinus-scrollbar-radius) [&::-webkit-scrollbar-thumb]:border-2 [&::-webkit-scrollbar-thumb]:border-solid [&::-webkit-scrollbar-thumb]:border-transparent [&::-webkit-scrollbar-thumb]:bg-muted-foreground/50 [&::-webkit-scrollbar-thumb]:bg-clip-padding"
+
 function DropdownMenu({ ...props }: MenuPrimitive.Root.Props) {
   return <MenuPrimitive.Root data-slot="dropdown-menu" {...props} />
 }
@@ -60,7 +66,7 @@ function DropdownMenuContent({
         <MenuPrimitive.Popup
           data-slot="dropdown-menu-content"
           data-aries-surface="popover"
-          className={cn("z-50 max-h-(--available-height) w-(--anchor-width) min-w-[var(--aries-menu-dropdown-min-width)] origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-[var(--aries-radius-popover)] bg-[var(--aries-popover-background)] p-[var(--aries-menu-padding)] text-[color:var(--aries-popover-text)] shadow-md ring-1 ring-foreground/10 duration-100 outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:overflow-hidden data-closed:fade-out-0 data-closed:zoom-out-95", className )}
+          className={cn("z-50 max-h-(--available-height) w-(--anchor-width) min-w-[var(--aries-menu-dropdown-min-width)] origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-[var(--aries-radius-popover)] bg-[var(--aries-popover-background)] p-[var(--aries-menu-padding)] text-[color:var(--aries-popover-text)] shadow-md ring-1 ring-foreground/10 duration-100 outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:overflow-hidden data-closed:fade-out-0 data-closed:zoom-out-95", dropdownScrollbar, className )}
           {...props}
         />
       </MenuPrimitive.Positioner>

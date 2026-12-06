@@ -25,6 +25,35 @@ def builtin_composition(profile, *, terms=False, decans=False, houses=True):
     return composition
 
 
+# The comparison chart's points (outer planets) show chart data whenever a
+# chart has a second chart. They are not a style choice: every wheel carries
+# them, switched on, outside the primary rings. Outer houses stay a visual
+# choice like the radix houses.
+COMPARISON_POINTS = 'outerBodies'
+
+
+def _with_comparison_points(rings, ids):
+    """``rings`` with the comparison points ring present and enabled.
+
+    An enabled ring keeps its place. A ring that was off or missing goes
+    just inside the other comparison rings, outside every primary ring, as
+    the factory wheels place it. Older styles saved with it off or removed
+    therefore draw it again.
+    """
+    current = next((ring for ring in rings if ring['archetypeId'] == COMPARISON_POINTS), None)
+    if current is not None and current['enabled']:
+        return rings
+    if current is None:
+        identity, suffix = COMPARISON_POINTS, 2
+        while identity in ids:
+            identity, suffix = f'{COMPARISON_POINTS}-{suffix}', suffix + 1
+        ids.add(identity)
+        current = {'instanceId': identity, 'archetypeId': COMPARISON_POINTS, 'chartRole': 'outer'}
+    others = [ring for ring in rings if ring['archetypeId'] != COMPARISON_POINTS]
+    index = next((i for i, ring in enumerate(others) if ring['chartRole'] == 'primary'), len(others))
+    return others[:index] + [{**current, 'enabled': True}] + others[index:]
+
+
 def validate_composition(value):
     if not isinstance(value, dict) or value.get('schemaVersion') != 1:
         raise ValueError('invalid wheel composition schema')
@@ -53,6 +82,7 @@ def validate_composition(value):
         kinds.add(kind)
         normalized.append({'instanceId': identity, 'archetypeId': kind,
                            'enabled': enabled, 'chartRole': spec['chartRole']})
+    normalized = _with_comparison_points(normalized, ids)
     if normalized[-1]['archetypeId'] != 'hub' or not normalized[-1]['enabled']:
         raise ValueError('aspect core must remain enabled and innermost')
     positions = {ring['archetypeId']: i for i, ring in enumerate(normalized) if ring['enabled']}

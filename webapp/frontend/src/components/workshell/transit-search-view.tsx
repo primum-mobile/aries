@@ -7,7 +7,8 @@ import { formatTableDegrees } from "@/lib/table/angle-precision";
 import { TablePrecisionChoices, useTablePrecision } from "./table-precision-menu";
 import * as React from "react";
 
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Clipboard, ListFilter, RotateCcw, Search, Settings2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Clipboard, ListFilter, Maximize2, Minimize2, RotateCcw, Search, Settings2, X } from "lucide-react";
+import { ListSegmentedControl, useCalendarBurst, type ListCalendarJumpOptions } from "./list-controls";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -27,6 +28,7 @@ import {
 } from "@/components/ui/dialog";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuRadioGroup,
@@ -50,11 +52,13 @@ import {
   fetchTransitSearchContextCatalog,
   followTransitSearchProgress,
   openDirectionsTimedChart,
+  patchOptions,
   saveTransitSearchContextSettings,
   saveTransitSearchSettings,
   startTransitSearch,
   startTransitSearchContext,
   type EventTimeDisplayMeta,
+  type OptionsSearch,
   type MoonPhaseFilter,
   type TimedChartAction,
   type TransitSearchCatalog,
@@ -72,11 +76,13 @@ import {
 } from "@/lib/daemon/client";
 import {
   coerceDateConvention,
-  dateConventionPlaceholder,
-  formatIsoDateDisplay,
-  parseDateDisplayInput,
   type DateConvention,
 } from "@/lib/date-display";
+import { shiftIsoDateRange } from "@/lib/date-segments";
+import { useDelayedFlag } from "@/hooks/use-delayed-flag";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
+import { isAbortError } from "@/lib/abort-error";
+import { SEARCH_CALENDAR_CONTENTS, transitCalendarQuery, type TransitCalendarField } from "@/lib/transit-calendar";
 import { eventListBodyViewportHeight } from "@/lib/event-list-time";
 import {
   LIST_ROLE_CLASSES,
@@ -103,6 +109,7 @@ import {
 } from "./list-column-layout";
 import { ColumnResizeHandle, useResizableTableColumns } from "./resizable-table-columns";
 import { useEdgeExtend } from "./stitched-list-harness";
+import { SegmentedDateInput } from "./segmented-date-input";
 import { SYMBOL_FONT_CSS } from "@/lib/chart/symbol-font";
 
 type SearchForm = {
@@ -113,10 +120,15 @@ type SearchForm = {
   significatorIds: string[];
   aspects: string[];
   includeSignChanges: boolean;
+  /** Parts of Ingress/Synodic: sign ingresses, and stations and cazimi. */
+  signChangeIngresses: boolean;
+  signChangeSynodic: boolean;
   promittorMotion: TransitSearchMotionFilter;
   significatorMotion: TransitSearchMotionFilter;
   moonPhase: MoonPhaseFilter;
   lunationOrb: number;
+  /** Off for the Transit Calendar: lunations and eclipses list the sky event only. */
+  lunationContacts: boolean;
   partFilter: string;
   limit: number;
 };
@@ -183,18 +195,24 @@ const SEARCH_VIRTUAL_OVERSCAN_ROWS = 12;
 const SEARCH_VIRTUAL_SCROLL_SYNC_EVENT = "aries:search-virtual-scroll-sync";
 const SEARCH_INITIAL_MIN_ROWS = 96;
 const SEARCH_EDGE_MIN_ROWS = 48;
+// The viewport anchor for a list of new dates: its first row.
+const SEARCH_TOP_ANCHOR: SearchObjectFilterAnchor = {
+  rowKey: "", eventDate: "", eventJd: null, sourceIndex: 0, withinRowOffset: 0,
+};
+// The header dots appear only for a search that runs longer than this.
+const SEARCH_BUSY_DELAY_MS = 400;
 const SEARCH_LUNAR_TECHNIQUES = new Set(["lunations", "eclipses"]);
 const SEARCH_NON_ASPECT_TECHNIQUES = new Set(["heliacal_phases"]);
 
 const SEARCH_COLUMNS: Record<SearchColumnKey, { labelKey: string; headClass: string }> = {
   date: { labelKey: "search.date", headClass: "text-center" },
-  time: { labelKey: "search.time", headClass: "text-center" },
+  time: { labelKey: "search.time", headClass: "text-left" },
   aspect: { labelKey: "search.fromTo", headClass: "text-center" },
   mz: { labelKey: "search.mz", headClass: "text-center" },
   dc: { labelKey: "search.dc", headClass: "text-center" },
   from: { labelKey: "search.from", headClass: "text-center" },
   to: { labelKey: "search.to", headClass: "text-center" },
-  technique: { labelKey: "search.tech", headClass: "text-center" },
+  technique: { labelKey: "search.tech", headClass: "text-left" },
 };
 
 const TECHNIQUE_DISPLAY_LABEL_KEYS: Record<string, string> = {
@@ -295,13 +313,23 @@ export function TransitSearchView(props: TransitSearchViewProps) {
     () => initialCache?.rangeStream ?? null,
   );
   const [sort, setSort] = React.useState<SearchSortState | null>(() => initialCache?.ui?.sort ?? null);
+  // The From–To dates the rows on screen were searched for. New dates (a
+  // chevron, Enter, a year button) take over only when their rows swap in, so
+  // the old list never empties first. Null: nothing searched yet in this list.
+  const [listDates, setListDates] = React.useState<SearchListDates | null>(
+    () => initialCache?.rangeStream?.coverageTo ? searchListDates(initialCache.form) : null,
+  );
   const [selectedRowKeys, setSelectedRowKeys] = React.useState<Set<string>>(() => new Set(initialCache?.ui?.selectedRowKeys));
   const [contextRowKey, setContextRowKey] = React.useState<string | null>(null);
   const [summary, setSummary] = React.useState(initialCache?.summary ?? t("search.noResults"));
   const [catalogOptionsSeq, setCatalogOptionsSeq] = React.useState(() => (initialCache ? optionsSeq : -1));
   const [catalogLoading, setCatalogLoading] = React.useState(false);
   const [searchLoading, setSearchLoading] = React.useState(false);
+  // How far the running search has got: shown above the list once the
+  // search runs long enough for the header dots.
   const [searchProgress, setSearchProgress] = React.useState<TransitSearchCursorState | null>(null);
+  // Each new form starts the wait again, so rapid clicks never show the dots.
+  const showSearchBusy = useDelayedFlag(searchLoading, SEARCH_BUSY_DELAY_MS, form);
   const [invalidDateDrafts, setInvalidDateDrafts] = React.useState({ from: false, to: false });
   const datesReady = !invalidDateDrafts.from && !invalidDateDrafts.to;
   const setFromDateValidity = React.useCallback((valid: boolean) => {
@@ -313,8 +341,18 @@ export function TransitSearchView(props: TransitSearchViewProps) {
   const [error, setError] = React.useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = React.useState(initialCache?.ui?.settingsOpen ?? false);
   const [filtersOpen, setFiltersOpen] = React.useState(initialCache?.ui?.filtersOpen ?? true);
-  const filtersDock = useFrameLayoutStore((state) => state.searchFiltersDock);
-  const setFiltersDock = useFrameLayoutStore((state) => state.setSearchFiltersDock);
+  // The Search pane can fill the chart frame; it keeps its own filter dock
+  // and split there.
+  const paneFull = useFrameLayoutStore((state) => state.searchPaneFull) && Boolean(onClose);
+  const setPaneFull = useFrameLayoutStore((state) => state.setSearchPaneFull);
+  // Desktop: the sidebar's corner X closes Search; the phone keeps its own.
+  const mobile = useMobileLayout();
+  const paneFiltersDock = useFrameLayoutStore((state) => state.searchFiltersDock);
+  const fullFiltersDock = useFrameLayoutStore((state) => state.searchFullFiltersDock);
+  const filtersDock = paneFull ? fullFiltersDock : paneFiltersDock;
+  const setPaneFiltersDock = useFrameLayoutStore((state) => state.setSearchFiltersDock);
+  const setFullFiltersDock = useFrameLayoutStore((state) => state.setSearchFullFiltersDock);
+  const setFiltersDock = paneFull ? setFullFiltersDock : setPaneFiltersDock;
   const [rangeDraft, setRangeDraft] = React.useState(() => ({
     offsetMonths: initialCache?.catalog.defaults.defaultOffsetMonths ?? -2,
     rangeMonths: initialCache?.catalog.defaults.defaultRangeMonths ?? 12,
@@ -398,10 +436,13 @@ export function TransitSearchView(props: TransitSearchViewProps) {
       significatorIds: nextForm.significatorIds,
       aspects: nextForm.aspects,
       includeSignChanges: nextForm.includeSignChanges,
+      signChangeIngresses: nextForm.signChangeIngresses !== false,
+      signChangeSynodic: nextForm.signChangeSynodic !== false,
       promittorMotion: nextForm.promittorMotion,
       significatorMotion: nextForm.significatorMotion,
       moonPhase: nextForm.moonPhase,
       lunationOrb: nextForm.lunationOrb,
+      lunationContacts: nextForm.lunationContacts !== false,
       partFilter: nextForm.partFilter,
       limit: nextForm.limit,
       persistSettings,
@@ -455,6 +496,10 @@ export function TransitSearchView(props: TransitSearchViewProps) {
       const retainedRows = retainedStream?.coverageTo ? rowsRef.current : EMPTY_SEARCH_ROWS;
       const displayForm = options?.displayForm ?? nextForm;
       const hasRetainedViewport = projectCoveredSearchRows(rowsRef.current, displayForm, retainedStream).length > 0;
+      // Only a list that has never shown anything paints partial batches.
+      // Any list on screen (other dates, or a certified empty list) stays
+      // until the new search is ready, then swaps once.
+      const coldList = rowsRef.current.length === 0 && !retainedStream?.coverageTo;
       const seed = searchSeedRange(nextForm.fromDate, nextForm.toDate);
       const nextRangeStream = seed
         ? {
@@ -518,13 +563,15 @@ export function TransitSearchView(props: TransitSearchViewProps) {
         if (cursor) setSearchProgress((current) =>
           !controller.signal.aborted && searchRequestSeqRef.current === requestSeq ? cursor : current);
         if (result.rows.length === 0 && !result.cursor && !result.complete) return;
-        preserveSearchViewportRef.current();
+        // New dates open at the top; anything else keeps the row in view.
+        const opensAtTop = !swappedRangeRows && !hasRetainedViewport;
+        if (!opensAtTop) preserveSearchViewportRef.current();
         const anchorDate = objectFilterAnchorRef.current?.eventDate;
         const retainedCoverage = searchActiveRangeStream(retainedStream, displayForm);
         const needsAnchorCoverage = hasRetainedViewport && anchorDate
           && anchorDate >= displayForm.fromDate && anchorDate <= displayForm.toDate
           && (!retainedCoverage || retainedCoverage.coverageTo < anchorDate);
-        const adequateRows = searchCursorPayloadReadyForSwap(result, !hasRetainedViewport)
+        const adequateRows = searchCursorPayloadReadyForSwap(result, coldList)
           || preparedRows.length >= SEARCH_INITIAL_MIN_ROWS;
         const coversWarmViewport = !needsAnchorCoverage || (cursor && cursor.coverageTo >= anchorDate
           && (cursor.exhaustedNext || projectTransitSearchRows(preparedRows, displayForm)
@@ -560,6 +607,9 @@ export function TransitSearchView(props: TransitSearchViewProps) {
           : nextRangeStream;
         rowsRef.current = nextRows;
         rangeStreamRef.current = stream;
+        swappedRangeRows = true;
+        // Scrolls in the same commit that swaps the rows in.
+        if (opensAtTop) objectFilterAnchorRef.current = SEARCH_TOP_ANCHOR;
         React.startTransition(() => {
           setRows((current) => (
             searchRequestSeqRef.current === requestSeq ? nextRows : current
@@ -578,17 +628,10 @@ export function TransitSearchView(props: TransitSearchViewProps) {
           setRangeStream((current) => (
             searchRequestSeqRef.current === requestSeq ? stream : current
           ));
+          setListDates((current) => (
+            searchRequestSeqRef.current === requestSeq ? searchListDates(displayForm) : current
+          ));
         });
-        if (!swappedRangeRows) {
-          swappedRangeRows = true;
-          requestAnimationFrame(() => {
-            const scroller = searchScrollerRef.current;
-            if (!scroller || controller.signal.aborted || searchRequestSeqRef.current !== requestSeq) return;
-            if (hasRetainedViewport) return;
-            scroller.scrollTop = 0;
-            scroller.dispatchEvent(new Event(SEARCH_VIRTUAL_SCROLL_SYNC_EVENT));
-          });
-        }
       };
       const startPromise = startSearchRequest(request, controller.signal);
       void startPromise
@@ -618,17 +661,21 @@ export function TransitSearchView(props: TransitSearchViewProps) {
           }
         })
         .catch((err) => {
-          if (
-            (err as { name?: string }).name === "AbortError"
-            || searchRequestSeqRef.current !== requestSeq
-          ) return;
+          if (isAbortError(err, controller.signal) || searchRequestSeqRef.current !== requestSeq) return;
           setError((err as Error).message);
           setSelectedRowKeys(new Set());
           setSummary(t("search.searchFailed"));
         })
         .finally(() => {
+          // The list takes new dates only in the transition that swaps their
+          // rows in. Setting them here, urgently, would paint the old rows
+          // through the new dates first: an empty "No results" frame. Loading
+          // ends in a transition too, so the progress line and the dots leave
+          // in the same paint as the rows (pending transitions render together).
           if (searchControllerRef.current === controller) {
-            setSearchLoading(false);
+            React.startTransition(() => setSearchLoading((current) => (
+              searchControllerRef.current === controller ? false : current
+            )));
           }
           if (startedSessionId && currentSearchSessionRef.current === startedSessionId) {
             currentSearchSessionRef.current = null;
@@ -657,7 +704,7 @@ export function TransitSearchView(props: TransitSearchViewProps) {
         : saveTransitSearchSettings(request, controller.signal);
       void promise
         .catch((err) => {
-          if ((err as { name?: string }).name === "AbortError") return;
+          if (isAbortError(err, controller.signal)) return;
           setError((err as Error).message);
         })
         .finally(() => {
@@ -690,15 +737,18 @@ export function TransitSearchView(props: TransitSearchViewProps) {
       synchronizeSearchForm(activeForm);
       const currentStream = rangeStreamRef.current;
       const activeStream = searchActiveRangeStream(currentStream, activeForm);
-      if (activeStream?.coverageTo
-        && activeStream.coverageFrom <= activeForm.fromDate
-        && activeStream.coverageTo >= activeForm.fromDate) {
+      // Searched dates inside the range (the list on screen, or dates from
+      // From) are shown as they are. The rest loads at the list's edges.
+      if (activeStream?.coverageTo) {
+        // A failed edge load blocks the edge loader until the error clears.
+        setError(null);
         if (options?.persistSettings ?? true) saveSettings(activeForm);
         setSummary(t("search.resultCount").replace(
           "{count}", String(projectTransitSearchRows(rowsRef.current, activeForm).length),
         ));
         setRows(rowsRef.current);
         setRangeStream(currentStream);
+        setListDates(searchListDates(activeForm));
         return;
       }
       const plan = retainedSearchDeltaPlan(currentStream?.queryForm ?? null, activeForm);
@@ -711,6 +761,14 @@ export function TransitSearchView(props: TransitSearchViewProps) {
     },
     [executeSearch, extendRetainedSearchUniverse, saveSettings, synchronizeSearchForm, t],
   );
+  // The Search button always searches again. Retained rows and cached dates
+  // never stand in for it; the list on screen stays until the new rows swap in.
+  const searchNow = React.useCallback(() => {
+    if (!form || !canRunSearch(form)) return;
+    synchronizeSearchForm(form);
+    saveSettings(form);
+    executeSearch(retainedSearchSourceForm(form), { persistSettings: false, displayForm: form });
+  }, [executeSearch, form, saveSettings, synchronizeSearchForm]);
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -737,6 +795,7 @@ export function TransitSearchView(props: TransitSearchViewProps) {
         rowsRef.current = cached.rows;
         setRows(cached.rows);
         setRangeStream(cached.rangeStream ?? null);
+        setListDates(cached.rangeStream?.coverageTo ? searchListDates(cached.form) : null);
         setSummary(cached.summary);
         const cachedTimeDisplay = cached.timeDisplay ?? cached.catalog.timeDisplay ?? null;
         setTimeDisplay(cachedTimeDisplay);
@@ -746,6 +805,7 @@ export function TransitSearchView(props: TransitSearchViewProps) {
           formRef.current = null;
           rowsRef.current = [];
           setRows([]);
+          setListDates(null);
         }
         // New semantic options invalidate coverage, while current-context
         // selections and rows remain available until the replacement is ready.
@@ -789,10 +849,13 @@ export function TransitSearchView(props: TransitSearchViewProps) {
           significatorIds: data.defaults.significatorIds,
           aspects: data.defaults.aspects,
           includeSignChanges: data.defaults.includeSignChanges,
+          signChangeIngresses: data.defaults.signChangeIngresses !== false,
+          signChangeSynodic: data.defaults.signChangeSynodic !== false,
           promittorMotion: data.defaults.promittorMotion,
           significatorMotion: data.defaults.significatorMotion,
           moonPhase: data.defaults.moonPhase,
           lunationOrb: data.defaults.lunationOrb,
+          lunationContacts: data.defaults.lunationContacts !== false,
           partFilter: data.defaults.partFilter,
           limit: data.defaults.limit,
         };
@@ -833,7 +896,7 @@ export function TransitSearchView(props: TransitSearchViewProps) {
         }
       })
       .catch((err) => {
-        if (controller.signal.aborted || (err as { name?: string }).name === "AbortError") return;
+        if (isAbortError(err, controller.signal)) return;
         setError((err as Error).message);
       })
       .finally(() => {
@@ -961,9 +1024,13 @@ export function TransitSearchView(props: TransitSearchViewProps) {
     [form, rangeStream],
   );
   const sortedSourceRows = React.useMemo(() => sortTransitSearchRows(rows, sort), [rows, sort]);
+  const listForm = React.useMemo(
+    () => form && listDates ? { ...form, ...listDates } : form,
+    [form, listDates],
+  );
   const sortedRows = React.useMemo(
-    () => projectCoveredSearchRows(sortedSourceRows, form, rangeStream),
-    [form, rangeStream, sortedSourceRows],
+    () => projectCoveredSearchRows(sortedSourceRows, listForm, rangeStream),
+    [listForm, rangeStream, sortedSourceRows],
   );
 
   const prepareObjectFilterChange = React.useCallback(() => {
@@ -1071,7 +1138,8 @@ export function TransitSearchView(props: TransitSearchViewProps) {
 
   const changeIncludeSignChanges = React.useCallback((includeSignChanges: boolean) => {
     if (!form) return;
-    const next = { ...form, includeSignChanges };
+    // The filter switches both parts; only the Transit Calendar narrows them.
+    const next = { ...form, includeSignChanges, signChangeIngresses: true, signChangeSynodic: true };
     prepareObjectFilterChange();
     setForm(next);
     saveSettings(next);
@@ -1106,16 +1174,56 @@ export function TransitSearchView(props: TransitSearchViewProps) {
     runDateRangeSearch(fromDate, toDate);
   }, [runDateRangeSearch]);
 
+  // The chevrons beside the date fields page the From–To range by its own
+  // length: a month to the next month, a year to the next year. Held, they
+  // repeat like the list calendar chevrons: the press searches at once, the
+  // held steps move only the date fields, and the release searches the range
+  // they landed on. One search per hold, however long.
+  const heldRangeRef = React.useRef<{ fromDate: string; toDate: string; moved: boolean } | null>(null);
+  const shiftRange = React.useCallback((months: number, options?: ListCalendarJumpOptions) => {
+    if (!form) return;
+    const held = heldRangeRef.current;
+    const base = held ?? form;
+    const next = shiftIsoDateRange(base.fromDate, base.toDate, months < 0 ? -1 : 1);
+    if (!next) return;
+    if (held) {
+      heldRangeRef.current = { fromDate: next.fromDate, toDate: next.toDate, moved: true };
+      updateForm({ fromDate: next.fromDate, toDate: next.toDate });
+      return;
+    }
+    if (options?.deferLoad) heldRangeRef.current = { fromDate: next.fromDate, toDate: next.toDate, moved: false };
+    runDateRangeSearch(next.fromDate, next.toDate);
+  }, [form, runDateRangeSearch, updateForm]);
+  const settleRange = React.useCallback(() => {
+    const held = heldRangeRef.current;
+    heldRangeRef.current = null;
+    if (held?.moved) runDateRangeSearch(held.fromDate, held.toDate);
+  }, [runDateRangeSearch]);
+  const rangeBurst = useCalendarBurst(shiftRange, settleRange);
+
+  // Enter in a date field searches with that field's date.
+  const submitFromDate = React.useCallback(
+    (fromDate: string) => { if (form) runDateRangeSearch(fromDate, form.toDate); },
+    [form, runDateRangeSearch],
+  );
+  const submitToDate = React.useCallback(
+    (toDate: string) => { if (form) runDateRangeSearch(form.fromDate, toDate); },
+    [form, runDateRangeSearch],
+  );
+
   const runTransitCalendar = React.useCallback(() => {
     if (!form || !catalog?.presets.transitCalendar?.length) return;
+    // What the calendar lists is the daemon's `search` options group.
+    const contents = transitCalendarQuery(catalog.searchOptions);
+    if (contents.techniques.length === 0 && !contents.includeSignChanges) return;
     const next: SearchForm = {
       ...form,
-      ...searchMonthRange(new Date()),
-      techniques: ["mundane_weather"],
+      ...calendarSwitchRange(form, catalog),
+      ...contents,
       promittorIds: catalog.presets.transitCalendar,
       significatorIds: catalog.presets.transitCalendar,
+      lunationContacts: false,
       aspects: catalog.presets.aspects.major,
-      includeSignChanges: false,
       promittorMotion: "",
       significatorMotion: "",
       moonPhase: "",
@@ -1125,6 +1233,23 @@ export function TransitSearchView(props: TransitSearchViewProps) {
     setForm(next);
     refreshRetainedSearch(next);
   }, [catalog, form, prepareObjectFilterChange, refreshRetainedSearch]);
+
+  const runNatalTransits = React.useCallback(() => {
+    if (!form || !catalog) return;
+    const next: SearchForm = {
+      ...form,
+      ...calendarSwitchRange(form, catalog),
+      ...natalTransitsQuery(catalog),
+    };
+    prepareObjectFilterChange();
+    setForm(next);
+    refreshRetainedSearch(next);
+  }, [catalog, form, prepareObjectFilterChange, refreshRetainedSearch]);
+  const activeSearchPreset = catalog && form ? searchPresetOnScreen(form, catalog) : null;
+  const searchPresetOptions = React.useMemo(() => [
+    { value: "natal" as const, label: t("search.calendarNatal") },
+    { value: "calendar" as const, label: t("search.calendarMundane") },
+  ], [t]);
 
   // A chart layer change swaps in the new Transit Calendar preset without
   // touching coverage or rows. A list showing the old preset reruns with the
@@ -1169,6 +1294,55 @@ export function TransitSearchView(props: TransitSearchViewProps) {
   }, [catalog, catalogLoading, chartLayerKey, chartRole, contextMode, customPoints, documentId,
     initialCache, prepareObjectFilterChange, refreshRetainedSearch, significatorId]);
 
+  // The Transit Calendar contents and the default range are daemon options
+  // (`search` group), shared with Settings. A change patches only the catalog
+  // fields that read them; rows, coverage and the scroll position stay.
+  const searchOptionsPatchRef = React.useRef<Promise<unknown>>(Promise.resolve());
+  const searchOptionsPendingRef = React.useRef(0);
+  const changeCalendarContent = React.useCallback((field: TransitCalendarField, value: boolean) => {
+    setCatalog((prev) => prev ? { ...prev, searchOptions: { ...prev.searchOptions, [field]: value } } : prev);
+    const patch: Partial<OptionsSearch> = { [field]: value };
+    searchOptionsPendingRef.current += 1;
+    searchOptionsPatchRef.current = searchOptionsPatchRef.current
+      .then(() => patchOptions({ search: patch }))
+      .catch((err) => setError((err as Error).message))
+      .finally(() => { searchOptionsPendingRef.current -= 1; });
+  }, []);
+  const searchOptionsSeq = useDaemonWorkspaceStore((state) => state.lastSearchOptionsChange?.seq ?? 0);
+  const searchOptionsSeqRef = React.useRef(searchOptionsSeq);
+  React.useEffect(() => {
+    if (searchOptionsSeqRef.current === searchOptionsSeq) return;
+    searchOptionsSeqRef.current = searchOptionsSeq;
+    const controller = new AbortController();
+    const promise = contextMode
+      ? fetchTransitSearchContextCatalog({ documentId, significatorId, chartRole, customPoints }, controller.signal)
+      : fetchTransitSearchCatalog(documentId, controller.signal);
+    promise
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        // A menu toggle still in flight already shows its own value.
+        const ownPatchPending = searchOptionsPendingRef.current > 0;
+        setCatalog((prev) => prev
+          ? {
+              ...prev,
+              searchOptions: ownPatchPending ? prev.searchOptions : data.searchOptions,
+              defaults: {
+                ...prev.defaults,
+                defaultOffsetMonths: data.defaults.defaultOffsetMonths,
+                defaultRangeMonths: data.defaults.defaultRangeMonths,
+                lifetimeYears: data.defaults.lifetimeYears,
+              },
+              lifetimeFrom: data.lifetimeFrom,
+              lifetimeTo: data.lifetimeTo,
+            }
+          : prev);
+      })
+      .catch((err) => {
+        if (!isAbortError(err, controller.signal)) console.error("[search-options]", err);
+      });
+    return () => controller.abort();
+  }, [chartRole, contextMode, customPoints, documentId, searchOptionsSeq, significatorId]);
+
   const runThisYearSearch = React.useCallback(() => {
     const year = new Date().getFullYear();
     runYearSearch(year);
@@ -1176,20 +1350,8 @@ export function TransitSearchView(props: TransitSearchViewProps) {
 
   const runLifetimeSearch = React.useCallback(() => {
     if (!catalog?.lifetimeFrom || !catalog.lifetimeTo) return;
-    prepareObjectFilterChange();
-    setForm((prev) => {
-      if (!prev) return prev;
-      const next = {
-        ...prev,
-        fromDate: catalog.lifetimeFrom ?? prev.fromDate,
-        toDate: catalog.lifetimeTo ?? prev.toDate,
-      };
-      if (canRunSearch(next)) {
-        refreshRetainedSearch(next);
-      }
-      return next;
-    });
-  }, [catalog, prepareObjectFilterChange, refreshRetainedSearch]);
+    runDateRangeSearch(catalog.lifetimeFrom, catalog.lifetimeTo);
+  }, [catalog, runDateRangeSearch]);
 
   const saveDefaultRange = React.useCallback(() => {
     setError(null);
@@ -1241,10 +1403,13 @@ export function TransitSearchView(props: TransitSearchViewProps) {
       significatorIds: catalog.presets.significators.listDefault,
       aspects: catalog.presets.aspects.major,
       includeSignChanges: false,
+      signChangeIngresses: true,
+      signChangeSynodic: true,
       promittorMotion: "",
       significatorMotion: "",
       moonPhase: "",
       lunationOrb: 3,
+      lunationContacts: true,
       partFilter: "",
     };
     prepareObjectFilterChange();
@@ -1295,27 +1460,30 @@ export function TransitSearchView(props: TransitSearchViewProps) {
   }, [form?.fromDate]);
   const extendRange = React.useCallback(
     (direction: "previous" | "next") => {
-      if (direction !== "next" || !form || !datesReady || !canRunSearch(form) || rangeExtendInFlightRef.current) return;
+      if (!form || !datesReady || !canRunSearch(form) || rangeExtendInFlightRef.current) return;
+      const backward = direction === "previous";
       const source = rangeStreamRef.current;
       const current = searchActiveRangeStream(source, form);
       if (
         !source
         || searchLoading
         || !current
-        || current.exhaustedNext
+        || (backward ? current.coverageFrom <= form.fromDate : current.exhaustedNext)
         || !current.coverageTo
         || !retainedSearchSourceCoversForm(current.queryForm ?? form, form)
       ) return;
+      // Scrolling up searches the dates before the list, scrolling down those after it.
       const nextFrom = nextIsoDate(current.coverageTo);
-      if (!nextFrom || nextFrom > form.toDate) return;
-      const seed = searchSeedRange(nextFrom, form.toDate);
+      if (!backward && (!nextFrom || nextFrom > form.toDate)) return;
+      const seed = backward
+        ? searchSeedRangeBefore(current.coverageFrom, form.fromDate)
+        : searchSeedRange(nextFrom ?? "", form.toDate);
       if (!seed) return;
 
       const controller = new AbortController();
       rangeExtendInFlightRef.current = true;
       rangeExtendControllerRef.current = controller;
       setSearchLoading(true);
-      setSearchProgress(null);
       setError(null);
       const sourceForm = current.queryForm ?? form;
       const requestSeq = searchRequestSeqRef.current;
@@ -1324,13 +1492,13 @@ export function TransitSearchView(props: TransitSearchViewProps) {
         fromDate: seed.fromDate,
         toDate: seed.toDate,
         ownerScope: "search:range",
-        cursorDirection: "next",
+        cursorDirection: backward ? "previous" : "next",
         cursorRowBudget: Math.max(
           SEARCH_EDGE_MIN_ROWS,
           searchViewportRowCount(searchScrollerRef.current, searchRowHeight) * 2,
         ),
-        cursorAnchorDate: seed.fromDate,
-        cursorRangeFrom: current.rangeFrom,
+        cursorAnchorDate: backward ? seed.toDate : seed.fromDate,
+        cursorRangeFrom: backward ? form.fromDate : current.rangeFrom,
         cursorRangeTo: form.toDate,
       };
       let startedSessionId = "";
@@ -1338,8 +1506,6 @@ export function TransitSearchView(props: TransitSearchViewProps) {
         if (controller.signal.aborted || result.cancelled || searchRequestSeqRef.current !== requestSeq) return;
         if (result.error) throw new Error(result.error);
         if (!result.cursor || result.truncated) return;
-        setSearchProgress((current) =>
-          !controller.signal.aborted && searchRequestSeqRef.current === requestSeq ? result.cursor ?? current : current);
         const live = rangeStreamRef.current;
         if (!live || live.queryKey !== source.queryKey) return;
         if (!formRef.current || searchRangeQueryKey(retainedSearchSourceForm(formRef.current)) !== current.queryKey) {
@@ -1347,7 +1513,9 @@ export function TransitSearchView(props: TransitSearchViewProps) {
           return;
         }
         const nextRows = mergeSearchStreamRows(rowsRef.current, result.rows);
-        const nextStream = mergeSearchRangeCoverage(live, current, result.cursor.coverageTo);
+        const nextStream = backward
+          ? mergeSearchRangeCoverage(live, current, current.coverageTo, result.cursor.coverageFrom)
+          : mergeSearchRangeCoverage(live, current, result.cursor.coverageTo);
         preserveSearchViewportRef.current();
         rowsRef.current = nextRows;
         rangeStreamRef.current = nextStream;
@@ -1372,12 +1540,15 @@ export function TransitSearchView(props: TransitSearchViewProps) {
           currentSearchSessionRef.current = initial.sessionId;
           const final = await followTransitSearchProgress(initial, controller.signal, applyProgress);
           if (controller.signal.aborted || searchRequestSeqRef.current !== requestSeq || final.cancelled) return;
-          if (final.truncated || !final.cursor?.coverageTo || final.cursor.coverageTo < nextFrom) {
+          const reached = backward
+            ? Boolean(final.cursor?.coverageFrom && final.cursor.coverageFrom <= seed.toDate)
+            : Boolean(final.cursor?.coverageTo && nextFrom && final.cursor.coverageTo >= nextFrom);
+          if (final.truncated || !reached) {
             throw new Error(t("search.searchFailed"));
           }
         })
         .catch((err) => {
-          if ((err as { name?: string }).name === "AbortError" || searchRequestSeqRef.current !== requestSeq) return;
+          if (isAbortError(err, controller.signal) || searchRequestSeqRef.current !== requestSeq) return;
           setError((err as Error).message);
         })
         .finally(() => {
@@ -1447,6 +1618,15 @@ export function TransitSearchView(props: TransitSearchViewProps) {
     && activeRangeStream.coverageTo < form.toDate
     && !activeRangeStream.exhaustedNext,
   );
+  const canExtendBackward = Boolean(
+    activeRangeStream?.coverageTo
+    && form
+    && datesReady
+    && canRunSearch(form)
+    && !searchLoading
+    && !error
+    && activeRangeStream.coverageFrom > form.fromDate,
+  );
   // Finish a range that fits in a single seed even when its first rows fill
   // the viewport. Longer searches still load additional dates at the edge.
   const shouldFinishShortRange = Boolean(canExtendForward && form
@@ -1458,7 +1638,7 @@ export function TransitSearchView(props: TransitSearchViewProps) {
     scrollerRef: searchScrollerRef,
     rowCount: sortedRows.length,
     thresholdPx: searchRowHeight * 6,
-    canExtendBackward: false,
+    canExtendBackward,
     canExtendForward: canExtendForward && !shouldFinishShortRange,
     onExtend: extendRange,
     recheckToken: edgeCheckNonce,
@@ -1507,6 +1687,8 @@ export function TransitSearchView(props: TransitSearchViewProps) {
     (row, action) => {
       if (!row.canOpenChart || !row.openDatetime) return;
       setError(null);
+      // The chart opens into the chart frame, so full screen ends with the click.
+      setPaneFull(false);
       const finishSnapshotCommand = beginWorkspaceSnapshotCommand();
       void openDirectionsTimedChart(
         documentId,
@@ -1537,7 +1719,7 @@ export function TransitSearchView(props: TransitSearchViewProps) {
         })
         .finally(finishSnapshotCommand);
     },
-    [applyTimedChartOpenResult, documentId, showRadix, tf],
+    [applyTimedChartOpenResult, documentId, setPaneFull, showRadix, tf],
   );
 
   if (!catalog || !form) {
@@ -1552,27 +1734,26 @@ export function TransitSearchView(props: TransitSearchViewProps) {
 
   const canSearch = datesReady && canRunSearch(form);
   const dateConvention = coerceDateConvention(catalog.dateConvention);
-  const statusStream = searchLoading && searchProgress ? searchProgress : activeRangeStream;
-  const rangeStatus = statusStream
-    ? statusStream.exhaustedNext
-      ? t("search.rangeComplete")
-      : statusStream.coverageTo
-        ? t("search.rangeLoadedThrough").replace(
-            "{date}",
-            formatIsoDateDisplay(statusStream.coverageTo, dateConvention),
-          )
-        : t("search.computing")
-    : "";
-  const projectedSummary = sortedRows.length === rows.length
-    ? summary
-    : t("search.resultCount").replace("{count}", String(sortedRows.length));
+  // The status line is the result count. A search that runs long enough for
+  // the header dots counts its own rows as they arrive; a quick one never
+  // changes the line before its rows swap in.
+  const searchInFlight = showSearchBusy ? searchProgress : null;
+  const projectedSummary = searchInFlight
+    ? t("search.resultCount").replace("{count}", String(searchInFlight.rowCount))
+    : sortedRows.length === rows.length
+      ? summary
+      : t("search.resultCount").replace("{count}", String(sortedRows.length));
   const validDateRange = datesReady && searchDatesValid(form);
   const searchStatus = !validDateRange
     ? t("search.searchPausedInvalidDates")
-    : searchLoading
-      ? t("search.searchingStatus").replace("{count}", String(sortedRows.length))
-      : projectedSummary;
-  const displayedSummary = validDateRange && rangeStatus ? `${searchStatus} · ${rangeStatus}` : searchStatus;
+    : projectedSummary;
+  // What the chevrons page by, named on their hover.
+  const rangePage = validDateRange ? shiftIsoDateRange(form.fromDate, form.toDate, 1) : null;
+  const rangePageLabels = rangePage?.months === 1
+    ? { previous: t("search.previousMonth"), next: t("search.nextMonth") }
+    : rangePage?.months === 12
+      ? { previous: t("search.previousYear"), next: t("search.nextYear") }
+      : { previous: t("search.previousPeriod"), next: t("search.nextPeriod") };
   const paneSeedGlyph = props.mode === "context" ? (props.glyph ?? "") : "";
   const paneSeedLabel = props.mode === "context" ? (props.label ?? "") : "";
   const seedGlyph = catalog.initialSignificatorGlyph || paneSeedGlyph;
@@ -1583,7 +1764,8 @@ export function TransitSearchView(props: TransitSearchViewProps) {
   // Docked at the bottom the rail reads left to right: setup (Techniques,
   // Aspects), From, then To and its families, in three independent columns
   // when wide; narrower, setup becomes a shared top row and From | To sit side
-  // by side below it. Docked right everything stacks in that order.
+  // by side below it. Docked right everything stacks in that order until the
+  // filters are as wide as the bottom dock (Search full screen).
   const filterSetup = (
     <>
       <TechniqueGroup
@@ -1686,22 +1868,21 @@ export function TransitSearchView(props: TransitSearchViewProps) {
             {radixName || sourceName || catalog.sourceName}
           </div>
           <div className="ml-auto flex items-center gap-[var(--aries-control-gap)]">
-            {searchLoading ? <span className="shrink-0 aries-list-secondary-text text-muted-foreground">
+            {showSearchBusy ? <span className="shrink-0 aries-list-secondary-text text-muted-foreground">
               <LoadingLabel label={t("search.searching")} />
             </span> : null}
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={!catalog.presets.transitCalendar?.length}
-              onClick={runTransitCalendar}
-            >
-              {t("search.transitCalendar")}
-            </Button>
+            {/* Neither half is selected when the query on screen is neither preset. */}
+            <ListSegmentedControl
+              label={t("search.calendarSwitch")}
+              labelPlacement="inline"
+              options={searchPresetOptions}
+              value={activeSearchPreset ?? ""}
+              onChange={(preset) => (preset === "calendar" ? runTransitCalendar() : runNatalTransits())}
+            />
           </div>
         </div>
         <div className="flex min-w-0 items-end gap-[var(--aries-control-gap)]">
-          {onClose ? (
+          {onClose && mobile ? (
             <Button
               type="button"
               size="icon-sm"
@@ -1713,6 +1894,22 @@ export function TransitSearchView(props: TransitSearchViewProps) {
               <X className="size-[var(--aries-control-icon-size)]" />
             </Button>
           ) : null}
+          {onClose ? (
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              onClick={() => setPaneFull(!paneFull)}
+              aria-label={t(paneFull ? "search.exitFullScreen" : "search.fullScreen")}
+              aria-pressed={paneFull}
+              title={t(paneFull ? "search.exitFullScreen" : "search.fullScreen")}
+              className="mb-0.5"
+            >
+              {paneFull
+                ? <Minimize2 className="size-[var(--aries-control-icon-size)]" />
+                : <Maximize2 className="size-[var(--aries-control-icon-size)]" />}
+            </Button>
+          ) : null}
           <div className="grid min-w-0 flex-1 grid-cols-2 gap-[var(--aries-control-gap)]">
             <DateField
               label={t("search.from")}
@@ -1720,6 +1917,7 @@ export function TransitSearchView(props: TransitSearchViewProps) {
               convention={dateConvention}
               onValidityChange={setFromDateValidity}
               onChange={(fromDate) => updateForm({ fromDate })}
+              onSubmit={submitFromDate}
             />
             <DateField
               label={t("search.to")}
@@ -1727,14 +1925,39 @@ export function TransitSearchView(props: TransitSearchViewProps) {
               convention={dateConvention}
               onValidityChange={setToDateValidity}
               onChange={(toDate) => updateForm({ toDate })}
+              onSubmit={submitToDate}
             />
+          </div>
+          <div className="mb-0.5 flex shrink-0 items-center">
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              disabled={!validDateRange || !rangePage}
+              aria-label={rangePageLabels.previous}
+              title={rangePageLabels.previous}
+              {...rangeBurst(-1)}
+            >
+              <ChevronLeft className="size-[var(--aries-control-icon-size)]" />
+            </Button>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              disabled={!validDateRange || !rangePage}
+              aria-label={rangePageLabels.next}
+              title={rangePageLabels.next}
+              {...rangeBurst(1)}
+            >
+              <ChevronRight className="size-[var(--aries-control-icon-size)]" />
+            </Button>
           </div>
           <Button
             type="button"
             size="xs"
             className="mb-0.5 shrink-0"
-            disabled={!canSearch || searchLoading}
-            onClick={() => refreshRetainedSearch(form)}
+            disabled={!canSearch}
+            onClick={searchNow}
           >
             <Search className="size-[var(--aries-control-icon-size)]" />
             {t("search.search")}
@@ -1748,8 +1971,8 @@ export function TransitSearchView(props: TransitSearchViewProps) {
                 {seedLabel ? <span className="max-w-20 truncate">{seedLabel}</span> : null}
               </span>
             ) : null}
-            <span className="min-w-0 flex-1 truncate" role="status" aria-live="polite" aria-atomic="true" title={displayedSummary}>
-              {displayedSummary}
+            <span className="min-w-0 flex-1 truncate" role="status" aria-live="polite" aria-atomic="true" title={searchStatus}>
+              {searchStatus}
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-[var(--aries-control-gap-compact)]">
@@ -1777,7 +2000,7 @@ export function TransitSearchView(props: TransitSearchViewProps) {
               size="xs"
               variant="ghost"
               className="px-[var(--aries-control-gap)] text-[length:var(--aries-font-size-small)] whitespace-nowrap"
-              disabled={!catalog.lifetimeFrom || !catalog.lifetimeTo || searchLoading}
+              disabled={!catalog.lifetimeFrom || !catalog.lifetimeTo}
               onClick={runLifetimeSearch}
               title={t("search.lifetimeTooltip").replace("{years}", String(catalog.defaults.lifetimeYears))}
             >
@@ -1840,6 +2063,21 @@ export function TransitSearchView(props: TransitSearchViewProps) {
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>{t("search.transitCalendar")}</DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent>
+                    {SEARCH_CALENDAR_CONTENTS.map(({ field, labelKey }) => (
+                      <DropdownMenuCheckboxItem
+                        key={field}
+                        checked={catalog.searchOptions[field]}
+                        closeOnClick={false}
+                        onCheckedChange={(checked) => changeCalendarContent(field, checked === true)}
+                      >
+                        {t(labelKey)}
+                      </DropdownMenuCheckboxItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+                <DropdownMenuSub>
                   <DropdownMenuSubTrigger>{t("search.filtersPane")}</DropdownMenuSubTrigger>
                   <DropdownMenuSubContent>
                     <DropdownMenuRadioGroup
@@ -1869,18 +2107,18 @@ export function TransitSearchView(props: TransitSearchViewProps) {
 
       <div className="relative flex min-h-0 flex-1">
         <ResizablePanelGroup
-          autoSaveId={`aries.search-results-vs-filters-${filtersDock}`}
+          autoSaveId={`aries.search-results-vs-filters-${paneFull ? "full-" : ""}${filtersDock}`}
           direction={filtersDock === "right" ? "horizontal" : "vertical"}
           className="min-h-0 min-w-0"
         >
-          <ResizablePanel id="search-results" order={1} defaultSize={55} minSize={20} className="min-h-0 min-w-0">
+          <ResizablePanel id="search-results" order={1} defaultSize={paneFull ? 50 : 55} minSize={20} className="min-h-0 min-w-0">
             <div className="flex h-full min-h-0 min-w-0 flex-col">
               {error ? (
                 <div className="border-b border-border px-[var(--aries-pane-content-padding)] py-[var(--aries-pane-header-padding-y)] text-xs text-destructive">
                   {error}
                 </div>
               ) : null}
-              <div ref={searchScrollerRef} aria-busy={searchLoading || catalogLoading} className="aries-search-results-scroller flex-1 min-h-0 overflow-auto">
+              <div ref={searchScrollerRef} aria-busy={searchLoading || catalogLoading} className="aries-search-results-scroller flex-1 min-h-0 overflow-y-auto">
                 <table
                   className={cn(LIST_ROLE_CLASSES.dense, "border-collapse leading-tight", tableResize.tableClassName)}
                   style={tableResize.tableStyle}
@@ -1916,6 +2154,15 @@ export function TransitSearchView(props: TransitSearchViewProps) {
                               )
                             ) : null}
                           </button>
+                          {column === "technique"
+                            ? techniqueColumnVocabulary(sourceQueryForm, t).map((label) => (
+                                // The column holds its widest possible label, so a
+                                // label that comes and goes moves nothing.
+                                <span key={label} aria-hidden className="invisible block h-0 overflow-hidden whitespace-nowrap">
+                                  {label}
+                                </span>
+                              ))
+                            : null}
                           <ColumnResizeHandle
                             columnId={column}
                             getResizeHandleProps={tableResize.getResizeHandleProps}
@@ -1926,7 +2173,7 @@ export function TransitSearchView(props: TransitSearchViewProps) {
                   </thead>
                   <VirtualizedSearchRows
                     rows={sortedRows}
-                    loading={searchLoading}
+                    loading={searchLoading && listDates === null}
                     emptyLabel={validDateRange ? t("search.noResultsSetRange") : t("search.searchPausedInvalidDates")}
                     loadingLabel={t("search.searchingEmpty")}
                     loadingHint={t("search.searchingEmptyHint")}
@@ -1960,7 +2207,7 @@ export function TransitSearchView(props: TransitSearchViewProps) {
               <ResizablePanel
                 id={`search-filters-${filtersDock}`}
                 order={2}
-                defaultSize={45}
+                defaultSize={paneFull ? 50 : 45}
                 minSize={filtersDock === "right" ? 30 : 20}
                 className="min-h-0 min-w-0"
               >
@@ -1981,10 +2228,12 @@ export function TransitSearchView(props: TransitSearchViewProps) {
                         </div>
                       </div>
                     ) : (
-                      <div className={SEARCH_FILTER_COLUMN}>
-                        {filterSetup}
-                        {filterFrom}
-                        {filterTargets}
+                      <div className="@container">
+                        <div className={SEARCH_FILTER_RIGHT_GRID}>
+                          <div className={SEARCH_FILTER_RIGHT_SETUP}>{filterSetup}</div>
+                          <div className={SEARCH_FILTER_COLUMN}>{filterFrom}</div>
+                          <div className={SEARCH_FILTER_COLUMN}>{filterTargets}</div>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -2339,75 +2588,34 @@ function sortableTime(time: string): number | string {
   return hour * 3600 + minute * 60 + second;
 }
 
+/** A From or To date: the shared segmented field (click a part, ↑/↓ to
+ * step it). Enter searches with the date the field holds. */
 function DateField({
   label,
   value,
   convention,
   onChange,
+  onSubmit,
   onValidityChange,
 }: {
   label: string;
   value: string;
   convention: DateConvention;
   onChange: (value: string) => void;
+  onSubmit: (value: string) => void;
   onValidityChange: (valid: boolean) => void;
 }) {
-  const formatValue = React.useCallback(
-    (nextValue: string) => formatIsoDateDisplay(nextValue, convention),
-    [convention],
-  );
-  const inputRef = React.useRef<HTMLInputElement | null>(null);
-  const formattedValue = formatValue(value);
-  const [draft, setDraft] = React.useState(formattedValue);
-
-  React.useEffect(() => {
-    const input = inputRef.current;
-    if (!input || document.activeElement === input) return;
-    setDraft(formattedValue);
-    onValidityChange(true);
-  }, [formattedValue, onValidityChange]);
-
-  const commitInput = React.useCallback(
-    (nextDraft: string, reformat: boolean) => {
-      // Partial years/months commit only on blur or Enter so typing a full
-      // date does not fire an intermediate search for 1 January.
-      const iso = parseDateDisplayInput(nextDraft, convention, { partial: reformat });
-      const partialValid = !reformat && Boolean(parseDateDisplayInput(nextDraft, convention, { partial: true }));
-      onValidityChange(Boolean(iso) || reformat || partialValid);
-      if (iso) {
-        if (iso !== value) onChange(iso);
-        if (reformat) setDraft(formatValue(iso));
-        return true;
-      }
-      if (reformat) setDraft(formattedValue);
-      return false;
-    },
-    [convention, formatValue, formattedValue, onChange, onValidityChange, value],
-  );
-
   return (
     <label className="grid min-w-0 gap-[calc(var(--aries-control-gap-compact)/2)]">
       <span className="truncate text-[length:var(--aries-font-size-small)] text-muted-foreground">
         {label}
       </span>
-      <Input
-        ref={inputRef}
-        type="text"
-        inputMode="numeric"
-        value={draft}
-        placeholder={dateConventionPlaceholder(convention)}
-        onChange={(event) => {
-          const nextDraft = event.currentTarget.value;
-          setDraft(nextDraft);
-          commitInput(nextDraft, false);
-        }}
-        onBlur={(event) => {
-          commitInput(event.currentTarget.value, true);
-        }}
-        onKeyDown={(event) => {
-          if (event.key !== "Enter") return;
-          event.currentTarget.blur();
-        }}
+      <SegmentedDateInput
+        value={value}
+        convention={convention}
+        onChange={onChange}
+        onSubmit={onSubmit}
+        onValidityChange={onValidityChange}
         className="h-[var(--aries-control-height-small)] min-w-0 px-[var(--aries-control-padding-x-compact)] text-xs"
       />
     </label>
@@ -2652,7 +2860,7 @@ function TechniqueGroup({
   ].filter(Boolean) as Array<SearchTechniqueChoice | { id: "sign_changes"; label: string }>;
   return (
     <section className={SEARCH_FILTER_SECTION}>
-      <h2 className={cn(SEARCH_FILTER_HEADING, "aries-search-panel-heading text-xs")}>{t("search.techniques")}</h2>
+      <h2 className={cn(SEARCH_FILTER_HEADING, "aries-search-panel-heading text-xs")}>{t("search.events")}</h2>
       <div className="grid grid-cols-2 gap-x-[var(--aries-pane-content-padding)] gap-y-[var(--aries-control-gap-compact)]">
         {orderedRows.map((item) => {
           // A technique the chart cannot run (birth time unknown) stays
@@ -3015,7 +3223,7 @@ function SearchCell({
       );
     case "time":
       return (
-        <td className="aries-list-cell aries-search-time-text border-0 text-center tabular-nums" title={row.displayTime} colSpan={colSpan}>
+        <td className="aries-list-cell aries-search-time-text border-0 text-left tabular-nums" title={row.displayTime} colSpan={colSpan}>
           {shortDisplayTime(row)}
         </td>
       );
@@ -3048,7 +3256,7 @@ function SearchCell({
     case "technique": {
       const displayLabel = techniqueDisplayLabel(row, t);
       return (
-        <td className="aries-list-cell border-0 text-center text-muted-foreground" title={row.techniqueLabel} colSpan={colSpan}>
+        <td className="aries-list-cell border-0 text-left text-muted-foreground" title={row.techniqueLabel} colSpan={colSpan}>
           {displayLabel}
         </td>
       );
@@ -3107,6 +3315,13 @@ function SearchDateTransitLink({
   );
 }
 
+/** Every From / To cell shares three slots: the moving body right-aligned,
+ * a glyph-wide middle slot, the target left-aligned. Glyphs line up down the
+ * column whatever the row kind; event names live in the Tech column. Each side
+ * slot reserves a glyph and a marker, so a marker never runs into the date. */
+const SEARCH_SLOT_GRID =
+  "grid w-full grid-cols-[minmax(var(--aries-search-side-slot-min),1fr)_var(--aries-search-glyph-size)_minmax(var(--aries-search-side-slot-min),1fr)] items-center gap-[var(--aries-control-gap-compact)] whitespace-nowrap";
+
 function AspectCell({ row }: { row: TransitSearchRow }) {
   const t = useT();
   const aspectColor = semanticChartColor(
@@ -3114,8 +3329,10 @@ function AspectCell({ row }: { row: TransitSearchRow }) {
     stringValue(row.metadata.aspect_color),
   );
   const isStation = Boolean(row.metadata.station);
+  const code = stringValue(row.metadata.station_code);
+  const stationMarker = code === "SR" || code === "SD" ? code : "";
+  const lunationEvent = row.metadata.lunation_event === true;
   const singleObject = isSingleObjectSearchRow(row);
-  const singleObjectTitle = singleObject ? heliacalRowTitle(row, t) : row.aspectLabel;
   const eventGlyphLabel = row.eventGlyph ? techniqueDisplayLabel(row, t) : row.promittorLabel;
   if (row.isSignChange) {
     const toDisplay = signChangeDisplay(row, "to");
@@ -3125,7 +3342,7 @@ function AspectCell({ row }: { row: TransitSearchRow }) {
       stringValue(toDisplay.sign_color),
     );
     return (
-      <span className="inline-flex items-center justify-center gap-[var(--aries-control-gap)] whitespace-nowrap align-middle">
+      <span className={SEARCH_SLOT_GRID}>
         <ObjectToken
           glyph={row.promittorGlyph}
           glyphFont={row.promittorGlyphFont}
@@ -3133,25 +3350,35 @@ function AspectCell({ row }: { row: TransitSearchRow }) {
           marker={row.promittorMarker}
           segments={row.promittorSegments}
           display={row.promDisplay}
+          className="justify-self-end"
         />
-        <span className="aries-search-ingress-arrow shrink-0" aria-hidden="true">→</span>
+        <span className="aries-search-ingress-arrow justify-self-center" aria-hidden="true">→</span>
         {targetGlyph ? (
-          <Glyph ch={targetGlyph} className="aries-search-glyph shrink-0" color={targetColor} title={row.significatorLabel.replace(/\|/g, " / ")} />
+          <Glyph ch={targetGlyph} className="aries-search-glyph justify-self-start" color={targetColor} title={row.significatorLabel.replace(/\|/g, " / ")} />
         ) : (
-          <span>{row.significatorLabel.replace(/\|/g, "/")}</span>
+          <span className="justify-self-start">{row.significatorLabel.replace(/\|/g, "/")}</span>
         )}
       </span>
     );
   }
+  if (lunationEvent) {
+    // A lunation or eclipse on its own sits in the aspect slot, centred.
+    return (
+      <span className={SEARCH_SLOT_GRID}>
+        <ObjectToken
+          glyph={row.eventGlyph || row.promittorGlyph}
+          glyphFont={row.eventGlyph ? row.eventGlyphFont : row.promittorGlyphFont}
+          label={eventGlyphLabel}
+          marker={row.promittorMarker}
+          segments={row.promittorSegments}
+          display={row.promDisplay}
+          className="col-start-2 justify-self-center"
+        />
+      </span>
+    );
+  }
   return (
-    <span
-      className={cn(
-        "items-center gap-[var(--aries-control-gap-compact)] whitespace-nowrap",
-        singleObject
-          ? "inline-flex"
-          : "grid w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]",
-      )}
-    >
+    <span className={SEARCH_SLOT_GRID}>
       <ObjectToken
         glyph={row.eventGlyph || row.promittorGlyph}
         glyphFont={row.eventGlyph ? row.eventGlyphFont : row.promittorGlyphFont}
@@ -3160,20 +3387,24 @@ function AspectCell({ row }: { row: TransitSearchRow }) {
         segments={row.promittorSegments}
         display={row.promDisplay}
         suppressStateMarker={isStation}
-        className={singleObject ? undefined : "justify-self-end"}
+        className="justify-self-end"
       />
-      {isStation ? (
-        <StationEventLabel code={stringValue(row.metadata.station_code)} label={row.aspectLabel} />
-      ) : singleObject ? (
-        <span className="text-muted-foreground" title={singleObjectTitle}>
+      {singleObject ? (
+        <span className="col-span-2 justify-self-start text-muted-foreground" title={heliacalRowTitle(row, t)}>
           {row.aspectLabel}
         </span>
-      ) : row.aspectGlyph ? (
-        <Glyph ch={row.aspectGlyph} title={row.aspectLabel} className="aries-search-glyph" color={aspectColor} />
+      ) : isStation ? (
+        stationMarker ? (
+          <span className="aries-search-marker justify-self-center text-muted-foreground" title={techniqueDisplayLabel(row, t)}>
+            {stationMarker}
+          </span>
+        ) : null
+      ) : lunationEvent ? null : row.aspectGlyph ? (
+        <Glyph ch={row.aspectGlyph} title={row.aspectLabel} className="aries-search-glyph justify-self-center" color={aspectColor} />
       ) : (
-        <span className="text-muted-foreground">{row.aspectLabel}</span>
+        <span className="justify-self-center text-muted-foreground">{row.aspectLabel}</span>
       )}
-      {singleObject ? null : (
+      {singleObject || isStation || lunationEvent ? null : (
         <ObjectToken
           glyph={row.significatorGlyph}
           glyphFont={row.significatorGlyphFont}
@@ -3181,21 +3412,9 @@ function AspectCell({ row }: { row: TransitSearchRow }) {
           marker={row.significatorMarker}
           segments={row.significatorSegments}
           display={row.sigDisplay}
-          suppressStateMarker={isStation}
-          className="justify-self-start"
+          className="col-start-3 justify-self-start"
         />
       )}
-    </span>
-  );
-}
-
-function StationEventLabel({ code, label }: { code: string; label: string }) {
-  const t = useT();
-  const marker = code === "SR" || code === "SD" ? code : "";
-  return (
-    <span className="inline-flex items-center gap-[var(--aries-control-gap-compact)]" title={label}>
-      <span>{t("search.station")}</span>
-      {marker ? <span className="aries-search-marker shrink-0 text-muted-foreground">{marker}</span> : null}
     </span>
   );
 }
@@ -3483,6 +3702,8 @@ function Glyph({
 }
 
 function getVisibleColumns(rows: TransitSearchRow[], form: SearchForm | null | undefined, t: TFunc): SearchColumnKey[] {
+  // What happens, then when (the shared event-date order moves date and time
+  // here), then the positions, then the technique.
   const columns: SearchColumnKey[] = ["aspect"];
   const hasPrimaryMode = rows.some((row) => row.primaryMode);
   const hasPrimaryDirection = rows.some((row) => row.primaryDirection);
@@ -3505,7 +3726,8 @@ function searchColumnLabel(
   timeColumnLabel?: string,
 ): string {
   const singleObjectLayout = !visibleColumns.includes("to");
-  if (singleObjectLayout && column === "aspect") return t("search.event");
+  // The Event column names the event wherever it shows; two headers never share the word.
+  if (singleObjectLayout && column === "aspect" && !visibleColumns.includes("technique")) return t("search.event");
   if (singleObjectLayout && column === "from") return t("search.position");
   if (column === "time" && timeColumnLabel) return timeColumnLabel;
   return t(SEARCH_COLUMNS[column].labelKey);
@@ -3578,12 +3800,45 @@ function techniqueDisplayLabel(row: TransitSearchRow, t: TFunc): string {
     if (row.metadata.lunation_kind === "new") return t("search.newMoon");
     if (row.metadata.lunation_kind === "full") return t("search.fullMoon");
   }
+  if (row.metadata.station) {
+    const code = stringValue(row.metadata.station_code);
+    if (code === "SD") return t("search.stationDirect");
+    if (code === "SR") return t("search.stationRetrograde");
+  }
+  if (row.metadata.cazimi) return t("search.cazimi");
+  if (row.isSignChange) return t("search.ingress");
   const key = TECHNIQUE_DISPLAY_LABEL_KEYS[row.technique];
   const base = key ? t(key) : row.techniqueLabel;
   if (row.isSignChange || row.metadata.station || row.metadata.cazimi || row.metadata.heliacal || row.technique === "mundane_weather") {
     return base;
   }
   return row.techniqueLabel || base;
+}
+
+/** Every label the Tech column of this search can show. The header reserves
+ * the widest one (table-fit-policy.md, rule 5.1). */
+function techniqueColumnVocabulary(form: SearchForm | null | undefined, t: TFunc): string[] {
+  if (!form) return [];
+  const labels = new Set<string>();
+  for (const technique of form.techniques) {
+    const key = TECHNIQUE_DISPLAY_LABEL_KEYS[technique];
+    if (key && !SEARCH_LUNAR_TECHNIQUES.has(technique)) labels.add(t(key));
+  }
+  if (form.techniques.includes("lunations")) {
+    labels.add(t("search.newMoon"));
+    labels.add(t("search.fullMoon"));
+  }
+  if (form.techniques.includes("eclipses")) {
+    labels.add(t("search.solarEclipse"));
+    labels.add(t("search.lunarEclipse"));
+  }
+  if (form.includeSignChanges) {
+    labels.add(t("search.ingress"));
+    labels.add(t("search.stationDirect"));
+    labels.add(t("search.stationRetrograde"));
+    labels.add(t("search.cazimi"));
+  }
+  return [...labels];
 }
 
 /** A Search technique as the daemon serves it: an untimed chart marks its
@@ -3609,6 +3864,10 @@ type SectionAction = { label: string; onClick: () => void; disabled?: boolean };
 const SEARCH_FILTER_COLUMN = "flex min-w-0 flex-col gap-[var(--aries-pane-content-padding)]";
 /** Bottom dock: From | To side by side under a shared setup row; three columns when wide. */
 const SEARCH_FILTER_BOTTOM_GRID = "grid grid-cols-2 items-start gap-x-[var(--aries-pane-content-padding)] gap-y-[var(--aries-pane-content-padding)] @5xl:grid-cols-[minmax(0,4fr)_minmax(0,5fr)_minmax(0,5fr)]";
+/** Right dock: one stacked column; From | To under a shared setup row once
+ * the filters are wide (Search full screen); three columns wider still. */
+const SEARCH_FILTER_RIGHT_GRID = "grid grid-cols-1 items-start gap-[var(--aries-pane-content-padding)] @3xl:grid-cols-2 @6xl:grid-cols-[minmax(0,4fr)_minmax(0,5fr)_minmax(0,5fr)]";
+const SEARCH_FILTER_RIGHT_SETUP = "flex min-w-0 flex-col gap-[var(--aries-pane-content-padding)] @3xl:col-span-2 @3xl:grid @3xl:grid-cols-2 @3xl:items-start @3xl:gap-x-[var(--aries-pane-content-padding)] @6xl:col-span-1 @6xl:flex @6xl:flex-col";
 /** Techniques and Aspects: a two-up top row when narrow, a stacked first column when wide. */
 const SEARCH_FILTER_SETUP = "col-span-2 grid grid-cols-2 items-start gap-x-[var(--aries-pane-content-padding)] @5xl:col-span-1 @5xl:flex @5xl:flex-col @5xl:gap-[var(--aries-pane-content-padding)]";
 /** A flex (not grid) section, so its sticky heading stays up while the section scrolls. */
@@ -3625,6 +3884,62 @@ const SEARCH_FAMILIES: readonly SearchFamilyId[] = ["asteroid", "fixed_star"];
 function searchFamilyOf(obj: TransitSearchObject): SearchFamilyId | null {
   if (obj.id.startsWith("asteroid:")) return "asteroid";
   return obj.family === "fixed_star" ? "fixed_star" : null;
+}
+
+/** Natal transits: the moving planets to the chart's default points. */
+function natalTransitsQuery(catalog: TransitSearchCatalog): Partial<SearchForm> {
+  return {
+    techniques: ["transits"],
+    includeSignChanges: false,
+    signChangeIngresses: true,
+    signChangeSynodic: true,
+    promittorIds: catalog.presets.promittors.listDefault,
+    significatorIds: catalog.presets.significators.listDefault,
+    aspects: catalog.presets.aspects.major,
+    lunationContacts: true,
+    promittorMotion: "",
+    significatorMotion: "",
+    moonPhase: "",
+    partFilter: "",
+  };
+}
+
+/**
+ * The dates a Calendar switch press searches: switching between Natal and
+ * Mundane keeps the dates on screen; coming from any other search starts at
+ * this month.
+ */
+function calendarSwitchRange(form: SearchForm, catalog: TransitSearchCatalog): Partial<SearchForm> {
+  return searchPresetOnScreen(form, catalog) ? {} : searchMonthRange(new Date());
+}
+
+/** Which header preset the form on screen is, whatever its dates. */
+function searchPresetOnScreen(form: SearchForm, catalog: TransitSearchCatalog): "natal" | "calendar" | null {
+  if (form.promittorMotion || form.significatorMotion || form.moonPhase || form.partFilter) return null;
+  if (!sameIdSet(form.aspects, catalog.presets.aspects.major)) return null;
+  const natal = natalTransitsQuery(catalog);
+  if (
+    sameIdSet(form.techniques, natal.techniques ?? [])
+    && !form.includeSignChanges
+    && form.lunationContacts !== false
+    && sameIdSet(form.promittorIds, natal.promittorIds ?? [])
+    && sameIdSet(form.significatorIds, natal.significatorIds ?? [])
+  ) return "natal";
+  const calendarPoints = catalog.presets.transitCalendar ?? [];
+  const calendar = transitCalendarQuery(catalog.searchOptions);
+  if (
+    calendarPoints.length > 0
+    && form.lunationContacts === false
+    && sameIdSet(form.techniques, calendar.techniques)
+    && form.includeSignChanges === calendar.includeSignChanges
+    && (!calendar.includeSignChanges || (
+      (form.signChangeIngresses !== false) === calendar.signChangeIngresses
+      && (form.signChangeSynodic !== false) === calendar.signChangeSynodic
+    ))
+    && sameIdSet(form.promittorIds, calendarPoints)
+    && sameIdSet(form.significatorIds, calendarPoints)
+  ) return "calendar";
+  return null;
 }
 
 function sameIdSet(left: readonly string[], right: readonly string[]): boolean {
@@ -3669,6 +3984,7 @@ function searchRangeQueryKey(form: SearchForm): string {
     significatorMotion: form.significatorMotion,
     moonPhase: form.moonPhase,
     lunationOrb: form.lunationOrb,
+    lunationContacts: form.lunationContacts !== false,
     partFilter: form.partFilter,
   });
 }
@@ -3705,10 +4021,18 @@ function searchActiveRangeStream(stream: SearchRangeStream | null, form: SearchF
   if (!stream) return null;
   const queryForm = retainedSearchSourceForm(form);
   const queryKey = searchRangeQueryKey(queryForm);
-  const candidates = searchCoverageProofs(stream).filter((proof) =>
-    searchProofCoversQuery(proof, queryForm)
-    && proof.coverageFrom <= form.fromDate && proof.coverageTo >= form.fromDate,
-  );
+  const covering = searchCoverageProofs(stream).filter((proof) => searchProofCoversQuery(proof, queryForm));
+  // The dates of the list on screen come first, wherever they lie in the
+  // range: a wider range keeps that list and grows from both of its ends.
+  // Without one, the searched dates that begin at From.
+  const onScreen = stream.coverageTo
+    ? covering.filter((proof) =>
+        proof.coverageFrom <= form.toDate && proof.coverageTo >= form.fromDate
+        && proof.coverageFrom <= stream.coverageTo && proof.coverageTo >= stream.coverageFrom)
+    : [];
+  const candidates = onScreen.length > 0
+    ? onScreen
+    : covering.filter((proof) => proof.coverageFrom <= form.fromDate && proof.coverageTo >= form.fromDate);
   const proof = candidates.sort((left, right) => right.coverageTo.localeCompare(left.coverageTo))[0];
   if (!proof) {
     if (stream.queryKey !== queryKey || stream.rangeFrom !== form.fromDate || stream.coverageTo) return null;
@@ -3770,25 +4094,29 @@ function mergeSearchRangeCoverage(
   source: SearchRangeStream,
   active: SearchRangeStream,
   coverageTo: string,
+  /** Set when the scan grew the start of the covered dates (scrolling up). */
+  earlierFrom?: string,
 ): SearchRangeStream {
   const queryForm = active.queryForm;
   if (!queryForm) return source;
+  const coverageFrom = earlierFrom ?? active.coverageFrom;
   const proof: SearchQueryCoverageProof = {
     queryKey: active.queryKey, queryForm,
     rangeFrom: active.rangeFrom, rangeTo: active.rangeTo,
-    coverageFrom: active.coverageFrom, coverageTo,
+    coverageFrom, coverageTo,
     exhaustedNext: coverageTo >= active.rangeTo,
   };
   const retained = rememberSearchQueryCoverage(source, proof);
   const adjacentToSource = source.coverageFrom <= (nextIsoDate(coverageTo) ?? coverageTo)
-    && active.coverageFrom <= (nextIsoDate(source.coverageTo) ?? source.coverageTo);
+    && coverageFrom <= (nextIsoDate(source.coverageTo) ?? source.coverageTo);
   if (source.queryKey === active.queryKey && adjacentToSource) {
     const nextTo = source.coverageTo > coverageTo ? source.coverageTo : coverageTo;
-    return { ...retained, coverageTo: nextTo, exhaustedNext: nextTo >= source.rangeTo };
+    const nextFrom = earlierFrom && earlierFrom < source.coverageFrom ? earlierFrom : source.coverageFrom;
+    return { ...retained, coverageFrom: nextFrom, coverageTo: nextTo, exhaustedNext: nextTo >= source.rangeTo };
   }
   const facets = { ...source.facetCoverage };
   delete facets[active.queryKey];
-  facets[active.queryKey] = { coverageFrom: active.coverageFrom, coverageTo };
+  facets[active.queryKey] = { coverageFrom, coverageTo };
   return { ...retained, facetCoverage: Object.fromEntries(Object.entries(facets).slice(-32)) };
 }
 
@@ -3801,6 +4129,12 @@ function projectCoveredSearchRows(
   const active = form ? searchActiveRangeStream(stream, form) : null;
   if (!active?.coverageTo) return rows;
   return rows.filter((row) => row.eventDate >= active.coverageFrom && row.eventDate <= active.coverageTo);
+}
+
+type SearchListDates = { fromDate: string; toDate: string };
+
+function searchListDates(form: SearchForm): SearchListDates {
+  return { fromDate: form.fromDate, toDate: form.toDate };
 }
 
 function searchMonthRange(date: Date): { fromDate: string; toDate: string } {
@@ -3820,6 +4154,22 @@ function searchSeedRange(
   const candidateTo = addIsoDays(fromDate, 30);
   if (!candidateTo) return null;
   return { fromDate, toDate: candidateTo < rangeTo ? candidateTo : rangeTo };
+}
+
+/** The seed that ends the day before `coverageFrom`, at most 30 days long. */
+function searchSeedRangeBefore(
+  coverageFrom: string,
+  rangeFrom: string,
+): { fromDate: string; toDate: string } | null {
+  const toDate = previousIsoDate(coverageFrom);
+  if (!toDate || !isIsoDate(rangeFrom) || toDate < rangeFrom) return null;
+  const [year, month, day] = toDate.split("-").map(Number);
+  const start = new Date(0);
+  start.setUTCFullYear(year, month - 1, day - 30);
+  const candidateFrom = start.getUTCFullYear() < 1
+    ? rangeFrom
+    : isoDate(start.getUTCFullYear(), start.getUTCMonth() + 1, start.getUTCDate());
+  return { fromDate: candidateFrom > rangeFrom ? candidateFrom : rangeFrom, toDate };
 }
 
 function nextIsoDate(value: string): string | null {
@@ -3961,10 +4311,13 @@ function searchSemanticQuery(form: SearchForm) {
     significatorIds: form.significatorIds,
     aspects: form.aspects,
     includeSignChanges: form.includeSignChanges,
+    signChangeIngresses: form.signChangeIngresses !== false,
+    signChangeSynodic: form.signChangeSynodic !== false,
     promittorMotion: form.promittorMotion,
     significatorMotion: form.significatorMotion,
     moonPhase: form.moonPhase,
     lunationOrb: form.lunationOrb,
+    lunationContacts: form.lunationContacts !== false,
     limit: form.limit,
   };
 }
@@ -3993,11 +4346,13 @@ function retainedSearchSourceCoversForm(source: SearchForm, active: SearchForm):
     && isIdSubset(active.promittorIds, source.promittorIds)
     && isIdSubset(active.significatorIds, source.significatorIds)
     && isIdSubset(active.aspects, source.aspects)
-    && (!active.includeSignChanges || source.includeSignChanges)
+    && signChangePartsCovered(source, active)
     && (!source.promittorMotion || source.promittorMotion === active.promittorMotion)
     && (!source.significatorMotion || source.significatorMotion === active.significatorMotion)
     && (!source.moonPhase || source.moonPhase === active.moonPhase)
-    && source.lunationOrb >= active.lunationOrb;
+    && source.lunationOrb >= active.lunationOrb
+    // Rows without chart contacts cannot stand in for a run that lists them.
+    && (source.lunationContacts !== false || active.lunationContacts === false);
 }
 
 function retainedSearchDeltaPlan(
@@ -4016,6 +4371,7 @@ function retainedSearchDeltaPlan(
     significatorIds: unionIds(source.significatorIds, active.significatorIds),
     aspects: unionIds(source.aspects, active.aspects),
     includeSignChanges: source.includeSignChanges || active.includeSignChanges,
+    ...unionSignChangeParts(source, active),
     limit: Math.max(source.limit, active.limit),
   };
   const coveredTechniques = source.techniques.includes("lunations")
@@ -4062,7 +4418,7 @@ function retainedSearchDeltaPlan(
           includeSignChanges: false,
         }
       : null,
-    active.includeSignChanges && !source.includeSignChanges
+    !signChangePartsCovered(source, active)
       ? {
           ...universeForm,
           techniques: [],
@@ -4070,6 +4426,8 @@ function retainedSearchDeltaPlan(
           significatorIds: [],
           aspects: [],
           includeSignChanges: true,
+          signChangeIngresses: active.signChangeIngresses !== false,
+          signChangeSynodic: active.signChangeSynodic !== false,
         }
       : null,
   ].filter((form): form is SearchForm => form != null && canRunSearch(form));
@@ -4081,6 +4439,34 @@ function retainedSearchDeltaPlan(
     ? [{ ...universeForm, fromDate: active.fromDate, toDate: beforeTo }]
     : [];
   return { universeForm, deltaForms, rangeForms, extendsRangeBefore, extendsRangeAfter };
+}
+
+/** The Ingress/Synodic parts a form lists. */
+function signChangeParts(form: SearchForm): { ingresses: boolean; synodic: boolean } {
+  return {
+    ingresses: form.includeSignChanges && form.signChangeIngresses !== false,
+    synodic: form.includeSignChanges && form.signChangeSynodic !== false,
+  };
+}
+
+function signChangePartsCovered(source: SearchForm, active: SearchForm): boolean {
+  const have = signChangeParts(source);
+  const want = signChangeParts(active);
+  return (!want.ingresses || have.ingresses) && (!want.synodic || have.synodic);
+}
+
+function unionSignChangeParts(
+  source: SearchForm,
+  active: SearchForm,
+): Pick<SearchForm, "signChangeIngresses" | "signChangeSynodic"> {
+  const left = signChangeParts(source);
+  const right = signChangeParts(active);
+  const ingresses = left.ingresses || right.ingresses;
+  const synodic = left.synodic || right.synodic;
+  // Neither part listed: both stay on, the neutral value.
+  return ingresses || synodic
+    ? { signChangeIngresses: ingresses, signChangeSynodic: synodic }
+    : { signChangeIngresses: true, signChangeSynodic: true };
 }
 
 function unionIds(left: readonly string[], right: readonly string[]): string[] {
@@ -4109,14 +4495,24 @@ function projectTransitSearchRows(
   const significators = new Set(form.significatorIds);
   const aspects = new Set(form.aspects);
   const filterDates = searchDatesValid(form);
-  return sourceRows.filter((row) => {
+  const shown = sourceRows.filter((row) => {
     if (filterDates && (row.eventDate < form.fromDate || row.eventDate > form.toDate)) return false;
     const lunarEvent = SEARCH_LUNAR_TECHNIQUES.has(row.technique);
+    // A lunation or eclipse sky event has no radix point and no aspect filter.
+    const lunationEvent = lunarEvent && row.metadata.lunation_event === true;
     if (row.technique === "sign_changes") {
       if (!form.includeSignChanges) return false;
+      if (row.metadata.sign_change === true && form.signChangeIngresses === false) return false;
+      if ((row.metadata.station === true || row.metadata.cazimi === true) && form.signChangeSynodic === false) {
+        return false;
+      }
     } else if (lunarEvent) {
       const eclipse = row.technique === "eclipses" || row.metadata.eclipse === true;
       if (!techniques.has("lunations") && !(eclipse && techniques.has("eclipses"))) return false;
+      // A lunation or eclipse on its own is a mundane sky event: listed in the
+      // Transit Calendar or with Mundane on. A natal run without Mundane lists
+      // only the lunations and eclipses that fall on its chart points.
+      if (lunationEvent && form.lunationContacts !== false && !techniques.has("mundane_weather")) return false;
     } else if (!techniques.has(row.technique)) {
       return false;
     }
@@ -4134,6 +4530,7 @@ function projectTransitSearchRows(
     if (
       row.technique !== "sign_changes"
       && !SEARCH_NON_ASPECT_TECHNIQUES.has(row.technique)
+      && !lunationEvent
       && row.aspect
       && !aspects.has(row.aspect)
     ) return false;
@@ -4143,6 +4540,7 @@ function projectTransitSearchRows(
     if (
       !signIngress
       && !(lunarEvent && form.significatorMotion === "rx")
+      && !lunationEvent
       && !searchRowMatchesMotion(row.significatorMarker, row.sigDisplay, form.significatorMotion)
     ) {
       return false;
@@ -4154,8 +4552,36 @@ function projectTransitSearchRows(
       && row.metadata.moon_phase !== form.moonPhase
     ) return false;
     const lunationContactOrb = numberValue(row.metadata.lunation_contact_orb);
-    if (lunarEvent && lunationContactOrb != null && lunationContactOrb > form.lunationOrb) return false;
+    if (
+      lunarEvent
+      && lunationContactOrb != null
+      && (form.lunationContacts === false || lunationContactOrb > form.lunationOrb)
+    ) return false;
     return true;
+  });
+  return withoutConjunctionsNamedCazimi(shown);
+}
+
+function searchPairKey(row: TransitSearchRow): string {
+  return [row.promittorId, row.significatorId].sort().join("|");
+}
+
+/** A cazimi is the Mundane conjunction of a planet with the Sun, named more
+ * exactly. When both are listed, the cazimi row stands for the event. */
+function withoutConjunctionsNamedCazimi(rows: TransitSearchRow[]): TransitSearchRow[] {
+  // Within an hour a Mundane conjunction and a cazimi of the pair are one event.
+  const sameEventDays = 1 / 24;
+  const cazimiJds = new Map<string, number[]>();
+  for (const row of rows) {
+    if (row.metadata.cazimi !== true || row.technique !== "sign_changes" || row.eventJd == null) continue;
+    const key = searchPairKey(row);
+    cazimiJds.set(key, [...(cazimiJds.get(key) ?? []), row.eventJd]);
+  }
+  if (cazimiJds.size === 0) return rows;
+  return rows.filter((row) => {
+    if (row.technique !== "mundane_weather" || row.aspect !== "conjunction" || row.eventJd == null) return true;
+    const eventJd = row.eventJd;
+    return !cazimiJds.get(searchPairKey(row))?.some((jd) => Math.abs(jd - eventJd) <= sameEventDays);
   });
 }
 
@@ -4207,11 +4633,8 @@ function searchDatesValid(form: SearchForm): boolean {
 
 function canRunSearch(form: SearchForm): boolean {
   if (!searchDatesValid(form)) return false;
-  const supportsLunarEvents = (
-    form.techniques.includes("lunations") || form.techniques.includes("eclipses")
-  )
-    && form.aspects.length > 0
-    && form.significatorIds.length > 0;
+  // Lunations and eclipses list their sky events with no points or aspects.
+  const supportsLunarEvents = form.techniques.includes("lunations") || form.techniques.includes("eclipses");
   const hasPromittors = form.promittorIds.length > 0;
   const hasAspectTechnique = form.techniques.some(
     (technique) => technique !== "heliacal_phases" && technique !== "lunations" && technique !== "eclipses",

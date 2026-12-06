@@ -123,21 +123,7 @@ class SpotlightService:
         if action_id == "default":
             action_id = self._default_action(parsed, actions) or ""
         if action_id == "current":
-            current_dt = self._current_merge_anchor(parsed)
-            location_context = None
-            if parsed.location_query:
-                location_context = (
-                    self._geocoded_location_context(parsed.location_query, place, current_dt)
-                    if place is not None else self._location_context(parsed.location_query, current_dt)
-                )
-                if location_context is None:
-                    raise ValueError("spotlight location did not resolve")
-            parsed_payload = self._serialize_parsed(parsed)
-            parsed_payload["calendar"] = current_dt.calendar
-            return workspace_service.apply_spotlight_current(
-                parsed=parsed_payload,
-                location_context=location_context,
-            )
+            return self._apply_current(parsed, place)
         if action_id not in {"radix", "horary", "transit"}:
             raise ValueError(f"unsupported spotlight action {action_id!r}")
 
@@ -156,6 +142,70 @@ class SpotlightService:
             display_datetime=self._display_tuple(dt),
             calendar=self._calendar_enum(dt.calendar),
             time_context=location_context,
+        )
+
+    def relocate_state(self) -> dict[str, Any]:
+        """What the Relocate window opens on: the active chart's place, in the
+        place search's candidate shape, and whether that chart can move."""
+        probe = datetime_parser.ParsedDateTime(location_query="-")
+        can_relocate = self._targets_active_steppable_chart(probe, self._active_document_summary())
+        try:
+            current = workspace_service.spotlight_current_place()
+        except Exception:
+            current = None
+        place = None
+        if current is not None:
+            place = editor_service.place_at(current["lon"], current["lat"], current["name"])
+            # The chart's own point, altitude and zone, not the nearest city's.
+            place.update({
+                "lon": current["lon"],
+                "lat": current["lat"],
+                "altitude": current["altitude"],
+                "tzid": current["tzid"] or place.get("tzid", ""),
+            })
+        return {"canRelocate": bool(can_relocate), "place": place}
+
+    def relocate(self, text: str, place: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        """Move the active chart to a place at the same moment (Relocate window).
+
+        The whole text is a place: nothing in it is read as a date, a time or
+        a chart name. ``place`` is the picked search row's exact point.
+        """
+        parsed = self._relocation_parsed(text)
+        if parsed is None:
+            raise ValueError("relocation place is empty")
+        if not self._targets_active_steppable_chart(parsed, self._active_document_summary()):
+            raise ValueError("active chart cannot be relocated")
+        if parse_coordinate_pair(parsed.location_query, spotlight=True) is not None:
+            place = None
+        return self._apply_current(parsed, place)
+
+    @staticmethod
+    def _relocation_parsed(text: str) -> Optional[datetime_parser.ParsedDateTime]:
+        query = " ".join((text or "").split())
+        if not query:
+            return None
+        return datetime_parser.ParsedDateTime(location_query=query)
+
+    def _apply_current(
+        self,
+        parsed: datetime_parser.ParsedDateTime,
+        place: Optional[dict[str, Any]],
+    ) -> dict[str, Any]:
+        current_dt = self._current_merge_anchor(parsed)
+        location_context = None
+        if parsed.location_query:
+            location_context = (
+                self._geocoded_location_context(parsed.location_query, place, current_dt)
+                if place is not None else self._location_context(parsed.location_query, current_dt)
+            )
+            if location_context is None:
+                raise ValueError("spotlight location did not resolve")
+        parsed_payload = self._serialize_parsed(parsed)
+        parsed_payload["calendar"] = current_dt.calendar
+        return workspace_service.apply_spotlight_current(
+            parsed=parsed_payload,
+            location_context=location_context,
         )
 
     @staticmethod
@@ -202,6 +252,7 @@ class SpotlightService:
             "kind": "datetime",
             "primary": primary,
             "secondary": secondary,
+            "relocate": default_action == "current" and self._is_relocation(parsed),
             "searchExactPlaceName": needs_exact_place_search,
             "parsed": self._serialize_parsed(parsed),
             "actions": actions,
@@ -366,7 +417,12 @@ class SpotlightService:
         actions: list[dict[str, str]] = []
         active = self._active_document_summary()
         if self._targets_active_steppable_chart(parsed, active):
-            actions.append({"id": "current", "label": mtexts.txts.get("CurrentChart", "Current Chart")})
+            label = (
+                mtexts.txts.get("SpotlightRelocate", "Relocate")
+                if self._is_relocation(parsed)
+                else mtexts.txts.get("CurrentChart", "Current Chart")
+            )
+            actions.append({"id": "current", "label": label})
         # An offset ("+3d") only moves the chart on screen; it opens nothing.
         if parsed.relative or not self._parsed_has_temporal(parsed):
             return actions
@@ -641,15 +697,22 @@ class SpotlightService:
             return False
         try:
             # A preference read (class-level): which views keep their own cursor.
+            relocate = self._is_relocation(parsed)
             if active.get("launcherKind") in WorkspaceService.spotlight_own_cursor_kinds():
                 if parsed.relative:
                     return False
                 return bool(workspace_service.spotlight_current_supported(
                     temporal=self._parsed_has_temporal(parsed) and not parsed.location_query,
+                    relocate=relocate,
                 ))
-            return bool(workspace_service.spotlight_current_supported())
+            return bool(workspace_service.spotlight_current_supported(relocate=relocate))
         except Exception:
             return False
+
+    @staticmethod
+    def _is_relocation(parsed: datetime_parser.ParsedDateTime) -> bool:
+        """A place with no date, time or offset moves the chart, not its moment."""
+        return bool(parsed.location_query) and not SpotlightService._parsed_has_temporal(parsed)
 
     @staticmethod
     def _can_update_current_chart(parsed: datetime_parser.ParsedDateTime) -> bool:

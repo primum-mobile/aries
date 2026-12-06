@@ -12,7 +12,7 @@ import io
 import types
 from contextlib import contextmanager
 import astrology, chart, houses, mtexts
-import arabicparts
+import lots as lots_module
 import fixstars
 import fortune
 import planets
@@ -472,10 +472,10 @@ def _pd_releaser(chrt, spec):
     if item_id.startswith("custom:primary:secondary_ring:lot:"):
         try:
             index = int(item_id.rsplit(":", 1)[1])
-            part = chrt.parts.parts[index]
-            if matches(part[arabicparts.ArabicParts.LONG]):
-                return "lot", primdirs.PrimDir.CUSTOMERPD, str(part[arabicparts.ArabicParts.NAME])
-        except (ValueError, IndexError, AttributeError):
+            lot = chrt.lots[index]
+            if matches(lot.lon):
+                return "lot", primdirs.PrimDir.CUSTOMERPD, lot.name
+        except (ValueError, IndexError, AttributeError, TypeError):
             pass
     return "custom", primdirs.PrimDir.CUSTOMERPD, _CIRCUM_SIG_KEY
 
@@ -1028,7 +1028,7 @@ def _max_age_years_for_chart(chrt, options, max_age_years):
 def calibrate_key_with_anchor(phi, lam_start, lam_end, observed_years, ayan=0.0):
 
     """Return key so that ΔOA(rt(phi), lam_start→lam_end) * key == observed_years."""
-    rt12 = _interp_rt12(phi)    
+    rt12 = _interp_rt12(phi)
     doa  = _delta_oa_by_rt(rt12, lam_start%360.0, lam_end%360.0, ayan)
 
     if doa <= 0.0:
@@ -1337,9 +1337,9 @@ def _compute_distributions_pd(chrt, options, max_rows=200, max_age_years=150,
     # Simple PD stream: one significator only.
     lot_keys = {"arabic_part_sig"}
     if releaser_kind == "lot":
-        lot_keys.update("part:%03d" % index for index, part in enumerate(
-            getattr(eff, "arabicparts", ()) or ()
-        ) if part and part[arabicparts.ArabicParts.NAME] == releaser_detail)
+        lot_keys.update("part:%03d" % index for index, lot in enumerate(
+            lots_module.catalog(eff)
+        ) if lot.name == releaser_detail)
     sig_pds = [pd for pd in pd_engine.pds if (
         pd.sig == releaser_id
         and pd.direct
@@ -1619,7 +1619,7 @@ def _compute_distributions_ascensional_times(
     if jd_cursor >= jd_limit - 1e-9:
         return rows
 
-        
+
     for _ in range(max_rows):
         if jd_cursor >= jd_limit - 1e-9:
             break

@@ -275,6 +275,9 @@ class ChartEditorService:
         except Exception:
             pass
         fields = record_to_editor_fields(record)
+        if session.get("implicit_horary") and fields.get("type") == "horary":
+            # Here and Now is horary only by origin; the drawer offers radix.
+            fields["type"] = "radix"
         note = self._note_args(document_id, name=str(record.get("name") or ""), record_id=chart_id)
         fields["notes"] = self._read_notes(note, legacy)
         return {

@@ -64,12 +64,19 @@ class SearchQuery(object):
 		self.techniques = []
 		self.aspects = []
 		self.include_sign_changes = False
+		# Parts of Ingress/Synodic: sign ingresses, and the synodic events
+		# (stations and cazimi). Both on unless a caller narrows them.
+		self.sign_change_ingresses = True
+		self.sign_change_synodic = True
 		self.object_motion_filters = {}
 		self.promittor_motion_filter = ''
 		self.significator_motion_filter = ''
 		self.moon_phase_filter = ''
 		self.progression_method = self.PROGRESSION_METHOD_SECONDARY
 		self.lunation_orb = 3.0
+		# Off in the Transit Calendar: lunations and eclipses list the sky
+		# event only, without contacts to the chart's points.
+		self.lunation_contacts = True
 
 
 	def set_progression_method(self, method):
@@ -110,6 +117,10 @@ class SearchQuery(object):
 		self.lunation_orb = max(0.0, min(15.0, value))
 
 
+	def set_lunation_contacts(self, enabled):
+		self.lunation_contacts = bool(enabled)
+
+
 	def set_moon_phase_filter(self, phase):
 		selected = str(phase or '').strip().lower()
 		self.moon_phase_filter = selected if selected in self.MOON_PHASE_FILTERS else ''
@@ -117,6 +128,11 @@ class SearchQuery(object):
 
 	def set_include_sign_changes(self, enabled):
 		self.include_sign_changes = bool(enabled)
+
+
+	def set_sign_change_parts(self, ingresses=True, synodic=True):
+		self.sign_change_ingresses = bool(ingresses)
+		self.sign_change_synodic = bool(synodic)
 
 
 	def set_object_motion_filter(self, object_id, motion):
@@ -167,15 +183,10 @@ class SearchQuery(object):
 			count += len(self.promittor_ids)
 		if self.TECHNIQUE_HELIACAL_PHASES in self.techniques and len(self.promittor_ids) != 0:
 			count += len(self.promittor_ids)
-		if (
-			(
-				self.TECHNIQUE_LUNATIONS in self.techniques
-				or self.TECHNIQUE_ECLIPSES in self.techniques
-			)
-			and len(self.aspects) != 0
-			and len(self.significator_ids) != 0
-		):
-			count += len(self.significator_ids)*len(self.aspects)
+		for technique in (self.TECHNIQUE_LUNATIONS, self.TECHNIQUE_ECLIPSES):
+			if technique in self.techniques:
+				# The sky event itself, then one contact per radix point and aspect.
+				count += 1 + len(self.significator_ids)*len(self.aspects)
 		return count
 
 

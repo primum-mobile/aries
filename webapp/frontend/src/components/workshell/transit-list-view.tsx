@@ -6,6 +6,7 @@
 import * as React from "react";
 import { useRadixListRevision, useRetainedListOptionsRevision } from "./step-refresh";
 import { useRetainedListRequests } from "@/lib/table/use-retained-list-requests";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import { flushSync } from "react-dom";
 
 import { Clipboard, X } from "lucide-react";
@@ -182,6 +183,8 @@ export function TransitListView({
   onClose?: () => void;
 }) {
   const t = useT();
+  // Desktop: the sidebar's corner X closes this view; the phone keeps its own.
+  const mobile = useMobileLayout();
   const temporalRequested = includeTemporal || includeOrbTemporal;
   const viewStateKey = temporalRequested ? `${documentId}:temporal-confluence` : documentId;
   const rowHeight = useListRowHeight("symbolic");
@@ -1180,7 +1183,7 @@ export function TransitListView({
         {!embedded ? (
           <div className={LIST_PANE_CLASSES.titleRow}>
             <div className={LIST_PANE_CLASSES.titleLeading}>
-              {onClose ? (
+              {onClose && mobile ? (
                 <Button
                   type="button"
                   {...LIST_BUTTON_PROPS.icon}

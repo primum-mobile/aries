@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Canonical role selections for the existing dynamic primary-direction path."""
 import asteroids
+import lots
 
 
 ROLE_FIELDS = {
@@ -18,8 +19,7 @@ ROLE_FIELDS = {
 
 def arabic_part_names(opts, promissor=False):
     fields = ROLE_FIELDS[promissor]
-    choices = [item[0] for item in getattr(opts, 'arabicparts', ()) or ()
-               if item and (len(item) <= 4 or bool(item[4]))]
+    choices = [lot.name for lot in lots.catalog(opts) if lot.active]
     selected = getattr(opts, fields['partNames'], None)
     if selected is None:
         legacy = getattr(opts, fields['legacyName'], '')

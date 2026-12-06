@@ -6,8 +6,6 @@
 # -*- coding: utf-8 -*-
 from __future__ import division
 import math, datetime
-import os
-import re
 import astrology
 import math
 import astrology, chart
@@ -43,9 +41,40 @@ def _f(x, default=None):
     except Exception:
         return float(0.0 if default is None else default)
 
+class FixstarVisibilityBody(object):
+    """A fixed star as the body of the Astronomical visibility predicate.
+
+    The predicate takes a planet number or this object. A star carries its
+    Swiss catalogue code and its catalogue visual magnitude. It is hashable,
+    so the coordinate caches key on it like on a planet number.
+    """
+
+    __slots__ = ('code', 'magnitude')
+
+    def __init__(self, code, magnitude):
+        self.code = str(code)
+        self.magnitude = float(magnitude)
+
+    def __eq__(self, other):
+        return isinstance(other, FixstarVisibilityBody) and (self.code, self.magnitude) == (other.code, other.magnitude)
+
+    def __hash__(self):
+        return hash(('fixstar', self.code, self.magnitude))
+
+    def __repr__(self):
+        return 'FixstarVisibilityBody(%r, %r)' % (self.code, self.magnitude)
+
+
 # --- coordinate caches (둘 다 필요) --- 两者都需要
 @lru_cache(maxsize=262144)
 def equ_coords(jd_ut, ipl):
+    if isinstance(ipl, FixstarVisibilityBody):
+        # A fixed star in the Astronomical predicate: its position of date
+        # from the Swiss star catalogue (precession and proper motion).
+        equ = _fixstar_equatorial(jd_ut, ipl.code)
+        if equ is None:
+            raise ValueError('fixed star %r not found' % (ipl.code,))
+        return (equ[0], equ[1], 0.0)
     _, eq, _ = swe_calc_ut_ex(jd_ut, ipl, astrology.SEFLG_SWIEPH + astrology.SEFLG_EQUATORIAL)
     return (eq[0], eq[1], eq[2])  # RA, Dec, Dist
 
@@ -129,40 +158,6 @@ HELIACAL_METHOD_ASTRONOMICAL_SWISS = HELIACAL_METHOD_ASTRONOMICAL
 HELIACAL_METHOD_HELLENISTIC = 'hellenistic_15_deg'
 HELIACAL_METHOD_SWISS = 'swiss_ephemeris'
 HELIACAL_METHOD_ARCUS_VISIONIS = 'arcus_visionis'
-SWEP_RUNTIME_VERSION_TEXT = astrology.swe_version()
-SWEP_HELIOCAL_MIN_VERSION = (2, 10, 3)
-PHASIS_ASTRONOMICAL_BACKEND = os.environ.get(
-    'MORINUS_PHASIS_ASTRONOMICAL_BACKEND', 'observational'
-).strip().lower()
-
-
-def _parse_swe_version_text(version_text):
-    parts = []
-    for token in str(version_text).split('.'):
-        m = re.match(r'(\d+)', token)
-        if m:
-            parts.append(int(m.group(1)))
-    while len(parts) < 3:
-        parts.append(0)
-    return tuple(parts[:3])
-
-
-SWEP_RUNTIME_VERSION = _parse_swe_version_text(SWEP_RUNTIME_VERSION_TEXT)
-
-
-def _effective_astronomical_backend():
-    """
-    Keep the tuned observational backend as the default.
-
-    The SWEP heliacal backend is opt-in and only available when the runtime
-    Swiss Ephemeris is new enough to carry the newer heliacal fixes.
-    """
-    backend = PHASIS_ASTRONOMICAL_BACKEND
-    if backend not in ('observational', 'swe', 'hybrid'):
-        return 'observational'
-    if backend in ('swe', 'hybrid') and SWEP_RUNTIME_VERSION < SWEP_HELIOCAL_MIN_VERSION:
-        return 'observational'
-    return backend
 # === Local day helpers (use chart's timezone/LMT/LAT/DST) ===
 def _local_offset_days(ch, jd_ut):
     """Return the offset in days from UT to the chart's local clock."""
@@ -222,13 +217,7 @@ def _local_date_tuple_from_params(jd_ut, calflag, longitude, zt, zh, zm, plus, d
 
 SWEP_HELIOCAL_SEARCH_LEAD_DAYS = 45.0
 SWEP_HELIOCAL_HUMIDITY_PCT = 50.0
-SWEP_HELIOCAL_AEC = 0.12
 SWEP_HELIOCAL_PERFECT_SNELLEN = 2.0
-# Swiss Ephemeris heliacal calls are expensive. First/last visibility is still a
-# near-Sun event, so a fast daily elongation scan can safely reject planets that
-# are nowhere near a possible heliacal transition for the displayed window.
-SWEP_HELIOCAL_PREFILTER_MAX_ELONGATION_DEG = 50.0
-SWEP_HELIOCAL_SIDE_GUARD_DEG = 8.0
 HELIACAL_SEARCH_ROOT_TOLERANCE_DAYS = 1.0 / 86400.0
 
 def _distance2_deg(lon1, lat1, lon2, lat2):
@@ -343,135 +332,6 @@ def _swe_heliacal_observer():
     # Age is kept neutral while Snellen/optical params carry the visibility model.
     return (21.0, SWEP_HELIOCAL_PERFECT_SNELLEN, 1.0, 1.0, 0.0, 0.0)
 
-@lru_cache(maxsize=8192)
-def _heliacal_event_offset_cached(chart_sig, jd0, geo_lon, geo_lat, alt_m, zt, zh, zm, plus, daylightsaving, y0, m0, d0, calflag, ipl, event_type, days_window):
-    try:
-        obj_name = astrology.swe_get_planet_name(int(ipl))
-    except Exception:
-        return None
-
-    start_jd = float(jd0) - SWEP_HELIOCAL_SEARCH_LEAD_DAYS
-    helflag = int(astrology.SE_HELFLAG_NO_DETAILS)
-    try:
-        helflag |= int(astrology.SE_HELFLAG_OPTICAL_PARAMS)
-    except Exception:
-        pass
-    place_name = chart_sig[0]
-    pressure_hpa, temperature_c, humidity_pct, total_extinction = _swe_heliacal_atmosphere(place_name, alt_m, geo_lat, jd0, geo_lon)
-    age_years, snellen_ratio, is_binocular, optic_magnification, optic_diameter_mm, optic_transmission = _swe_heliacal_observer()
-    try:
-        retflag, dret, serr = astrology.swe_heliacal_ut(
-            float(start_jd),
-            float(geo_lon), float(geo_lat), float(alt_m),
-            pressure_hpa, temperature_c, humidity_pct, total_extinction,
-            age_years, snellen_ratio, is_binocular, optic_magnification, optic_diameter_mm, optic_transmission,
-            obj_name,
-            int(event_type),
-            helflag,
-        )
-    except Exception:
-        return None
-
-    try:
-        if isinstance(retflag, (tuple, list)):
-            retflag = retflag[0] if retflag else None
-        if retflag is None or int(retflag) < 0:
-            return None
-    except Exception:
-        return None
-
-    try:
-        if isinstance(dret, (tuple, list)):
-            event_jd = float(dret[0])
-        else:
-            event_jd = float(dret)
-    except Exception:
-        return None
-
-    if not math.isfinite(event_jd):
-        return None
-    try:
-        signed_elong = _signed_elongation_deg(event_jd, int(ipl))
-    except Exception:
-        return None
-    if int(event_type) in (int(astrology.SE_MORNING_FIRST), int(astrology.SE_MORNING_LAST)):
-        if signed_elong >= 0.0:
-            return None
-    if int(event_type) in (int(astrology.SE_EVENING_FIRST), int(astrology.SE_EVENING_LAST)):
-        if signed_elong <= 0.0:
-            return None
-    if abs(event_jd - float(jd0)) > float(days_window):
-        return None
-
-    try:
-        event_y, event_m, event_d, _ = _local_date_tuple_from_params(
-            event_jd, int(calflag), geo_lon, zt, zh, zm, plus, daylightsaving,
-        )
-    except Exception:
-        return None
-
-    jd_base = astrology.swe_julday(int(y0), int(m0), int(d0), 12.0, int(calflag))
-    jd_event = astrology.swe_julday(int(event_y), int(event_m), int(event_d), 12.0, int(calflag))
-    return int(round(jd_event - jd_base))
-
-def _heliacal_event_offset(chrt, ipl, event_type, days_window):
-    jd0 = float(chrt.time.jd)
-    geo_lon = float(getattr(chrt.place, 'lon', 0.0))
-    geo_lat = float(getattr(chrt.place, 'lat', 0.0))
-    alt_m = float(chrt.place.altitude)
-    calflag = astrology.SE_GREG_CAL if chrt.time.cal == chart.Time.GREGORIAN else astrology.SE_JUL_CAL
-    y0, m0, d0, _ = _local_date_tuple(chrt, jd0)
-    chart_sig = (
-        str(getattr(chrt.place, 'place', '') or ''),
-        round(jd0, 6),
-        round(geo_lon, 6),
-        round(geo_lat, 6),
-        round(alt_m, 2),
-        round(SWEP_HELIOCAL_SEARCH_LEAD_DAYS, 2),
-        round(SWEP_HELIOCAL_HUMIDITY_PCT, 2),
-        round(SWEP_HELIOCAL_AEC, 4),
-        int(chrt.time.cal),
-        int(chrt.time.zt),
-        int(getattr(chrt.time, 'plus', False)),
-        int(getattr(chrt.time, 'daylightsaving', False)),
-        int(calflag),
-    )
-    return _heliacal_event_offset_cached(
-        chart_sig, jd0, geo_lon, geo_lat, alt_m,
-        int(chrt.time.zt), float(getattr(chrt.time, 'zh', 0.0) or 0.0), float(getattr(chrt.time, 'zm', 0.0) or 0.0),
-        bool(getattr(chrt.time, 'plus', False)), bool(getattr(chrt.time, 'daylightsaving', False)),
-        y0, m0, d0, calflag, int(ipl), int(event_type), float(days_window),
-    )
-
-
-def _swe_event_codes_for_scan(ipl, elong_by_offset):
-    if is_outer(ipl):
-        morning_codes = ('MF',)
-        evening_codes = ('EL',)
-    else:
-        morning_codes = ('MF', 'ML')
-        evening_codes = ('EF', 'EL')
-
-    vals = [float(v) for v in elong_by_offset.values()]
-    if not vals:
-        return morning_codes + evening_codes
-
-    min_abs = min(abs(v) for v in vals)
-    if min_abs > SWEP_HELIOCAL_PREFILTER_MAX_ELONGATION_DEG:
-        return ()
-
-    # Near conjunction the side can flip between local-noon probes, so keep all
-    # codes. Otherwise only ask Swiss for the side that can affect in-window rows.
-    if min_abs <= SWEP_HELIOCAL_SIDE_GUARD_DEG:
-        return morning_codes + evening_codes
-
-    codes = []
-    if any(v < 0.0 for v in vals):
-        codes.extend(morning_codes)
-    if any(v > 0.0 for v in vals):
-        codes.extend(evening_codes)
-    return tuple(codes)
-
 
 SWEP_HELIOCAL_EVENT_TYPES = {
     'MF': astrology.SE_MORNING_FIRST,
@@ -509,7 +369,12 @@ def phasis_mode_label(mode):
     return mtexts.txts.get('Astronomical', 'Astronomical')
 
 
-def arcus_visionis_deg(ipl):
+def symbolic_heliacal_elongation_deg(ipl):
+    """Return the symbolic heliacal elongation (SYMBOLIC_HELIACAL_EPS) for a planet.
+
+    These are ecliptic elongations, not arcus visionis values. The Arcus
+    visionis mode reads SCHOCH_1928_PLANETARY_ARCUS_VISIONIS_DEG instead.
+    """
     threshold = SYMBOLIC_HELIACAL_EPS.get(int(ipl))
     return float(threshold) if threshold is not None else None
 
@@ -531,6 +396,87 @@ def _with_heliacal_method(event, method, label, *, mode=None, threshold_deg=None
     out = dict(event)
     out.update(_heliacal_method_payload(method, label, mode=mode, threshold_deg=threshold_deg))
     return out
+
+
+# Horizon test for the events the Swiss Ephemeris range finders return.
+#
+# A morning event (MF, ML) claims that the body stands above the horizon
+# before sunrise. An evening event (EF, EL) claims that it stands above the
+# horizon after sunset. The test checks that claim at the event instant at
+# the observer. The body's true topocentric altitude must be at least
+# SWEP_HELIOCAL_BODY_MIN_ALTITUDE_DEG. The Sun's true topocentric altitude
+# must be at most SWEP_HELIOCAL_SUN_MAX_ALTITUDE_DEG. For a morning event the
+# Sun must stand east of the meridian, which places the instant between its
+# lower transit and sunrise. For an evening event it must stand west of the
+# meridian, which places the instant between sunset and its lower transit.
+#
+# Both thresholds sit one degree outside the values Swiss returned in the
+# validation runs (see doc/heliacal-unification-plan.md, "Step 6 result").
+# The test replaces an earlier filter on the sign of the ecliptic elongation.
+# That filter dropped real events of bodies with large ecliptic latitude, such
+# as Venus near its inferior conjunction in March 2025, and of stars far from
+# the ecliptic.
+SWEP_HELIOCAL_BODY_MIN_ALTITUDE_DEG = -1.0
+SWEP_HELIOCAL_SUN_MAX_ALTITUDE_DEG = 0.0
+_SWEP_MORNING_CODES = ('MF', 'ML')
+_SWEP_EVENING_CODES = ('EF', 'EL')
+
+
+def _true_altaz_from_equatorial(jd_ut, ra_deg, dec_deg, lon, lat, alt_m):
+    """Return (azimuth, true altitude) in degrees. Azimuth counts from south through west."""
+    xaz = astrology.swe_azalt(
+        float(jd_ut), astrology.SE_EQU2HOR,
+        float(lon), float(lat), float(alt_m),
+        0.0, 0.0,
+        float(ra_deg), float(dec_deg), 1.0,
+    )
+    return float(xaz[0]) % 360.0, float(xaz[1])
+
+
+def _topocentric_planet_equatorial(jd_ut, ipl, lon, lat, alt_m):
+    astrology.swe_set_topo(float(lon), float(lat), float(alt_m))
+    ret, equ, _serr = astrology.swe_calc_ut_ex(
+        float(jd_ut),
+        int(ipl),
+        int(astrology.SEFLG_SWIEPH | astrology.SEFLG_EQUATORIAL | astrology.SEFLG_TOPOCTR),
+    )
+    if astrology.signed_swe_ret(ret) < 0:
+        return None
+    return float(equ[0]), float(equ[1])
+
+
+def _fixstar_equatorial(jd_ut, star_code):
+    ret, _name, dat, _serr = astrology.swe_fixstar_ut(
+        ',' + str(star_code).lstrip(','), float(jd_ut),
+        int(astrology.SEFLG_SWIEPH | astrology.SEFLG_EQUATORIAL),
+    )
+    if astrology.signed_swe_ret(ret) < 0:
+        return None
+    return float(dat[0]), float(dat[1])
+
+
+def _swe_heliacal_horizon_ok(code, event_jd, body_equ, lon, lat, alt_m):
+    """Return True when the horizon state at event_jd matches the event code."""
+    if code in _SWEP_MORNING_CODES:
+        morning = True
+    elif code in _SWEP_EVENING_CODES:
+        morning = False
+    else:
+        return False
+    if body_equ is None:
+        return False
+    sun_equ = _topocentric_planet_equatorial(event_jd, astrology.SE_SUN, lon, lat, alt_m)
+    if sun_equ is None:
+        return False
+    _body_az, body_alt = _true_altaz_from_equatorial(event_jd, body_equ[0], body_equ[1], lon, lat, alt_m)
+    sun_az, sun_alt = _true_altaz_from_equatorial(event_jd, sun_equ[0], sun_equ[1], lon, lat, alt_m)
+    if body_alt < SWEP_HELIOCAL_BODY_MIN_ALTITUDE_DEG:
+        return False
+    if sun_alt > SWEP_HELIOCAL_SUN_MAX_ALTITUDE_DEG:
+        return False
+    sun_east = 180.0 < sun_az < 360.0
+    sun_west = 0.0 < sun_az < 180.0
+    return sun_east if morning else sun_west
 
 
 def iter_swe_heliacal_events(chrt, ipl, start_jd, end_jd, codes=None):
@@ -591,8 +537,7 @@ def iter_swe_heliacal_events(chrt, ipl, start_jd, end_jd, codes=None):
             except Exception:
                 break
             try:
-                if isinstance(retflag, (tuple, list)):
-                    retflag = retflag[0] if retflag else None
+                retflag = astrology.signed_swe_ret(retflag)
                 if retflag is None or int(retflag) < 0:
                     break
                 event_jd = float(dret[0])
@@ -612,13 +557,14 @@ def iter_swe_heliacal_events(chrt, ipl, start_jd, end_jd, codes=None):
                 break
             if event_jd >= start_jd - 1e-9:
                 try:
-                    signed_elong = _signed_elongation_deg(event_jd, ipl)
+                    horizon_ok = _swe_heliacal_horizon_ok(
+                        code, event_jd,
+                        _topocentric_planet_equatorial(event_jd, ipl, geo_lon, geo_lat, alt_m),
+                        geo_lon, geo_lat, alt_m,
+                    )
                 except Exception:
-                    signed_elong = 0.0
-                if code in ('MF', 'ML') and signed_elong >= 0.0:
-                    search_jd = max(event_jd + 1.0, search_jd + 1.0)
-                    continue
-                if code in ('EF', 'EL') and signed_elong <= 0.0:
+                    horizon_ok = False
+                if not horizon_ok:
                     search_jd = max(event_jd + 1.0, search_jd + 1.0)
                     continue
                 yield {
@@ -636,18 +582,6 @@ def iter_swe_heliacal_events(chrt, ipl, start_jd, end_jd, codes=None):
                     'heliacal_method_label': mtexts.txts.get('Swiss Ephemeris', 'Swiss Ephemeris'),
                 }
             search_jd = max(event_jd + 1.0, search_jd + 1.0)
-
-
-def _signed_fixstar_elongation_deg(jd_ut, star_code):
-    try:
-        ret, _name, dat, _serr = astrology.swe_fixstar_ut(',' + str(star_code).lstrip(','), float(jd_ut), astrology.SEFLG_SWIEPH)
-        if int(ret) < 0:
-            return None
-        star_lon = float(dat[0])
-    except Exception:
-        return None
-    sun_lon = ecl_coords(float(jd_ut), astrology.SE_SUN)[0]
-    return ((star_lon - sun_lon + 180.0) % 360.0) - 180.0
 
 
 def iter_swe_heliacal_fixstar_events(chrt, star_code, start_jd, end_jd, codes=None):
@@ -708,8 +642,7 @@ def iter_swe_heliacal_fixstar_events(chrt, star_code, start_jd, end_jd, codes=No
             except Exception:
                 break
             try:
-                if isinstance(retflag, (tuple, list)):
-                    retflag = retflag[0] if retflag else None
+                retflag = astrology.signed_swe_ret(retflag)
                 if retflag is None or int(retflag) < 0:
                     break
                 event_jd = float(dret[0])
@@ -728,14 +661,17 @@ def iter_swe_heliacal_fixstar_events(chrt, star_code, start_jd, end_jd, codes=No
             if event_jd > end_jd + 1e-9:
                 break
             if event_jd >= start_jd - 1e-9:
-                signed_elong = _signed_fixstar_elongation_deg(event_jd, star_code)
-                if signed_elong is not None:
-                    if code == 'MF' and signed_elong >= 0.0:
-                        search_jd = max(event_jd + 1.0, search_jd + 1.0)
-                        continue
-                    if code == 'EL' and signed_elong <= 0.0:
-                        search_jd = max(event_jd + 1.0, search_jd + 1.0)
-                        continue
+                try:
+                    horizon_ok = _swe_heliacal_horizon_ok(
+                        code, event_jd,
+                        _fixstar_equatorial(event_jd, star_code),
+                        geo_lon, geo_lat, alt_m,
+                    )
+                except Exception:
+                    horizon_ok = False
+                if not horizon_ok:
+                    search_jd = max(event_jd + 1.0, search_jd + 1.0)
+                    continue
                 yield {
                     'fixstar_code': star_code,
                     'code': code,
@@ -752,84 +688,6 @@ def iter_swe_heliacal_fixstar_events(chrt, star_code, start_jd, end_jd, codes=No
                 }
             search_jd = max(event_jd + 1.0, search_jd + 1.0)
 
-
-def _visibility_flags_around_swe(chart, days_window=7):
-    jd0 = chart.time.jd
-    lon, lat, alt_m = chart.place.lon, chart.place.lat, float(chart.place.altitude)
-    out = {}
-    _tup = _local_date_tuple(chart, jd0)
-    if _tup is None:
-        calflag0 = astrology.SE_GREG_CAL
-        y0, m0, d0, _ = astrology.swe_revjul(jd0 + _local_offset_days(chart, jd0), calflag0)
-    else:
-        y0, m0, d0, calflag0 = _tup
-    offsets = list(range(-int(days_window), int(days_window) + 1))
-    for ipl in PLANET_IDS:
-        elong_by_offset = {}
-        for dd in offsets:
-            y_d, m_d, d_d = _ymd_plus_days_local(y0, m0, d0, int(dd), calflag0)
-            jd_anchor_ut = _jd_ut_from_local_noon(chart, y_d, m_d, d_d, calflag0)
-            elong_by_offset[dd] = _signed_elongation_deg(jd_anchor_ut, ipl)
-
-        event_offsets = {}
-        codes = _swe_event_codes_for_scan(ipl, elong_by_offset)
-        for code in codes:
-            event_type = {
-                'MF': astrology.SE_MORNING_FIRST,
-                'ML': astrology.SE_MORNING_LAST,
-                'EF': astrology.SE_EVENING_FIRST,
-                'EL': astrology.SE_EVENING_LAST,
-            }[code]
-            try:
-                off = _heliacal_event_offset(chart, ipl, event_type, days_window)
-            except Exception:
-                off = None
-            if off is not None and abs(int(off)) <= int(days_window):
-                event_offsets[code] = int(off)
-
-        qual_e, qual_m = {}, {}
-        near_e, near_m = {}, {}
-        eps_e, eps_m = {}, {}
-        for dd in offsets:
-            signed_elong = elong_by_offset[dd]
-            eps = abs(signed_elong)
-            eps_e[dd] = eps
-            eps_m[dd] = eps
-            east_side = signed_elong > 0.0
-            west_side = signed_elong < 0.0
-
-            ef = event_offsets.get('EF')
-            el = event_offsets.get('EL')
-            mf = event_offsets.get('MF')
-            ml = event_offsets.get('ML')
-
-            evening_visible = False
-            if east_side:
-                if ef is not None and el is not None:
-                    evening_visible = (ef <= dd <= el)
-                elif ef is not None:
-                    evening_visible = (dd >= ef)
-                elif el is not None:
-                    evening_visible = (dd <= el)
-
-            morning_visible = False
-            if west_side:
-                if mf is not None and ml is not None:
-                    morning_visible = (mf <= dd <= ml)
-                elif mf is not None:
-                    morning_visible = (dd >= mf)
-                elif ml is not None:
-                    morning_visible = (dd <= ml)
-
-            qual_e[dd] = evening_visible
-            qual_m[dd] = morning_visible
-            near_e[dd] = evening_visible
-            near_m[dd] = morning_visible
-
-        out[ipl] = _build_phasis_row_from_sequences(
-            ipl, qual_e, qual_m, near_e, near_m, eps_e, eps_m, alt_m, return_diag=False
-        )
-    return out
 
 # 사이트 불변 모드: 기하/배경/공기질량 계산엔 alt=0.0만 쓰도록 강제
 SITE_INVARIANT = False
@@ -898,9 +756,16 @@ PATAT_V_A2 = -0.057
 # 'contrast'    : B안만 적용(베일광 기반 대비 임계)
 # 'hybrid'      : A안과 B안 둘 다 계산해서 더 보수적인 값을 사용
 # 'unified'     : A안과 B안을 합침
-# Keep the default on the faster observational branch: no explicit moonlight
-# term unless the higher-cost contrast/unified modes are requested.
-VISIBILITY_MODEL = 'mag_aureole'
+# The Astronomical mode uses the unified model, as imported in March 2026.
+# It includes the moonlight term. On 2 April 2026 a speed tuning had switched
+# it to 'mag_aureole'. On 3 December 2026 the Babylonian benchmark of 30 clean
+# cases gave a mean absolute error of 6.43 days (largest 18) for
+# 'mag_aureole' and 2.57 days (largest 6) for 'unified'. The planet search
+# costs about the same in both models. The airmass model and the 4-minute sampling step
+# of April have no material effect on the benchmark and stay.
+# tests/test_heliacal_babylonian_benchmark.py guards this choice. The record
+# is in doc/heliacal-research-2026-12-03.md, "Babylonian benchmark".
+VISIBILITY_MODEL = 'unified'
 
 # ---- A안(HG 오레올) 튜닝값 (aureole_penalty_mag에 전달되는 기본값과 동일) ----
 AUREOLE_G   = 0.8   
@@ -909,7 +774,9 @@ AUREOLE_D0  = 3.0
 AUREOLE_EPS_MIN = 0.0
 AUREOLE_EPS_MAX = 90.0 
 # 목표물 대비 손실 스케일(ε 커지면 급감) — 행성별 과적합 없이 보편 파라미터
-AUREOLE_TARGET_K = 1.5    # (수성↓, 금성↑ 조절 레버)
+# 0.55 since 3 December 2026. The value 1.5 belonged to a sky that stayed at
+# its 5 degree brightness up to sunrise and made up for that sky near the Sun.
+AUREOLE_TARGET_K = 0.55   # (수성↓, 금성↑ 조절 레버)
 AUREOLE_EPS_C    = 18.0   # 전이 스케일[deg] (ε ≳ 해당값°면 HG 벌점 급감)
 AUREOLE_Q        = 1.5    # 급감 가파름
 # --- 오레올 이각 대역 가중 ---
@@ -1289,6 +1156,8 @@ def kV_from_altitude(H_m, kv0_sea=KV0_SEA, h0_m=H0_M,
     return kv
 # ==== AIRMASS backends (near-horizon ready) ====
 # 사용 옵션: 'kivalov' | 'pickering' | 'kasten-young' | 'hybrid'
+# 'hybrid' since 2 April 2026. The March value 'kivalov' gave 2.67 days on the
+# Babylonian benchmark against 2.57 for 'hybrid' (see VISIBILITY_MODEL).
 AIRMASS_MODEL = 'hybrid'          # Stellarium-like default: detailed only near horizon
 AIRMASS_HYBRID_SWITCH_DEG = 3.0   # h <= 3° 에서는 Kivalov로 전환
 AIRMASS_H_M     = 7640.0          # 단층 지수 대기 스케일 높이 [m]
@@ -1467,6 +1336,8 @@ def _patat_poly_mu_slope_paranal(D):
     return mu, slope
 
 # --- extended Patat μV(D) for any D (we care about ~5..18) ---
+PATAT_MIN_DEPRESSION_DEG = 5.0
+BRIGHT_TWILIGHT_MAG_PER_DEG = 1.0
 def muV_patat_site_ext(D, alt_m):
     D = float(D)
     alt_b = _alt_for_bg(alt_m)
@@ -1484,11 +1355,13 @@ def muV_patat_site_ext(D, alt_m):
         mu_tail = mu15_site + (mu_dark_site - mu15_site) * (1.0 - math.exp(-(D - 15.0)/tau))
         return mu_tail if D < 18.0 else mu_dark_site
 
-    if D < 0.0:
-        mu_patat = muV_patat_site(max(5.0, D), alt_b)
-        mu_md    = muV_md_site(6.0, alt_b)
-        w = _smoothstep01(D - 5.0)
-        return (1.0 - w) * mu_patat + w * mu_md
+    if D < PATAT_MIN_DEPRESSION_DEG:
+        # Patat's polynomial ends at 5 degrees of solar depression. Above that
+        # the sky brightens by about 1 magnitude per degree up to sunrise
+        # (Schaefer 2000, the Btwi term of swehel.c). Without this the sky at
+        # sunrise counted as dark as the sky at 5 degrees.
+        return muV_patat_site(PATAT_MIN_DEPRESSION_DEG, alt_b) \
+            - BRIGHT_TWILIGHT_MAG_PER_DEG * (PATAT_MIN_DEPRESSION_DEG - max(0.0, D))
 
     return muV_patat_site(D, alt_b)
 
@@ -1656,10 +1529,52 @@ def _elong_side(jd_ut, ipl):
     return 'E' if dlon > 0.0 else 'W'
 
 
+def _visibility_side_ok(jd_ut, ipl, is_evening, az_sun, az_body):
+    """Side condition of one sample of the Astronomical predicate.
+
+    A planet must stand on the evening side (east of the Sun in ecliptic
+    longitude) in the evening window and on the morning side in the morning
+    window. A fixed star must stand in the Sun's half of the sky: west of the
+    meridian in the evening window, east of it in the morning window. The
+    ecliptic side means nothing for a star far from the ecliptic.
+    """
+    if isinstance(ipl, FixstarVisibilityBody):
+        want = 'W' if is_evening else 'E'
+        return _hemisphere_from_az(az_sun) == want and _hemisphere_from_az(az_body) == want
+    return _elong_side(jd_ut, ipl) == ('E' if is_evening else 'W')
+
+
+def _visibility_gate_ok(jd_ut, ipl, is_evening, lon, lat, alt_m):
+    """Side condition at sunset (evening) or sunrise (morning) of one day."""
+    if isinstance(ipl, FixstarVisibilityBody):
+        _alt, az = altaz_of_body(jd_ut, ipl, lon, lat, alt_m)
+        return _hemisphere_from_az(az) == ('W' if is_evening else 'E')
+    return _elong_side(jd_ut, ipl) == ('E' if is_evening else 'W')
+
+
+def _visibility_magnitude(ipl, jd_ut):
+    """Visual magnitude of the body: the planet model, or the star's catalogue value."""
+    if isinstance(ipl, FixstarVisibilityBody):
+        return ipl.magnitude
+    m0, _ = planet_magnitude(ipl, jd_ut)
+    return m0
+
+
 def visible_window_for_day(ch, jd_day_ut, lon, lat, alt_m, ipl, is_evening, hmin=0.0):
     """Return (any_visible, eps_min, near_horizon_flag, qual_twilight_visible)
        for that civil day's evening/morning window.
        qual_twilight_visible = 황혼-근지평-가시성(전이 검출용)"""
+    return _visible_window_scan_for_day(ch, jd_day_ut, lon, lat, alt_m, ipl, is_evening, hmin)[:4]
+
+
+def _visible_window_scan_for_day(ch, jd_day_ut, lon, lat, alt_m, ipl, is_evening, hmin=0.0):
+    """The scan behind visible_window_for_day, with the moments of sight.
+
+    Returns (any_visible, eps_min, near_horizon_flag, qual_twilight_visible,
+    first_sight_jd, last_sight_jd). The two moments are the UT times of the
+    first and the last visible sample of the window, or None when no sample
+    is visible. Samples are 4 minutes apart.
+    """
     sunset  = None
     sunrise = None
     # --- sunset/sunrise (Swiss Ephemeris) ---
@@ -1699,7 +1614,7 @@ def visible_window_for_day(ch, jd_day_ut, lon, lat, alt_m, ipl, is_evening, hmin
             int(epheflag), int(rsmi),
             float(lon), float(lat), float(a),      
             float(atpress), float(attemp))
-        out = float(jdev) if (rflag >= 0) else None
+        out = float(jdev) if astrology.signed_swe_ret(rflag) >= 0 else None
         _SUN_EVENT_CACHE[key] = out    
         return out
     # === LOCAL-DAY ALIGNMENT: pick sunrise/sunset that belong to the chart's local date ===
@@ -1735,12 +1650,14 @@ def visible_window_for_day(ch, jd_day_ut, lon, lat, alt_m, ipl, is_evening, hmin
     # --- 스캔 루프 (근지평/가시성/ε 동시 추적) ---
     def _scan(t_start, t_end, is_evening_flag, boundary_ok):
         if not boundary_ok:
-            return False, 999.0, False, False
+            return False, 999.0, False, False, None, None
         step_min    = 4.0
         any_visible = False
         eps_min     = 999.0
         near_hz     = False
         qual_vis    = False
+        first_sight = None
+        last_sight  = None
         t           = t_start
         # 창 제한시간은 각각의 설정을 따르도록
         limit_hours = (EVENING_WINDOW_HR if is_evening_flag else MORNING_WINDOW_HR)
@@ -1778,12 +1695,12 @@ def visible_window_for_day(ch, jd_day_ut, lon, lat, alt_m, ipl, is_evening, hmin
                     near_hz = True
 
                 # 가시성(밝기/잔광/지평선/소광)
-                side_ok = (_elong_side(t, ipl) == ('E' if is_evening_flag else 'W'))
+                side_ok = _visibility_side_ok(t, ipl, is_evening_flag, az_sun, az_pl)
                 if alt_pl >= hmin and side_ok:
                     dA = abs((az_pl - az_sun + 540.0) % 360.0 - 180.0)
                     kv = kV_from_altitude(alt_m)   # 고도 H에 따라 kV(H)=KV0_SEA*exp(-H/H0_M)
                     X  = airmass_effective(max(0.0, alt_pl), alt_m)
-                    m0, _ = planet_magnitude(ipl, t)
+                    m0 = _visibility_magnitude(ipl, t)
                     m_obs = m0 + kv * (X - 1.0)
                     # --- A안: Koomen(잔광) + HG 오레올(근태양 방향성) ---
                     m_lim_magA  = mlim_base(D) \
@@ -1810,10 +1727,13 @@ def visible_window_for_day(ch, jd_day_ut, lon, lat, alt_m, ipl, is_evening, hmin
                     if above_horizon_ok and (m_obs <= m_lim_eff):
                         any_visible = True
                         qual_vis = True
+                        if first_sight is None:
+                            first_sight = t
+                        last_sight = t
 
             t += step_min/1440.0
 
-        return any_visible, eps_min, near_hz, qual_vis
+        return any_visible, eps_min, near_hz, qual_vis, first_sight, last_sight
     # 일몰/일출 시각 계산(실패하면 폴백 18:00/06:00)
     if sunset  is None: sunset  = _sun_event(jd_day_ut, lon, lat, alt_m, 'set')
     if sunrise is None: sunrise = _sun_event(jd_day_ut, lon, lat, alt_m, 'rise')
@@ -1822,10 +1742,10 @@ def visible_window_for_day(ch, jd_day_ut, lon, lat, alt_m, ipl, is_evening, hmin
 
     # --- boundary gate: 경계 시점(일몰/일출)에서 '지평선 위' + '태양과 같은 동/서 반구'인지 확인 ---
     if is_evening:
-        side_ok = (_elong_side(sunset, ipl) == 'E')   # 동이각=저녁
+        side_ok = _visibility_gate_ok(sunset, ipl, True, lon, lat, alt_m)   # 동이각=저녁
         return _scan(sunset, sunset + (EVENING_WINDOW_HR/24.0), True, side_ok)
     else:
-        side_ok = (_elong_side(sunrise, ipl) == 'W')  # 서이각=아침
+        side_ok = _visibility_gate_ok(sunrise, ipl, False, lon, lat, alt_m)  # 서이각=아침
         return _scan(sunrise - (MORNING_WINDOW_HR/24.0), sunrise, False, side_ok)
 
 def _normalize_phasis_mode(mode):
@@ -1878,36 +1798,6 @@ def _signed_elongation_deg(jd_ut, ipl):
     sun_lon = ecl_coords(jd_ut, astrology.SE_SUN)[0]
     pl_lon = ecl_coords(jd_ut, ipl)[0]
     return ((pl_lon - sun_lon + 180.0) % 360.0) - 180.0
-
-
-def _closest_threshold_day(day_a, val_a, day_b, val_b, threshold):
-    da = abs(float(val_a) - float(threshold))
-    db = abs(float(val_b) - float(threshold))
-    return int(day_a if da <= db else day_b)
-
-
-def _classical_crossing_offset(elong_by_day, threshold, want_rising):
-    offs = sorted(elong_by_day.keys())
-    if len(offs) < 2:
-        return None
-    for idx in range(len(offs) - 1):
-        day_a = offs[idx]
-        day_b = offs[idx + 1]
-        val_a = float(elong_by_day[day_a])
-        val_b = float(elong_by_day[day_b])
-        # Signed elongation is normalized to [-180, 180].  Around opposition it
-        # jumps across the branch cut (e.g. -179 -> +179); that is not a
-        # near-Sun phasis threshold crossing.
-        if abs(val_b - val_a) > 180.0:
-            continue
-        if want_rising:
-            crossed = (val_a < threshold <= val_b)
-        else:
-            crossed = (val_a >= threshold > val_b)
-        if not crossed:
-            continue
-        return _closest_threshold_day(day_a, val_a, day_b, val_b, threshold)
-    return None
 
 
 def _threshold_crossed(val_a, val_b, threshold, want_rising):
@@ -1981,7 +1871,7 @@ def iter_elongation_threshold_heliacal_events(
     if end_jd < start_jd or ipl not in PLANET_IDS:
         return
     if threshold_deg is None:
-        threshold_deg = arcus_visionis_deg(ipl)
+        threshold_deg = symbolic_heliacal_elongation_deg(ipl)
     if threshold_deg is None:
         return
     threshold_deg = float(threshold_deg)
@@ -2051,21 +1941,18 @@ def iter_elongation_threshold_heliacal_events(
             break
 
 
-SCHOCH_1927_PLANETARY_ARCUS_VISIONIS_DEG = {
-    astrology.SE_SATURN: {'MF': 13.0, 'EL': 10.3},
+# Planetary arcus visionis in degrees: the Sun's depression below the horizon
+# when the planet is on the horizon at first or last visibility.
+# Source: C. Schoch, in S. Langdon, J. K. Fotheringham and C. Schoch,
+# "The Venus Tablets of Ammizaduga", Oxford University Press, 1928, p. 103
+# (HathiTrust mdp.39015017647572, scan 115). Values as printed there.
+SCHOCH_1928_PLANETARY_ARCUS_VISIONIS_DEG = {
+    astrology.SE_SATURN: {'MF': 13.0, 'EL': 10.0},
     astrology.SE_JUPITER: {'MF': 9.0, 'EL': 7.5},
     astrology.SE_MARS: {'MF': 14.5, 'EL': 13.2},
-    astrology.SE_VENUS: {'MF': 5.8, 'ML': 5.5, 'EF': 5.8, 'EL': 5.2},
-    astrology.SE_MERCURY: {'MF': 13.0, 'ML': 9.5, 'EF': 10.2, 'EL': 11.0},
+    astrology.SE_VENUS: {'MF': 5.7, 'ML': 6.0, 'EF': 6.0, 'EL': 5.2},
+    astrology.SE_MERCURY: {'MF': 13.0, 'ML': 9.5, 'EF': 10.5, 'EL': 11.0},
 }
-HELIACAL_REFINEMENT_DAYS = 16
-
-
-def _local_day_anchors(chrt, center_jd, padding_days):
-    y0, m0, d0, calflag = _local_date_tuple(chrt, float(center_jd))
-    for offset in range(-int(padding_days), int(padding_days) + 1):
-        y, m, d = _ymd_plus_days_local(y0, m0, d0, offset, calflag)
-        yield _jd_ut_from_local_noon(chrt, y, m, d, calflag)
 
 
 def _horizon_event_on_local_day(chrt, jd_anchor_ut, ipl, event):
@@ -2086,7 +1973,7 @@ def _horizon_event_on_local_day(chrt, jd_anchor_ut, ipl, event):
             )
         except Exception:
             return None
-        if int(rflag) < 0:
+        if astrology.signed_swe_ret(rflag) < 0:
             return None
         event_jd = float(jdev)
         y, m, d, _ = _local_date_tuple(chrt, event_jd)
@@ -2115,38 +2002,359 @@ def _topocentric_true_altitude(jd_ut, ipl, lon, lat, alt_m):
     return float(xaz[1])
 
 
-def _transition_sample(samples, code):
-    first_visibility = code in ('MF', 'EF')
-    previous = None
-    for current in samples:
-        if current is None:
-            previous = None
-            continue
-        if previous is not None:
-            if first_visibility and not previous['visible'] and current['visible']:
-                return current
-            if not first_visibility and previous['visible'] and not current['visible']:
-                return previous
-        previous = current
+# --- Synodic-cycle search for the Arcus visionis and Astronomical finders ---
+#
+# Both finders evaluate a per-day visibility predicate on local civil days
+# inside one half of the planet's synodic cycle. A half runs from one
+# boundary to the next. For Mercury and Venus the boundaries are the inferior
+# and superior conjunctions with the Sun. The morning half runs from the
+# inferior to the superior conjunction and holds MF and ML. The evening half
+# runs from the superior to the inferior conjunction and holds EF and EL. For
+# Mars, Jupiter and Saturn the boundaries are the conjunction and the
+# opposition. The morning half runs from the conjunction to the opposition
+# and holds MF. The evening half runs from the opposition to the conjunction
+# and holds EL. Conjunctions and oppositions are geocentric, in ecliptic
+# longitude, from engine.synodic_cycle.
+#
+# The days of a half are the local dates from the date of its first boundary
+# to the date of its last boundary. MF and EF are the first visible day of
+# the half. ML and EL are the last visible day of the half. Visibility may
+# flicker inside a half (visible, invisible, visible). The first or last
+# visible day is the event all the same. A half without a visible day has no
+# event for that code. A half of Mercury or Venus without a first visibility
+# (MF, EF) has no last visibility (ML, EL) either. This matters in Arcus
+# visionis mode, where each code has its own value.
+#
+# The search steps from the conjunction side of each code through the days
+# of the half on a grid (see _day_grid_step). At the first visible grid day
+# it walks back day by day to the previous grid day, which was not visible,
+# and tests every day between the two. The event is the visible day nearest
+# the conjunction side among them. There is no bisection, because a
+# visibility model is not a threshold that changes one way. With a grid step
+# of 1 every day is tested and the search is exact. With a larger step a
+# visible run shorter than the step can be missed when it lies wholly
+# between two grid days that are not visible.
+#
+# The results of each half are cached per observer, planet, mode and half.
+# An event therefore does not depend on the searched range.
+
+# Grid step in local days for the Astronomical predicate, which costs one to
+# two milliseconds per day. Every planet is tested on every day, so the search is exact and no short visible run is missed.
+# The Arcus visionis predicate is tested on every day as well.
+HELIACAL_ASTRONOMICAL_GRID_STEP_DAYS = {
+    astrology.SE_MERCURY: 1,
+    astrology.SE_VENUS: 1,
+    astrology.SE_MARS: 1,
+    astrology.SE_JUPITER: 1,
+    astrology.SE_SATURN: 1,
+}
+# Conjunctions and oppositions are found per block of this many UT days.
+HELIACAL_BOUNDARY_BLOCK_DAYS = 128
+_BOUNDARY_EXTENSION_BLOCKS = 8
+HELIACAL_HALF_CYCLE_CACHE_MAX = 2048
+_HALF_MORNING = 'morning'
+_HALF_EVENING = 'evening'
+_INNER_HALF_CODES = {_HALF_MORNING: ('MF', 'ML'), _HALF_EVENING: ('EF', 'EL')}
+_OUTER_HALF_CODES = {_HALF_MORNING: ('MF',), _HALF_EVENING: ('EL',)}
+# A half never starts or ends more than this many days from its events.
+_HALF_EDGE_MARGIN_DAYS = 2.0
+
+
+@lru_cache(maxsize=1024)
+def _solar_boundaries_in_block(ipl, block):
+    """Sun conjunctions (and oppositions of outer planets) in one UT block.
+
+    Each item is (jd_ut, code) with a code of engine.synodic_cycle. The scan
+    grid starts on an integer JD, so two blocks bracket a root on the same
+    day pair and agree on it.
+    """
+    from engine import synodic_cycle
+    start = float(block) * HELIACAL_BOUNDARY_BLOCK_DAYS
+    end = start + HELIACAL_BOUNDARY_BLOCK_DAYS
+    found = []
+    for event in synodic_cycle._conjunction_events(0, int(ipl), start - 1.0, end + 1.0):
+        if start <= event.jd_ut < end:
+            found.append((float(event.jd_ut), str(event.code)))
+    found.sort()
+    return tuple(found)
+
+
+def _half_kind(ipl, first_code, last_code):
+    if ipl in (astrology.SE_MERCURY, astrology.SE_VENUS):
+        if (first_code, last_code) == ('inferior_conjunction', 'superior_conjunction'):
+            return _HALF_MORNING
+        if (first_code, last_code) == ('superior_conjunction', 'inferior_conjunction'):
+            return _HALF_EVENING
+        return None
+    if (first_code, last_code) == ('solar_conjunction', 'opposition'):
+        return _HALF_MORNING
+    if (first_code, last_code) == ('opposition', 'solar_conjunction'):
+        return _HALF_EVENING
     return None
 
 
-def _elongation_seed_events(chrt, ipl, start_jd, end_jd, code, threshold_deg):
-    return iter_elongation_threshold_heliacal_events(
-        chrt,
-        ipl,
-        float(start_jd) - HELIACAL_REFINEMENT_DAYS,
-        float(end_jd) + HELIACAL_REFINEMENT_DAYS,
-        codes=(code,),
-        threshold_deg=float(threshold_deg),
+def _solar_half_cycles(ipl, start_jd, end_jd):
+    """Halves of the synodic cycle whose events can lie in [start_jd, end_jd].
+
+    Each item is (first_jd, last_jd, kind), in time order.
+    """
+    ipl = int(ipl)
+    lo = float(start_jd) - _HALF_EDGE_MARGIN_DAYS
+    hi = float(end_jd) + _HALF_EDGE_MARGIN_DAYS
+    block_size = HELIACAL_BOUNDARY_BLOCK_DAYS
+    first_block = int(math.floor(lo / block_size))
+    last_block = int(math.floor(hi / block_size))
+    bounds = []
+    for block in range(first_block, last_block + 1):
+        bounds.extend(_solar_boundaries_in_block(ipl, block))
+    # Extend until one boundary lies on each side of the range. A half lasts
+    # at most about 430 days (Mars), so a few blocks are enough.
+    for _ in range(_BOUNDARY_EXTENSION_BLOCKS):
+        if bounds and bounds[0][0] <= lo:
+            break
+        first_block -= 1
+        bounds = list(_solar_boundaries_in_block(ipl, first_block)) + bounds
+    for _ in range(_BOUNDARY_EXTENSION_BLOCKS):
+        if bounds and bounds[-1][0] >= hi:
+            break
+        last_block += 1
+        bounds.extend(_solar_boundaries_in_block(ipl, last_block))
+    for (first_jd, first_code), (last_jd, last_code) in zip(bounds, bounds[1:]):
+        if last_jd < lo or first_jd > hi:
+            continue
+        kind = _half_kind(ipl, first_code, last_code)
+        if kind is not None:
+            yield (first_jd, last_jd, kind)
+
+
+class _HeliacalObserverChart:
+    """The place and zone fields of an observer key, as a chart-like object."""
+
+    __slots__ = ('place', 'time')
+
+    class _Place:
+        __slots__ = ('lon', 'lat', 'altitude')
+
+    class _Time:
+        __slots__ = ('cal', 'zt', 'zh', 'zm', 'plus', 'daylightsaving')
+
+    def __init__(self, key):
+        lon, lat, alt_m, cal, zt, zh, zm, plus, daylightsaving = key
+        self.place = self._Place()
+        self.place.lon, self.place.lat, self.place.altitude = lon, lat, alt_m
+        self.time = self._Time()
+        self.time.cal, self.time.zt, self.time.zh, self.time.zm = cal, zt, zh, zm
+        self.time.plus, self.time.daylightsaving = plus, daylightsaving
+
+
+def _heliacal_observer_key(chrt):
+    """Everything the Arcus and Astronomical predicates read from a chart."""
+    place = chrt.place
+    t = chrt.time
+    return (
+        float(getattr(place, 'lon', 0.0)),
+        float(getattr(place, 'lat', 0.0)),
+        float(getattr(place, 'altitude', 0.0)),
+        int(t.cal),
+        int(t.zt),
+        float(getattr(t, 'zh', 0.0) or 0.0),
+        float(getattr(t, 'zm', 0.0) or 0.0),
+        bool(getattr(t, 'plus', False)),
+        bool(getattr(t, 'daylightsaving', False)),
     )
 
 
+def _arcus_horizon_sample(chrt, anchor_jd, ipl, horizon_event):
+    """The planet's rise or set on one local day and the Sun's depression then.
+
+    Returns None when the planet has no such horizon event on that day.
+    """
+    lon = float(getattr(chrt.place, 'lon', 0.0))
+    lat = float(getattr(chrt.place, 'lat', 0.0))
+    alt_m = float(getattr(chrt.place, 'altitude', 0.0))
+    event_jd = _horizon_event_on_local_day(chrt, anchor_jd, ipl, horizon_event)
+    if event_jd is None:
+        return None
+    signed_elongation = _signed_elongation_deg(event_jd, ipl)
+    correct_side = signed_elongation < 0.0 if horizon_event == 'rise' else signed_elongation > 0.0
+    sun_altitude = _topocentric_true_altitude(event_jd, astrology.SE_SUN, lon, lat, alt_m)
+    return (float(event_jd), bool(correct_side), float(sun_altitude), float(signed_elongation))
+
+
+def _arcus_sample_visible(sample, threshold):
+    """Arcus visionis predicate of one day's horizon sample."""
+    if sample is None:
+        return False
+    _event_jd, correct_side, sun_altitude, _signed = sample
+    return bool(correct_side and sun_altitude < 0.0 and -sun_altitude >= float(threshold))
+
+
+def _observational_day_sight(chrt, anchor_jd, ipl, is_evening):
+    """Astronomical predicate of one local day, with the moments of sight.
+
+    Returns None when the body is not visible in that day's morning or
+    evening twilight. Otherwise (first_sight_jd, last_sight_jd), the UT times
+    of the first and the last visible sample of the twilight scan.
+    """
+    lon = float(getattr(chrt.place, 'lon', 0.0))
+    lat = float(getattr(chrt.place, 'lat', 0.0))
+    alt_m = float(getattr(chrt.place, 'altitude', 0.0))
+    _visible, _eps, _near, qualifies, first_sight, last_sight = _visible_window_scan_for_day(
+        chrt, anchor_jd, lon, lat, alt_m, ipl, is_evening=is_evening,
+    )
+    if not qualifies or first_sight is None:
+        return None
+    return (float(first_sight), float(last_sight))
+
+
+def _observational_day_visible(chrt, anchor_jd, ipl, is_evening):
+    """Astronomical predicate of one local day (qualifying twilight visibility)."""
+    return _observational_day_sight(chrt, anchor_jd, ipl, is_evening) is not None
+
+
+def _day_grid_step(mode, ipl):
+    if mode == PHASIS_MODE_ASTRONOMICAL:
+        return HELIACAL_ASTRONOMICAL_GRID_STEP_DAYS.get(int(ipl), 1)
+    return 1
+
+
+def _first_true_index(count, test, step):
+    """Smallest index in range(count) where test is true, searched on a grid.
+
+    Grid indices 0, step, 2 step and the last index are tested in order. At
+    the first true grid index the search walks back index by index to the
+    previous grid index and tests every index between the two. The result is
+    the smallest true index among them, so it is exact from the previous grid
+    index on. None when no grid index is true.
+    """
+    step = max(1, int(step))
+    previous = -1
+    index = 0
+    while count > 0:
+        index = min(index, count - 1)
+        if test(index):
+            first = index
+            for earlier in range(index - 1, previous, -1):
+                if test(earlier):
+                    first = earlier
+            return first
+        if index >= count - 1:
+            return None
+        previous = index
+        index += step
+    return None
+
+
+def _half_cycle_days(chrt, first_jd, last_jd):
+    """Local-noon UT anchors of the local dates from first_jd to last_jd."""
+    y, m, d, calflag = _local_date_tuple(chrt, float(first_jd))
+    y1, m1, d1, _ = _local_date_tuple(chrt, float(last_jd))
+    count = int(round(
+        astrology.swe_julday(y1, m1, d1, 12.0, calflag) - astrology.swe_julday(y, m, d, 12.0, calflag)
+    )) + 1
+    anchors = []
+    for offset in range(count):
+        yy, mm, dd = _ymd_plus_days_local(y, m, d, offset, calflag)
+        anchors.append(_jd_ut_from_local_noon(chrt, yy, mm, dd, calflag))
+    return anchors
+
+
+@lru_cache(maxsize=HELIACAL_HALF_CYCLE_CACHE_MAX)
+def _half_cycle_hits(observer_key, ipl, mode, first_jd, last_jd, kind):
+    """The event day of each code of one half-cycle, as a tuple of (code, hit).
+
+    For Arcus visionis a hit is the day's horizon sample (event_jd,
+    correct_side, sun_altitude, signed_elongation). For Astronomical it is
+    the moment of sight on the event day in UT: the first visible sample of
+    the twilight scan for MF and EF, the last visible sample for ML and EL.
+    A code without a visible day is absent.
+    """
+    chrt = _HeliacalObserverChart(observer_key)
+    inner = ipl in (astrology.SE_MERCURY, astrology.SE_VENUS)
+    codes = (_INNER_HALF_CODES if inner else _OUTER_HALF_CODES)[kind]
+    anchors = _half_cycle_days(chrt, first_jd, last_jd)
+    count = len(anchors)
+    step = _day_grid_step(mode, ipl)
+    is_evening = kind == _HALF_EVENING
+    samples = {}
+
+    if mode == PHASIS_MODE_ARCUS_VISIONIS:
+        thresholds = SCHOCH_1928_PLANETARY_ARCUS_VISIONIS_DEG[ipl]
+        horizon_event = 'set' if is_evening else 'rise'
+
+        def sample(day):
+            if day not in samples:
+                samples[day] = _arcus_horizon_sample(chrt, anchors[day], ipl, horizon_event)
+            return samples[day]
+
+        def visible_for(code):
+            threshold = thresholds[code]
+            return lambda day: _arcus_sample_visible(sample(day), threshold)
+
+        def hit_of(day, _code):
+            return sample(day)
+    else:
+        def sight(day):
+            if day not in samples:
+                samples[day] = _observational_day_sight(chrt, anchors[day], ipl, is_evening)
+            return samples[day]
+
+        def visible_for(_code):
+            return lambda day: sight(day) is not None
+
+        def hit_of(day, code):
+            first_sight, last_sight = sight(day)
+            return first_sight if code in ('MF', 'EF') else last_sight
+
+    hits = []
+    for code in codes:
+        test = visible_for(code)
+        if code in ('MF', 'EF'):
+            day = _first_true_index(count, test, step)
+        else:
+            reverse = _first_true_index(count, lambda index: test(count - 1 - index), step)
+            day = None if reverse is None else count - 1 - reverse
+        if day is not None:
+            hits.append((code, hit_of(day, code)))
+    # A last visibility belongs to an apparition that began with a first
+    # visibility. Schoch's Mercury values are 13.0 degrees for MF and 9.5
+    # for ML, so a morning apparition can pass the ML test on some days and
+    # the MF test on none. Such a half has no ML.
+    if len(codes) == 2 and hits and hits[0][0] != codes[0]:
+        return ()
+    return tuple(hits)
+
+
+def clear_heliacal_cycle_cache():
+    """Drop every cached half-cycle result of the Arcus and Astronomical finders."""
+    _half_cycle_hits.cache_clear()
+
+
+def heliacal_cycle_cache_info():
+    """lru_cache statistics of the half-cycle cache."""
+    return _half_cycle_hits.cache_info()
+
+
+def _iter_half_cycle_hits(chrt, ipl, mode, start_jd, end_jd, event_codes):
+    """Yield (code, hit) per code in event_codes order, by time within a code."""
+    observer_key = _heliacal_observer_key(chrt)
+    halves = tuple(_solar_half_cycles(ipl, start_jd, end_jd))
+    by_code = {}
+    for first_jd, last_jd, kind in halves:
+        for code, hit in _half_cycle_hits(observer_key, ipl, mode, first_jd, last_jd, kind):
+            by_code.setdefault(code, []).append(hit)
+    for code in event_codes:
+        for hit in by_code.get(code, ()):
+            yield code, hit
+
+
 def iter_arcus_visionis_heliacal_events(chrt, ipl, start_jd, end_jd, codes=None):
-    """Yield Schoch-1927 planetary arcus-visionis events for the chart place.
+    """Yield Schoch 1928 planetary arcus-visionis events for the chart place.
 
     Arcus visionis is the Sun's geometric depression when the planet is on its
     geometric horizon. It is deliberately distinct from ecliptic elongation.
+    Events come from the synodic half-cycles described above. The event time
+    is the planet's rise (MF, ML) or set (EF, EL) on the event day.
     """
     try:
         ipl = int(ipl)
@@ -2154,70 +2362,53 @@ def iter_arcus_visionis_heliacal_events(chrt, ipl, start_jd, end_jd, codes=None)
         end_jd = float(end_jd)
     except Exception:
         return
-    thresholds = SCHOCH_1927_PLANETARY_ARCUS_VISIONIS_DEG.get(ipl)
+    thresholds = SCHOCH_1928_PLANETARY_ARCUS_VISIONIS_DEG.get(ipl)
     if end_jd < start_jd or not thresholds:
         return
     allowed = set(swe_heliacal_event_codes_for_planet(ipl))
     event_codes = tuple(thresholds) if codes is None else tuple(code for code in codes if code in thresholds)
     event_codes = tuple(code for code in event_codes if code in allowed)
-    lon = float(getattr(chrt.place, 'lon', 0.0))
-    lat = float(getattr(chrt.place, 'lat', 0.0))
-    alt_m = float(getattr(chrt.place, 'altitude', 0.0))
+    if not event_codes:
+        return
     seen = set()
-
-    for code in event_codes:
-        threshold = float(thresholds[code])
-        horizon_event = 'rise' if code in ('MF', 'ML') else 'set'
-        for seed in _elongation_seed_events(chrt, ipl, start_jd, end_jd, code, threshold):
-            samples = []
-            for anchor_jd in _local_day_anchors(chrt, seed['event_jd'], HELIACAL_REFINEMENT_DAYS):
-                event_jd = _horizon_event_on_local_day(chrt, anchor_jd, ipl, horizon_event)
-                if event_jd is None:
-                    samples.append(None)
-                    continue
-                signed_elongation = _signed_elongation_deg(event_jd, ipl)
-                correct_side = signed_elongation < 0.0 if horizon_event == 'rise' else signed_elongation > 0.0
-                sun_altitude = _topocentric_true_altitude(
-                    event_jd, astrology.SE_SUN, lon, lat, alt_m,
-                )
-                arcus = -sun_altitude
-                samples.append({
-                    'event_jd': event_jd,
-                    'visible': bool(correct_side and sun_altitude < 0.0 and arcus >= threshold),
-                    'arcus': arcus,
-                    'signed_elongation': signed_elongation,
-                })
-            hit = _transition_sample(samples, code)
-            if hit is None or hit['event_jd'] < start_jd - 1e-9 or hit['event_jd'] > end_jd + 1e-9:
-                continue
-            key = (code, int(round(hit['event_jd'] * 86400.0)))
-            if key in seen:
-                continue
-            seen.add(key)
-            yield {
-                'planet': ipl,
-                'code': code,
-                'event_type': int(SWEP_HELIOCAL_EVENT_TYPES.get(code, 0)),
-                'event_jd': float(hit['event_jd']),
-                'optimum_jd': None,
-                'end_jd': None,
-                'duration_minutes': None,
-                'retflag': 0,
-                'serr': '',
-                'atmospheric_extinction': None,
-                'signed_elongation': float(hit['signed_elongation']),
-                'heliacal_arcus_visionis_deg': float(hit['arcus']),
-                'heliacal_threshold_deg': threshold,
-                'heliacal_arcus_source': 'schoch_1927',
-                'heliacal_method': HELIACAL_METHOD_ARCUS_VISIONIS,
-                'heliacal_method_label': mtexts.txts.get('Arcus visionis', 'Arcus visionis'),
-                'phasis_mode': PHASIS_MODE_ARCUS_VISIONIS,
-                'phasis_mode_label': phasis_mode_label(PHASIS_MODE_ARCUS_VISIONIS),
-            }
+    for code, hit in _iter_half_cycle_hits(chrt, ipl, PHASIS_MODE_ARCUS_VISIONIS, start_jd, end_jd, event_codes):
+        event_jd, _correct_side, sun_altitude, signed_elongation = hit
+        if event_jd < start_jd - 1e-9 or event_jd > end_jd + 1e-9:
+            continue
+        key = (code, int(round(event_jd * 86400.0)))
+        if key in seen:
+            continue
+        seen.add(key)
+        yield {
+            'planet': ipl,
+            'code': code,
+            'event_type': int(SWEP_HELIOCAL_EVENT_TYPES.get(code, 0)),
+            'event_jd': float(event_jd),
+            'optimum_jd': None,
+            'end_jd': None,
+            'duration_minutes': None,
+            'retflag': 0,
+            'serr': '',
+            'atmospheric_extinction': None,
+            'signed_elongation': float(signed_elongation),
+            'heliacal_arcus_visionis_deg': float(-sun_altitude),
+            'heliacal_threshold_deg': float(thresholds[code]),
+            'heliacal_arcus_source': 'schoch_1928',
+            'heliacal_method': HELIACAL_METHOD_ARCUS_VISIONIS,
+            'heliacal_method_label': mtexts.txts.get('Arcus visionis', 'Arcus visionis'),
+            'phasis_mode': PHASIS_MODE_ARCUS_VISIONIS,
+            'phasis_mode_label': phasis_mode_label(PHASIS_MODE_ARCUS_VISIONIS),
+        }
 
 
 def iter_observational_heliacal_events(chrt, ipl, start_jd, end_jd, codes=None):
-    """Yield date-level transitions from Aries's physical visibility model."""
+    """Yield the events of Aries's physical visibility model.
+
+    Events come from the synodic half-cycles described above. The event time
+    is the moment of sight on the event day: the first visible sample of the
+    morning or evening twilight scan for MF and EF, the last visible sample
+    for ML and EL. Samples are 4 minutes apart.
+    """
     try:
         ipl = int(ipl)
         start_jd = float(start_jd)
@@ -2228,45 +2419,512 @@ def iter_observational_heliacal_events(chrt, ipl, start_jd, end_jd, codes=None):
         return
     allowed = swe_heliacal_event_codes_for_planet(ipl)
     event_codes = allowed if codes is None else tuple(code for code in codes if code in allowed)
+    if not event_codes:
+        return
+    alt_m = float(getattr(chrt.place, 'altitude', 0.0))
+    seen = set()
+    for code, sight_jd in _iter_half_cycle_hits(chrt, ipl, PHASIS_MODE_ASTRONOMICAL, start_jd, end_jd, event_codes):
+        if sight_jd < start_jd - 1e-9 or sight_jd > end_jd + 1e-9:
+            continue
+        key = (code, int(round(sight_jd * 86400.0)))
+        if key in seen:
+            continue
+        seen.add(key)
+        yield {
+            'planet': ipl,
+            'code': code,
+            'event_type': int(SWEP_HELIOCAL_EVENT_TYPES.get(code, 0)),
+            'event_jd': float(sight_jd),
+            'optimum_jd': None,
+            'end_jd': None,
+            'duration_minutes': None,
+            'retflag': 0,
+            'serr': '',
+            'atmospheric_extinction': kV_from_altitude(alt_m),
+            'heliacal_method': HELIACAL_METHOD_ASTRONOMICAL,
+            'heliacal_method_label': mtexts.txts.get('Astronomical', 'Astronomical'),
+            'phasis_mode': PHASIS_MODE_ASTRONOMICAL,
+            'phasis_mode_label': phasis_mode_label(PHASIS_MODE_ASTRONOMICAL),
+        }
+
+
+# --- Fixed stars per phasis mode ---
+#
+# A fixed star has two heliacal events here: morning first (MF, heliacal
+# rising) and evening last (EL, heliacal setting). Each star year is anchored
+# on two crossings of the Sun in ecliptic longitude at the observer's
+# latitude. The co-rising degree is the ecliptic degree on the eastern
+# horizon at the moment the star rises. The co-setting degree is the ecliptic
+# degree on the western horizon at the moment the star sets. Both use the
+# star's position of date from the Swiss star catalogue (precession, proper
+# motion, nutation and aberration), the true obliquity of date, the
+# geometric horizon (altitude 0) and no refraction. The Hellenistic planet
+# finder reads no horizon at all, so there is no other convention to follow.
+# The Sun stands on the co-rising degree on the day the star rises with the
+# Sun (true cosmical rising). It stands on the co-setting degree on the day
+# the star sets with the Sun. A star that never rises or never sets at the
+# latitude has no such degree and no event in any mode.
+#
+# Hellenistic. MF is the instant the Sun stands 15 degrees of ecliptic
+# longitude past the co-rising degree. EL is the instant the Sun stands 15
+# degrees before the co-setting degree.
+#
+# Astronomical and Arcus visionis. MF is the first visible morning from the
+# local date of the true cosmical rising up to, not including, the local date
+# of the next one. EL is the last visible evening from the local date on
+# which the star sets with the Sun back to, not including, the local date of
+# the previous one. Every local day is tested (a daily grid). On the anchor
+# day the star is on the horizon with the Sun, so it is not visible there.
+# Each MF has its own anchor and each EL its own, so a star that is visible
+# in the morning and in the evening in the same weeks keeps one MF and one EL
+# per year.
+
+# Visual magnitude at and above which a catalogue entry carries no magnitude
+# (the Swiss catalogue writes 999.99, for example for the Galactic Center).
+FIXSTAR_MAGNITUDE_MISSING_MIN = 99.0
+# Mean tropical year in days, the step from one anchor to the next.
+FIXSTAR_TROPICAL_YEAR_DAYS = 365.2422
+# Mean daily motion of the Sun in ecliptic longitude, the slope of the
+# crossing iteration.
+_SUN_MEAN_MOTION_DEG_PER_DAY = 0.9856
+_FIXSTAR_CROSSING_TOLERANCE_DEG = 1e-7
+_FIXSTAR_HORIZON_RISE = 'rise'
+_FIXSTAR_HORIZON_SET = 'set'
+
+# Arcus visionis of fixed stars in degrees of the Sun's depression, by visual
+# magnitude, as rows (magnitude, EL "Lasts", MF "Firsts").
+# Source: K. Schoch, "The 'Arcus Visionis' of the Planets in the Babylonian
+# Observations", Monthly Notices of the Royal Astronomical Society 84 (1924),
+# Supplement, pp. 731-734, table on p. 734 (archive.org item
+# monthly-notices-of-the-royal-astronomical-society_1924_84_9, leaf n69).
+# Values as printed there. Schoch recommends them for places with a very
+# clear sky such as Babylon and Athens, for stars near the ecliptic, with the
+# azimuth difference A between star and Sun not greater than 25 degrees. His
+# definition (p. 731) is the depression of the Sun at the moment the body
+# rises (morning first) or sets (evening last), refraction ignored, as for
+# the planets. Values between two rows are interpolated linearly in
+# magnitude. The table has no row fainter than +3.0 or brighter than -3.0.
+SCHOCH_1924_STAR_ARCUS_VISIONIS_DEG = (
+    (-3.0, 5.8, 6.5),
+    (-2.0, 7.0, 8.0),
+    (-1.0, 8.5, 9.5),
+    (0.0, 9.5, 10.5),
+    (1.0, 10.5, 11.5),
+    (2.0, 12.5, 13.5),
+    (3.0, 15.0, 16.0),
+)
+# Stars fainter than this catalogue magnitude are unsupported in Arcus
+# visionis mode, because the table ends there.
+SCHOCH_1924_STAR_FAINTEST_MAGNITUDE = 3.0
+SCHOCH_1924_STAR_BRIGHTEST_MAGNITUDE = -3.0
+# Schoch's azimuth condition. An event with a larger azimuth difference
+# between star and Sun is still computed and carries a flag.
+SCHOCH_1924_STAR_AZIMUTH_LIMIT_DEG = 25.0
+
+_FIXSTAR_MAGNITUDES = {}
+
+
+def fixstar_catalogue_magnitude(code):
+    """The star's visual magnitude from the Swiss catalogue, or None when unknown."""
+    code = str(code or '').strip().lstrip(',')
+    if not code:
+        return None
+    if code in _FIXSTAR_MAGNITUDES:
+        return _FIXSTAR_MAGNITUDES[code]
+    try:
+        ret, _name, mag, _serr = astrology.swe_fixstar_mag(',' + code)
+    except Exception:
+        return None
+    if astrology.signed_swe_ret(ret) is None or astrology.signed_swe_ret(ret) < 0:
+        return None
+    if isinstance(mag, (tuple, list)):
+        mag = mag[0] if mag else None
+    try:
+        mag = float(mag)
+    except Exception:
+        return None
+    # Only successful lookups are kept, so a call before the ephemeris path
+    # is set does not stick.
+    _FIXSTAR_MAGNITUDES[code] = mag
+    return mag
+
+
+def schoch_1924_star_arcus_visionis_deg(magnitude, code):
+    """Interpolated Schoch 1924 arcus visionis for a star magnitude and MF or EL, or None."""
+    if magnitude is None:
+        return None
+    magnitude = float(magnitude)
+    if magnitude > SCHOCH_1924_STAR_FAINTEST_MAGNITUDE or magnitude < SCHOCH_1924_STAR_BRIGHTEST_MAGNITUDE:
+        return None
+    column = 1 if code == 'EL' else 2 if code == 'MF' else None
+    if column is None:
+        return None
+    rows = SCHOCH_1924_STAR_ARCUS_VISIONIS_DEG
+    for lower, upper in zip(rows, rows[1:]):
+        if lower[0] <= magnitude <= upper[0]:
+            fraction = (magnitude - lower[0]) / (upper[0] - lower[0])
+            return float(lower[column] + fraction * (upper[column] - lower[column]))
+    return None
+
+
+def fixstar_heliacal_capability(code, mode):
+    """'supported' or 'unsupported(reason)' for a fixed star's heliacal events in a mode."""
+    mode = _normalize_phasis_mode(mode)
+    magnitude = fixstar_catalogue_magnitude(code)
+    if magnitude is None:
+        return 'unsupported(unknown_fixed_star)'
+    if mode == PHASIS_MODE_SIMPLE_SWEP:
+        return 'supported'
+    if magnitude >= FIXSTAR_MAGNITUDE_MISSING_MIN:
+        return 'unsupported(no_catalogue_magnitude)'
+    if mode == PHASIS_MODE_ARCUS_VISIONIS:
+        if magnitude > SCHOCH_1924_STAR_FAINTEST_MAGNITUDE:
+            return 'unsupported(fainter_than_schoch_1924_table)'
+        if magnitude < SCHOCH_1924_STAR_BRIGHTEST_MAGNITUDE:
+            return 'unsupported(brighter_than_schoch_1924_table)'
+    return 'supported'
+
+
+def _true_obliquity_deg(jd_ut):
+    _ret, nut, _serr = swe_calc_ut_ex(float(jd_ut), astrology.SE_ECL_NUT, astrology.SEFLG_SWIEPH)
+    return float(nut[0])
+
+
+def _ecliptic_longitude_on_east_horizon(armc_deg, lat_deg, eps_deg):
+    """The ecliptic longitude rising in the east for a sidereal angle (ARMC)."""
+    theta = math.radians(armc_deg)
+    phi = math.radians(lat_deg)
+    eps = math.radians(eps_deg)
+    lon = math.degrees(math.atan2(
+        math.cos(theta),
+        -(math.sin(theta) * math.cos(eps) + math.tan(phi) * math.sin(eps)),
+    ))
+    return lon % 360.0
+
+
+def fixstar_horizon_longitude(jd_ut, star_code, lat_deg, horizon):
+    """The star's co-rising (horizon 'rise') or co-setting ('set') ecliptic degree.
+
+    None when the star is unknown or never rises or never sets at the latitude.
+    """
+    equ = _fixstar_equatorial(jd_ut, star_code)
+    if equ is None:
+        return None
+    ra_deg, dec_deg = equ
+    if abs(float(lat_deg)) >= 90.0:
+        return None
+    cos_h0 = -math.tan(math.radians(lat_deg)) * math.tan(math.radians(dec_deg))
+    if cos_h0 <= -1.0 or cos_h0 >= 1.0:
+        return None
+    semi_arc = math.degrees(math.acos(cos_h0))
+    eps = _true_obliquity_deg(jd_ut)
+    if horizon == _FIXSTAR_HORIZON_RISE:
+        return _ecliptic_longitude_on_east_horizon(ra_deg - semi_arc, lat_deg, eps)
+    rising = _ecliptic_longitude_on_east_horizon(ra_deg + semi_arc, lat_deg, eps)
+    return (rising + 180.0) % 360.0
+
+
+def _sun_offset_from_horizon_degree(jd_ut, star_code, lat_deg, horizon, offset_deg):
+    """Signed Sun longitude minus (horizon degree plus offset), in (-180, 180]."""
+    degree = fixstar_horizon_longitude(jd_ut, star_code, lat_deg, horizon)
+    if degree is None:
+        return None
+    sun_lon = ecl_coords(float(jd_ut), astrology.SE_SUN)[0]
+    return ((sun_lon - degree - offset_deg + 180.0) % 360.0) - 180.0
+
+
+def _fixstar_sun_crossing_near(jd_guess, star_code, lat_deg, horizon, offset_deg):
+    """The Sun's crossing of the horizon degree plus offset nearest jd_guess, or None.
+
+    The iteration steps by the signed longitude difference over the Sun's
+    mean motion. The Sun's true motion differs from the mean by less than 4
+    percent, so each step cuts the error by a factor of 25 or more.
+    """
+    jd = float(jd_guess)
+    for _ in range(20):
+        diff = _sun_offset_from_horizon_degree(jd, star_code, lat_deg, horizon, offset_deg)
+        if diff is None:
+            return None
+        if abs(diff) < _FIXSTAR_CROSSING_TOLERANCE_DEG:
+            return jd
+        jd -= diff / _SUN_MEAN_MOTION_DEG_PER_DAY
+    return jd
+
+
+def fixstar_sun_crossings(star_code, lat_deg, horizon, offset_deg, start_jd, end_jd):
+    """The Sun's crossings of a star's horizon degree plus offset in [start_jd, end_jd).
+
+    The first crossing is found from start_jd and each later one from the
+    previous one plus a tropical year, so the same start gives the same
+    crossings.
+    """
+    start_jd = float(start_jd)
+    end_jd = float(end_jd)
+    diff = _sun_offset_from_horizon_degree(start_jd, star_code, lat_deg, horizon, offset_deg)
+    if diff is None:
+        return ()
+    guess = start_jd + ((-diff) % 360.0) / _SUN_MEAN_MOTION_DEG_PER_DAY
+    found = []
+    crossing = _fixstar_sun_crossing_near(guess, star_code, lat_deg, horizon, offset_deg)
+    if crossing is not None and crossing < start_jd:
+        crossing = _fixstar_sun_crossing_near(
+            crossing + FIXSTAR_TROPICAL_YEAR_DAYS, star_code, lat_deg, horizon, offset_deg,
+        )
+    while crossing is not None and crossing < end_jd:
+        if crossing >= start_jd:
+            found.append(float(crossing))
+        crossing = _fixstar_sun_crossing_near(
+            crossing + FIXSTAR_TROPICAL_YEAR_DAYS, star_code, lat_deg, horizon, offset_deg,
+        )
+    return tuple(found)
+
+
+def _fixstar_event_base(star_code, code, event_jd, method, label, mode):
+    return {
+        'fixstar_code': star_code,
+        'code': code,
+        'event_type': int(SWEP_HELIOCAL_EVENT_TYPES.get(code, 0)),
+        'event_jd': float(event_jd),
+        'optimum_jd': None,
+        'end_jd': None,
+        'duration_minutes': None,
+        'retflag': 0,
+        'serr': '',
+        'atmospheric_extinction': None,
+        'heliacal_method': method,
+        'heliacal_method_label': mtexts.txts.get(label, label),
+        'phasis_mode': mode,
+        'phasis_mode_label': phasis_mode_label(mode),
+    }
+
+
+def _fixstar_horizon_for_code(code):
+    return _FIXSTAR_HORIZON_RISE if code == 'MF' else _FIXSTAR_HORIZON_SET
+
+
+def fixstar_hellenistic_events(star_code, lat_deg, code, start_jd, end_jd):
+    """Hellenistic MF or EL events of a star with event_jd in [start_jd, end_jd)."""
+    if code not in ('MF', 'EL'):
+        return []
+    horizon = _fixstar_horizon_for_code(code)
+    offset = PHASIS_CLASSICAL_ELONGATION_DEG if code == 'MF' else -PHASIS_CLASSICAL_ELONGATION_DEG
+    events = []
+    for jd in fixstar_sun_crossings(star_code, lat_deg, horizon, offset, start_jd, end_jd):
+        event = _fixstar_event_base(
+            star_code, code, jd,
+            HELIACAL_METHOD_HELLENISTIC, 'Hellenistic 15 degrees', PHASIS_MODE_HELLENISTIC,
+        )
+        event['heliacal_threshold_deg'] = float(PHASIS_CLASSICAL_ELONGATION_DEG)
+        event['heliacal_horizon_longitude'] = fixstar_horizon_longitude(jd, star_code, lat_deg, horizon)
+        events.append(event)
+    return events
+
+
+def _local_day_anchor(chrt, y, m, d, offset, calflag):
+    yy, mm, dd = _ymd_plus_days_local(y, m, d, offset, calflag)
+    return _jd_ut_from_local_noon(chrt, yy, mm, dd, calflag)
+
+
+def _local_day_count(chrt, first_jd, last_jd):
+    """Local dates of last_jd minus first_jd, in whole days."""
+    y, m, d, calflag = _local_date_tuple(chrt, float(first_jd))
+    y1, m1, d1, _ = _local_date_tuple(chrt, float(last_jd))
+    return int(round(
+        astrology.swe_julday(y1, m1, d1, 12.0, calflag) - astrology.swe_julday(y, m, d, 12.0, calflag)
+    ))
+
+
+# Sidereal angle per UT day in degrees.
+_SIDEREAL_DEG_PER_DAY = 360.98564736629
+_SIDEREAL_DAY_DAYS = 360.0 / _SIDEREAL_DEG_PER_DAY
+
+
+def _fixstar_hour_angle_event(jd_guess, star_code, lon_deg, lat_deg, event):
+    """The star's geometric rise or set nearest jd_guess, or None.
+
+    The star is on the true horizon (altitude 0, no refraction) when its
+    hour angle is minus (rise) or plus (set) its semi-diurnal arc. The
+    iteration recomputes the position of date and the apparent sidereal time.
+    Swiss swe_rise_trans is not used for stars, because the extension passes
+    the star name buffer to Swiss, which writes the full star name into it.
+    """
+    jd = float(jd_guess)
+    for _ in range(6):
+        equ = _fixstar_equatorial(jd, star_code)
+        if equ is None:
+            return None
+        ra_deg, dec_deg = equ
+        cos_h0 = -math.tan(math.radians(lat_deg)) * math.tan(math.radians(dec_deg))
+        if cos_h0 <= -1.0 or cos_h0 >= 1.0:
+            return None
+        semi_arc = math.degrees(math.acos(cos_h0))
+        target = -semi_arc if event == 'rise' else semi_arc
+        hour_angle = float(astrology.swe_sidtime(jd)) * 15.0 + float(lon_deg) - ra_deg
+        diff = ((target - hour_angle + 180.0) % 360.0) - 180.0
+        step = diff / _SIDEREAL_DEG_PER_DAY
+        jd += step
+        if abs(step) < 0.1 / 86400.0:
+            return jd
+    return jd
+
+
+def _fixstar_horizon_event_on_local_day(chrt, jd_anchor_ut, star_code, event):
+    """The star's geometric rise or set belonging to one local civil day, or None."""
+    lon = float(getattr(chrt.place, 'lon', 0.0))
+    lat = float(getattr(chrt.place, 'lat', 0.0))
+    y0, m0, d0, _calflag = _local_date_tuple(chrt, float(jd_anchor_ut))
+    found = []
+    for shift in (-1, 0, 1):
+        event_jd = _fixstar_hour_angle_event(
+            float(jd_anchor_ut) + shift * _SIDEREAL_DAY_DAYS, star_code, lon, lat, event,
+        )
+        if event_jd is None:
+            return None
+        y, m, d, _ = _local_date_tuple(chrt, event_jd)
+        if (y, m, d) == (y0, m0, d0) and all(abs(event_jd - other) > 0.01 for other in found):
+            found.append(event_jd)
+    # A sidereal day is shorter than a solar day, so a local day holds one
+    # rise or set, or rarely two. The first one is taken, as for planets.
+    return min(found) if found else None
+
+
+def _fixstar_arcus_sample(chrt, anchor_jd, star, horizon_event):
+    """The star's rise or set on one local day with the Sun's altitude and azimuth then."""
     lon = float(getattr(chrt.place, 'lon', 0.0))
     lat = float(getattr(chrt.place, 'lat', 0.0))
     alt_m = float(getattr(chrt.place, 'altitude', 0.0))
-    seed_threshold = float(SYMBOLIC_HELIACAL_EPS.get(ipl, 10.0))
-    seen = set()
+    event_jd = _fixstar_horizon_event_on_local_day(chrt, anchor_jd, star.code, horizon_event)
+    if event_jd is None:
+        return None
+    sun_equ = _topocentric_planet_equatorial(event_jd, astrology.SE_SUN, lon, lat, alt_m)
+    if sun_equ is None:
+        return None
+    sun_az, sun_alt = _true_altaz_from_equatorial(event_jd, sun_equ[0], sun_equ[1], lon, lat, alt_m)
+    return (float(event_jd), float(sun_alt), float(sun_az))
 
-    for code in event_codes:
-        is_evening = code in ('EF', 'EL')
-        for seed in _elongation_seed_events(chrt, ipl, start_jd, end_jd, code, seed_threshold):
-            samples = []
-            for anchor_jd in _local_day_anchors(chrt, seed['event_jd'], HELIACAL_REFINEMENT_DAYS):
-                _visible, _eps, _near, qualifies = visible_window_for_day(
-                    chrt, anchor_jd, lon, lat, alt_m, ipl, is_evening=is_evening,
+
+def _fixstar_arcus_visible(sample, threshold, horizon_event):
+    """Arcus visionis predicate of a star on one day.
+
+    The Sun stands below the horizon, its depression reaches the threshold,
+    and it stands east of the meridian at a rise (morning) or west of it at a
+    set (evening).
+    """
+    if sample is None:
+        return False
+    _event_jd, sun_alt, sun_az = sample
+    if horizon_event == 'rise':
+        side_ok = 180.0 < sun_az < 360.0
+    else:
+        side_ok = 0.0 < sun_az < 180.0
+    return bool(side_ok and sun_alt < 0.0 and -sun_alt >= float(threshold))
+
+
+def fixstar_visibility_day_test(chrt, star, mode, code):
+    """The per-day predicate of a star for one code, as a function of a local-noon anchor."""
+    if mode == PHASIS_MODE_ARCUS_VISIONIS:
+        threshold = schoch_1924_star_arcus_visionis_deg(star.magnitude, code)
+        horizon_event = 'rise' if code == 'MF' else 'set'
+
+        def test(anchor_jd):
+            sample = _fixstar_arcus_sample(chrt, anchor_jd, star, horizon_event)
+            return _fixstar_arcus_visible(sample, threshold, horizon_event), sample
+        return test
+
+    is_evening = code == 'EL'
+
+    def test(anchor_jd):
+        sight = _observational_day_sight(chrt, anchor_jd, star, is_evening)
+        return sight is not None, sight
+    return test
+
+
+def fixstar_visibility_hit(chrt, star, mode, code, anchor_jd, bound_jd):
+    """The event day of one star year for MF or EL, as (local-noon anchor, sample) or None.
+
+    The sample is the Arcus visionis horizon sample, or in Astronomical mode
+    the day's (first_sight_jd, last_sight_jd).
+
+    MF: the first visible local day from the date of anchor_jd forward to the
+    date before bound_jd. EL: the last visible local day from the date of
+    anchor_jd back to the date after bound_jd. Every day is tested.
+    """
+    test = fixstar_visibility_day_test(chrt, star, mode, code)
+    y, m, d, calflag = _local_date_tuple(chrt, float(anchor_jd))
+    count = abs(_local_day_count(chrt, anchor_jd, bound_jd))
+    direction = 1 if code == 'MF' else -1
+    for index in range(count):
+        day_anchor = _local_day_anchor(chrt, y, m, d, direction * index, calflag)
+        visible, sample = test(day_anchor)
+        if visible:
+            return day_anchor, sample
+    return None
+
+
+def fixstar_visibility_events(observer_key, star_code, mode, code, start_jd, end_jd):
+    """Astronomical or Arcus visionis events of a star whose anchor lies in [start_jd, end_jd).
+
+    The anchor of MF is the true cosmical rising, the anchor of EL the day
+    the star sets with the Sun. The returned events can lie outside the
+    anchor range: MF up to a year after its anchor, EL up to a year before.
+    """
+    if code not in ('MF', 'EL'):
+        return []
+    mode = _normalize_phasis_mode(mode)
+    if fixstar_heliacal_capability(star_code, mode) != 'supported':
+        return []
+    magnitude = fixstar_catalogue_magnitude(star_code)
+    star = FixstarVisibilityBody(star_code, magnitude)
+    chrt = _HeliacalObserverChart(observer_key)
+    lat = float(observer_key[1])
+    alt_m = float(observer_key[2])
+    horizon = _fixstar_horizon_for_code(code)
+    year = FIXSTAR_TROPICAL_YEAR_DAYS
+    events = []
+    for anchor in fixstar_sun_crossings(star_code, lat, horizon, 0.0, start_jd, end_jd):
+        bound = _fixstar_sun_crossing_near(
+            anchor + (year if code == 'MF' else -year), star_code, lat, horizon, 0.0,
+        )
+        if bound is None:
+            continue
+        hit = fixstar_visibility_hit(chrt, star, mode, code, anchor, bound)
+        if hit is None:
+            continue
+        day_anchor, sample = hit
+        if mode == PHASIS_MODE_ARCUS_VISIONIS:
+            event_jd, sun_alt, sun_az = sample
+            event = _fixstar_event_base(
+                star_code, code, event_jd,
+                HELIACAL_METHOD_ARCUS_VISIONIS, 'Arcus visionis', PHASIS_MODE_ARCUS_VISIONIS,
+            )
+            star_equ = _fixstar_equatorial(event_jd, star_code)
+            azimuth_difference = None
+            if star_equ is not None:
+                star_az, _star_alt = _true_altaz_from_equatorial(
+                    event_jd, star_equ[0], star_equ[1], chrt.place.lon, chrt.place.lat, alt_m,
                 )
-                samples.append({'event_jd': float(anchor_jd), 'visible': bool(qualifies)})
-            hit = _transition_sample(samples, code)
-            if hit is None or hit['event_jd'] < start_jd - 1e-9 or hit['event_jd'] > end_jd + 1e-9:
-                continue
-            key = (code, int(round(hit['event_jd'])))
-            if key in seen:
-                continue
-            seen.add(key)
-            yield {
-                'planet': ipl,
-                'code': code,
-                'event_type': int(SWEP_HELIOCAL_EVENT_TYPES.get(code, 0)),
-                'event_jd': float(hit['event_jd']),
-                'optimum_jd': None,
-                'end_jd': None,
-                'duration_minutes': None,
-                'retflag': 0,
-                'serr': '',
-                'atmospheric_extinction': kV_from_altitude(alt_m),
-                'date_only': True,
-                'heliacal_method': HELIACAL_METHOD_ASTRONOMICAL,
-                'heliacal_method_label': mtexts.txts.get('Astronomical', 'Astronomical'),
-                'phasis_mode': PHASIS_MODE_ASTRONOMICAL,
-                'phasis_mode_label': phasis_mode_label(PHASIS_MODE_ASTRONOMICAL),
-            }
+                azimuth_difference = abs(((star_az - sun_az + 180.0) % 360.0) - 180.0)
+            event['heliacal_arcus_visionis_deg'] = float(-sun_alt)
+            event['heliacal_threshold_deg'] = float(schoch_1924_star_arcus_visionis_deg(magnitude, code))
+            event['heliacal_arcus_source'] = 'schoch_1924'
+            event['heliacal_star_magnitude'] = float(magnitude)
+            event['heliacal_arcus_azimuth_difference_deg'] = azimuth_difference
+            event['heliacal_arcus_azimuth_beyond_limit'] = bool(
+                azimuth_difference is not None and azimuth_difference > SCHOCH_1924_STAR_AZIMUTH_LIMIT_DEG
+            )
+        else:
+            # The moment of sight: first sight at dawn for MF, last sight
+            # at dusk for EL.
+            first_sight, last_sight = sample
+            event = _fixstar_event_base(
+                star_code, code, first_sight if code == 'MF' else last_sight,
+                HELIACAL_METHOD_ASTRONOMICAL, 'Astronomical', PHASIS_MODE_ASTRONOMICAL,
+            )
+            event['atmospheric_extinction'] = kV_from_altitude(alt_m)
+            event['heliacal_star_magnitude'] = float(magnitude)
+        event['heliacal_star_anchor_jd'] = float(anchor)
+        events.append(event)
+    return events
 
 
 def iter_heliacal_planet_events(chrt, ipl, start_jd, end_jd, codes=None, mode=PHASIS_MODE_ASTRONOMICAL):
@@ -2281,7 +2939,7 @@ def iter_heliacal_planet_events(chrt, ipl, start_jd, end_jd, codes=None, mode=PH
             codes=codes,
             threshold_deg=PHASIS_CLASSICAL_ELONGATION_DEG,
             method=HELIACAL_METHOD_HELLENISTIC,
-            method_label='Hellenistic 15 deg elongation',
+            method_label='Hellenistic 15 degrees',
             mode=mode,
         )
         return
@@ -2293,377 +2951,3 @@ def iter_heliacal_planet_events(chrt, ipl, start_jd, end_jd, codes=None, mode=PH
         return
     for event in iter_swe_heliacal_events(chrt, ipl, start_jd, end_jd, codes=codes):
         yield _with_heliacal_method(event, HELIACAL_METHOD_SWISS, 'Swiss Ephemeris', mode=mode)
-
-def _visibility_flags_around_classical(chart, days_window=7):
-    jd0 = chart.time.jd
-    lon, lat, alt_m = chart.place.lon, chart.place.lat, float(chart.place.altitude)
-    out = {}
-    scan_w = int(days_window)
-    _tup = _local_date_tuple(chart, jd0)
-    if _tup is None:
-        calflag0 = astrology.SE_GREG_CAL
-        y0, m0, d0, _ = astrology.swe_revjul(jd0 + _local_offset_days(chart, jd0), calflag0)
-    else:
-        y0, m0, d0, calflag0 = _tup
-
-    for ipl in PLANET_IDS:
-        vis_e, vis_m = {}, {}
-        eps_e, eps_m = {}, {}
-        near_e, near_m = {}, {}
-        elong_by_day = {}
-
-        for dd in range(-scan_w, scan_w + 1):
-            y_d, m_d, d_d = _ymd_plus_days_local(y0, m0, d0, dd, calflag0)
-            jd_anchor_ut = _jd_ut_from_local_noon(chart, y_d, m_d, d_d, calflag0)
-            elong = _signed_elongation_deg(jd_anchor_ut, ipl)
-            elong_by_day[dd] = elong
-            visible = abs(elong) >= PHASIS_CLASSICAL_ELONGATION_DEG
-            # West of the Sun => morning object. East of the Sun => evening object.
-            vis_m[dd] = visible and elong < 0.0
-            vis_e[dd] = visible and elong > 0.0
-            eps_e[dd] = abs(elong)
-            eps_m[dd] = abs(elong)
-            near_e[dd] = visible
-            near_m[dd] = visible
-
-        EF = _classical_crossing_offset(elong_by_day, PHASIS_CLASSICAL_ELONGATION_DEG, want_rising=True)
-        EL = _classical_crossing_offset(elong_by_day, PHASIS_CLASSICAL_ELONGATION_DEG, want_rising=False)
-        MF = _classical_crossing_offset(elong_by_day, -PHASIS_CLASSICAL_ELONGATION_DEG, want_rising=False)
-        ML = _classical_crossing_offset(elong_by_day, -PHASIS_CLASSICAL_ELONGATION_DEG, want_rising=True)
-        if is_outer(ipl):
-            EF = None
-            ML = None
-
-        has_qual_today = bool(vis_e.get(0, False) or vis_m.get(0, False))
-        out[ipl] = {
-            'combust': has_qual_today,
-            'vis_evening': vis_e, 'vis_morning': vis_m,
-            'qual_evening': vis_e, 'qual_morning': vis_m,
-            'eps_evening': eps_e,  'eps_morning':  eps_m,
-            'near_evening': near_e,'near_morning': near_m,
-            'EF': EF, 'EL': EL, 'MF': MF, 'ML': ML,
-            'AE': kV_from_altitude(alt_m),
-        }
-    return out
-
-def _visibility_flags_around_observational(chart, days_window=7):
-    jd0 = chart.time.jd
-    lon, lat, alt_m = chart.place.lon, chart.place.lat, float(chart.place.altitude)
-    astrology.swe_set_topo(lon, lat, _alt_eff_geom(alt_m))
-
-    # dd=0 기준 로컬 민일(차트 입력 Y/M/D)과 캘린더 플래그
-    _tup = _local_date_tuple(chart, jd0)
-    if _tup is None:
-        # 폴백: 로컬 오프셋을 적용해 (UT→로컬) 변환 후 Gregorian으로 처리
-        calflag0 = astrology.SE_GREG_CAL
-        y0, m0, d0, _ = astrology.swe_revjul(jd0 + _local_offset_days(chart, jd0), calflag0)
-    else:
-        y0, m0, d0, calflag0 = _tup
-
-    out = {}
-    # Legacy observational engine keeps a slightly wider internal scan so the
-    # first/last transition logic has enough context even when the visible
-    # window is only 7 days.
-    scan_w = max(int(days_window), 10)
-    offsets = list(range(-scan_w, scan_w + 1))
-    for ipl in PLANET_IDS:
-        out[ipl] = _observational_row_for_offsets(
-            chart, ipl, offsets,
-            y0=y0, m0=m0, d0=d0, calflag0=calflag0,
-            lon=lon, lat=lat, alt_m=alt_m,
-        )
-    return out
-
-def _build_phasis_row_from_sequences(ipl, qual_e, qual_m, near_e, near_m, eps_e, eps_m, alt_m, return_diag=False):
-    def _deps_per_day(eps_seq, day):
-        has_prev = (day - 1) in eps_seq
-        has_next = (day + 1) in eps_seq
-        if has_prev and has_next:
-            return 0.5 * (eps_seq[day + 1] - eps_seq[day - 1])
-        if has_prev:
-            return eps_seq[day] - eps_seq[day - 1]
-        if has_next:
-            return eps_seq[day + 1] - eps_seq[day]
-        return 0.0
-
-    def _near_ok(near_seq, day):
-        return any(near_seq.get(k, False) for k in (day - 1, day, day + 1))
-
-    def _fallback_eps_transition(eps_seq, near_seq, is_first, ipl):
-        threshold = SYMBOLIC_HELIACAL_EPS.get(ipl, 10.0)
-        offs = sorted(eps_seq.keys())
-        prev_ok = None
-        prev_day = None
-        for day in offs:
-            eps = eps_seq.get(day, 999.0)
-            ok = bool(_near_ok(near_seq, day)) and (eps is not None) and (float(eps) < 999.0) and (float(eps) >= threshold)
-            deriv = _deps_per_day(eps_seq, day)
-            if is_first:
-                if prev_ok is False and ok and deriv >= 0.0:
-                    return day
-            else:
-                if prev_ok is True and (not ok):
-                    return prev_day
-            prev_ok = ok
-            prev_day = day
-        return None
-
-    def find_first_last_dir(qual_seq, near_seq, eps_seq, ipl):
-        offs = sorted(qual_seq.keys())
-        First = Last = None
-        first_direct = False
-        last_direct = False
-        prev = qual_seq[offs[0]]
-        for i in range(1, len(offs)):
-            cur = qual_seq[offs[i]]
-            if (not prev) and cur and First is None:
-                First = offs[i]
-                first_direct = True
-            if prev and (not cur):
-                Last = offs[i - 1]
-                last_direct = True
-            prev = cur
-        if First is None:
-            First = _fallback_eps_transition(eps_seq, near_seq, True, ipl)
-        if Last is None:
-            Last = _fallback_eps_transition(eps_seq, near_seq, False, ipl)
-        return First, Last, first_direct, last_direct
-
-    vis_e = dict(qual_e)
-    vis_m = dict(qual_m)
-    EF, EL, ef_first_direct, ef_last_direct = find_first_last_dir(qual_e, near_e, eps_e, ipl)
-    MF, ML, mf_first_direct, mf_last_direct = find_first_last_dir(qual_m, near_m, eps_m, ipl)
-    if is_outer(ipl):
-        EF = None
-        ML = None
-
-    def _contains_open(a, b, x=0):
-        if a is None or b is None:
-            return False
-        if a == b:
-            return False
-        return (a < x < b) if a < b else (b < x < a)
-
-    if is_outer(ipl):
-        combust_today = _contains_open(EL, MF)
-    else:
-        combust_today = _contains_open(EL, MF) or _contains_open(ML, EF)
-
-    row = {
-        'combust': combust_today,
-        'vis_evening': vis_e, 'vis_morning': vis_m,
-        'qual_evening': qual_e, 'qual_morning': qual_m,
-        'eps_evening': eps_e,  'eps_morning':  eps_m,
-        'near_evening': near_e,'near_morning': near_m,
-        'EF': EF, 'EL': EL, 'MF': MF, 'ML': ML,
-        'AE': kV_from_altitude(alt_m),
-    }
-    if not return_diag:
-        return row
-    direct_flags = {
-        'EF': ef_first_direct,
-        'EL': ef_last_direct,
-        'MF': mf_first_direct,
-        'ML': mf_last_direct,
-    }
-    needed_codes = ('EL', 'MF') if is_outer(ipl) else ('EF', 'EL', 'MF', 'ML')
-    needs_expand = False
-    if qual_e or qual_m:
-        offs = sorted(set(list(qual_e.keys()) + list(qual_m.keys())))
-        lo = min(offs)
-        hi = max(offs)
-    else:
-        lo = hi = 0
-    for code in needed_codes:
-        val = row.get(code)
-        if val is not None and (not direct_flags.get(code, False) or val == lo or val == hi):
-            needs_expand = True
-            break
-    diag = {
-        'needs_expand': needs_expand,
-        'has_signal': bool(any(qual_e.values()) or any(qual_m.values())),
-        'has_near': bool(any(near_e.values()) or any(near_m.values())),
-        'min_eps': min(
-            [float(v) for v in list(eps_e.values()) + list(eps_m.values()) if v is not None and float(v) < 998.0]
-            or [999.0]
-        ),
-    }
-    return row, diag
-
-def _observational_row_for_offsets(chart, ipl, offsets, y0, m0, d0, calflag0, lon, lat, alt_m, return_diag=False):
-    vis_e, vis_m = {}, {}
-    qual_e, qual_m = {}, {}
-    eps_e, eps_m = {}, {}
-    near_e, near_m = {}, {}
-
-    for dd in offsets:
-        y_d, m_d, d_d = _ymd_plus_days_local(y0, m0, d0, int(dd), calflag0)
-        jd_anchor_ut = _jd_ut_from_local_noon(chart, y_d, m_d, d_d, calflag0)
-
-        ve, ee, ne, qe = visible_window_for_day(chart, jd_anchor_ut, lon, lat, alt_m, ipl, is_evening=True)
-        vm, em, nm, qm = visible_window_for_day(chart, jd_anchor_ut, lon, lat, alt_m, ipl, is_evening=False)
-
-        vis_e[dd], eps_e[dd], near_e[dd], qual_e[dd] = ve, ee, ne, qe
-        vis_m[dd], eps_m[dd], near_m[dd], qual_m[dd] = vm, em, nm, qm
-    return _build_phasis_row_from_sequences(ipl, qual_e, qual_m, near_e, near_m, eps_e, eps_m, alt_m, return_diag=return_diag)
-
-def _hybrid_candidate_offsets(swe_row, days_window):
-    window = max(0, int(days_window))
-    seed = min(2, window)
-    offsets = {0}
-    if not swe_row or not any(swe_row.get(code) is not None for code in ('MF', 'ML', 'EF', 'EL')):
-        return list(range(-seed, seed + 1))
-    for code in ('MF', 'ML', 'EF', 'EL'):
-        off = swe_row.get(code)
-        if off is None:
-            continue
-        # Keep the SWE bracket tight so the observational refinement stays
-        # significantly cheaper than a full scan, while still covering the
-        # neighboring day where the visibility flip can land.
-        lo = max(-int(days_window), int(off) - 1)
-        hi = min(int(days_window), int(off) + 1)
-        offsets.update(range(lo, hi + 1))
-    return sorted(offsets)
-
-def _expand_offsets(offsets, days_window, pad=1):
-    window = max(0, int(days_window))
-    if not offsets:
-        seed = min(2, window)
-        return list(range(-seed, seed + 1))
-    lo = max(-window, min(offsets) - int(pad))
-    hi = min(window, max(offsets) + int(pad))
-    return list(range(lo, hi + 1))
-
-def _visibility_flags_around_hybrid(chart, days_window=7):
-    jd0 = chart.time.jd
-    lon, lat, alt_m = chart.place.lon, chart.place.lat, float(chart.place.altitude)
-    astrology.swe_set_topo(lon, lat, _alt_eff_geom(alt_m))
-    out = {}
-
-    _tup = _local_date_tuple(chart, jd0)
-    if _tup is None:
-        calflag0 = astrology.SE_GREG_CAL
-        y0, m0, d0, _ = astrology.swe_revjul(jd0 + _local_offset_days(chart, jd0), calflag0)
-    else:
-        y0, m0, d0, calflag0 = _tup
-
-    swe_rows = _visibility_flags_around_swe(chart, days_window=days_window)
-    full_obs = None
-    for ipl in PLANET_IDS:
-        swe_row = swe_rows.get(ipl, {})
-        candidate_offsets = _hybrid_candidate_offsets(swe_row, days_window)
-        row, diag = _observational_row_for_offsets(
-            chart, ipl, candidate_offsets,
-            y0=y0, m0=m0, d0=d0, calflag0=calflag0,
-            lon=lon, lat=lat, alt_m=alt_m,
-            return_diag=True,
-        )
-        swe_has_signal = any(swe_row.get(code) is not None for code in ('MF', 'ML', 'EF', 'EL'))
-        eps_limit = float(SYMBOLIC_HELIACAL_EPS.get(ipl, 10.0)) + 1.0
-        blank_risk = (
-            (not row.get('combust'))
-            and (diag.get('has_near') or float(diag.get('min_eps', 999.0)) <= eps_limit)
-        )
-        while (diag.get('needs_expand') or blank_risk) and len(candidate_offsets) < (2 * int(days_window) + 1):
-            candidate_offsets = _expand_offsets(candidate_offsets, days_window, 1)
-            row, diag = _observational_row_for_offsets(
-                chart, ipl, candidate_offsets,
-                y0=y0, m0=m0, d0=d0, calflag0=calflag0,
-                lon=lon, lat=lat, alt_m=alt_m,
-                return_diag=True,
-            )
-            blank_risk = (
-                (not row.get('combust'))
-                and (diag.get('has_near') or float(diag.get('min_eps', 999.0)) <= eps_limit)
-            )
-        # If the narrowed observational bracket still looks underdetermined,
-        # fall back to the full observational scan to preserve correctness.
-        if diag.get('needs_expand') or (not row.get('combust') and swe_has_signal and (diag.get('has_near') or float(diag.get('min_eps', 999.0)) <= eps_limit)):
-            if full_obs is None:
-                full_obs = _visibility_flags_around_observational(chart, days_window=days_window)
-            row = full_obs.get(ipl, row)
-        out[ipl] = row
-    return out
-
-
-def _visibility_flags_around_arcus_visionis(chart, days_window=7):
-    jd0 = float(chart.time.jd)
-    lon = float(getattr(chart.place, 'lon', 0.0))
-    lat = float(getattr(chart.place, 'lat', 0.0))
-    alt_m = float(getattr(chart.place, 'altitude', 0.0))
-    y0, m0, d0, calflag = _local_date_tuple(chart, jd0)
-    offsets = list(range(-int(days_window), int(days_window) + 1))
-    out = {}
-    for ipl in PLANET_IDS:
-        thresholds = SCHOCH_1927_PLANETARY_ARCUS_VISIONIS_DEG[ipl]
-        qual_e, qual_m = {}, {}
-        eps_e, eps_m = {}, {}
-        near_e, near_m = {}, {}
-        for dd in offsets:
-            y, m, d = _ymd_plus_days_local(y0, m0, d0, dd, calflag)
-            anchor = _jd_ut_from_local_noon(chart, y, m, d, calflag)
-            signed = _signed_elongation_deg(anchor, ipl)
-            before = _signed_elongation_deg(anchor - 0.5, ipl)
-            after = _signed_elongation_deg(anchor + 0.5, ipl)
-            daily_motion = ((after - before + 180.0) % 360.0) - 180.0
-
-            rise_jd = _horizon_event_on_local_day(chart, anchor, ipl, 'rise')
-            set_jd = _horizon_event_on_local_day(chart, anchor, ipl, 'set')
-            morning_code = 'MF' if is_outer(ipl) or daily_motion < 0.0 else 'ML'
-            evening_code = 'EL' if is_outer(ipl) or daily_motion < 0.0 else 'EF'
-
-            morning_arcus = -_topocentric_true_altitude(
-                rise_jd, astrology.SE_SUN, lon, lat, alt_m,
-            ) if rise_jd is not None else None
-            evening_arcus = -_topocentric_true_altitude(
-                set_jd, astrology.SE_SUN, lon, lat, alt_m,
-            ) if set_jd is not None else None
-            qual_m[dd] = bool(
-                rise_jd is not None and signed < 0.0 and morning_arcus is not None
-                and morning_arcus >= float(thresholds[morning_code])
-            )
-            qual_e[dd] = bool(
-                set_jd is not None and signed > 0.0 and evening_arcus is not None
-                and evening_arcus >= float(thresholds[evening_code])
-            )
-            eps_m[dd] = abs(signed)
-            eps_e[dd] = abs(signed)
-            # Arcus has its own phase-specific thresholds; disable the generic
-            # elongation fallback in the shared row builder.
-            near_m[dd] = False
-            near_e[dd] = False
-        out[ipl] = _build_phasis_row_from_sequences(
-            ipl, qual_e, qual_m, near_e, near_m, eps_e, eps_m, alt_m,
-        )
-    return out
-
-
-def visibility_flags_around(chart, days_window=7, mode=PHASIS_MODE_ASTRONOMICAL):
-    mode = _normalize_phasis_mode(mode)
-    if mode == PHASIS_MODE_HELLENISTIC:
-        return _visibility_flags_around_classical(chart, days_window=days_window)
-    if mode == PHASIS_MODE_ARCUS_VISIONIS:
-        return _visibility_flags_around_arcus_visionis(chart, days_window=days_window)
-    if mode == PHASIS_MODE_SIMPLE_SWEP:
-        try:
-            return _visibility_flags_around_swe(chart, days_window=days_window)
-        except Exception:
-            return _visibility_flags_around_observational(chart, days_window=days_window)
-    backend = _effective_astronomical_backend()
-    if backend == 'hybrid':
-        try:
-            return _visibility_flags_around_hybrid(chart, days_window=days_window)
-        except Exception:
-            return _visibility_flags_around_observational(chart, days_window=days_window)
-    if backend == 'swe':
-        try:
-            return _visibility_flags_around_swe(chart, days_window=days_window)
-        except Exception:
-            return _visibility_flags_around_observational(chart, days_window=days_window)
-    try:
-        return _visibility_flags_around_observational(chart, days_window=days_window)
-    except Exception:
-        try:
-            return _visibility_flags_around_swe(chart, days_window=days_window)
-        except Exception:
-            return {}

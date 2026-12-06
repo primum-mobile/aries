@@ -8,12 +8,16 @@ This module supplies the separate Sun-planet cycle points used when a return
 document is stepped with Shift+Arrow: stations, greatest elongations, heliacal
 first/last visibility, Sun conjunctions, and outer-planet oppositions.
 
-Visibility uses the same phasis-mode threshold source as heliacal search:
-Hellenistic mode uses the 15-degree rule, while the arcus-visionis path reads
-``phasiscalc.arcus_visionis_deg``.
+Visibility events come from the heliacal entry point
+(``heliacal_events.range_events``) for the chart's phasis mode and the chart's
+place and time zone. They are the events the search, the Synodic list, the
+Phasis table, the chart overlay and the inspector show. Mercury to Saturn
+have visibility events. Uranus, Neptune and Pluto have none. See
+doc/heliacal-unification-plan.md, "Step 5 result".
 """
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import math
 from dataclasses import dataclass
@@ -21,6 +25,7 @@ from typing import Iterable, Optional
 
 import astrology
 import chart
+import heliacal_events
 import phasiscalc
 import revolutions
 
@@ -43,6 +48,18 @@ _STATION_CAZIMI_CODES = frozenset((
     "station_direct",
     *_CONJUNCTION_CODES.values(),
 ))
+_STATION_CODES = frozenset(("station_retrograde", "station_direct"))
+_ELONGATION_CODES = frozenset(("greatest_eastern_elongation", "greatest_western_elongation"))
+_CONJUNCTION_FAMILY_CODES = frozenset((*_CONJUNCTION_CODES.values(), "opposition"))
+# Heliacal phase codes of the entry point and the synodic event code of each.
+_VISIBILITY_CODES = {
+    "MF": "morning_first_visibility",
+    "ML": "morning_last_visibility",
+    "EF": "evening_first_visibility",
+    "EL": "evening_last_visibility",
+}
+_VISIBILITY_EVENT_CODES = frozenset(_VISIBILITY_CODES.values())
+_VISIBILITY_SOLAR_PHASE = {"MF": "morning", "ML": "morning", "EF": "evening", "EL": "evening"}
 
 _SEARCH_DAYS = {
     astrology.SE_MERCURY: 140,
@@ -134,24 +151,6 @@ def search_days_for_planet(planet_id: int) -> int:
     return int(_SEARCH_DAYS.get(int(planet_id), 430))
 
 
-def arcus_visionis_deg(planet_id: int) -> Optional[float]:
-    return phasiscalc.arcus_visionis_deg(int(planet_id))
-
-
-def visibility_threshold_deg(planet_id: int, phasis_mode=None) -> Optional[float]:
-    mode = getattr(phasiscalc, "_normalize_phasis_mode", lambda value: value)(phasis_mode)
-    if mode == phasiscalc.PHASIS_MODE_HELLENISTIC:
-        return float(phasiscalc.PHASIS_CLASSICAL_ELONGATION_DEG)
-    return arcus_visionis_deg(int(planet_id))
-
-
-def visibility_method_label(phasis_mode=None) -> str:
-    mode = getattr(phasiscalc, "_normalize_phasis_mode", lambda value: value)(phasis_mode)
-    if mode == phasiscalc.PHASIS_MODE_HELLENISTIC:
-        return "Hellenistic 15 deg elongation"
-    return "Arcus visionis"
-
-
 def normalize_mode(value) -> int:
     try:
         mode = int(value)
@@ -169,6 +168,83 @@ def event_codes_for_mode(value) -> Optional[frozenset[str]]:
     return None
 
 
+def _wants(codes: Optional[frozenset[str]], family: frozenset[str]) -> bool:
+    return codes is None or bool(codes & family)
+
+
+def _resolve_phasis_mode(radix, phasis_mode):
+    if phasis_mode is None:
+        phasis_mode = getattr(getattr(radix, "options", None), "phasismode", phasiscalc.PHASIS_MODE_SIMPLE_SWEP)
+    return phasiscalc._normalize_phasis_mode(phasis_mode)
+
+
+def _observer_for_chart(radix, place=None) -> Optional[heliacal_events.ObserverContext]:
+    """The heliacal observer of the chart, or None when it has no place or clock.
+
+    Visibility depends on the place. A caller without a place gets no
+    visibility events instead of events for an invented place.
+
+    ``place`` is the place visibility is observed from when it is not the
+    chart's own, such as the place of a relocated return. The chart's civil
+    zone belongs to the chart's place, so such an observer counts its days by
+    the local mean time of its own longitude.
+    """
+    if getattr(radix, "place", None) is None or getattr(radix, "time", None) is None:
+        return None
+    try:
+        observer = heliacal_events.ObserverContext.from_chart(radix)
+        if place is None or _same_place(place, radix.place):
+            return observer
+        return dataclasses.replace(
+            observer,
+            longitude=float(place.lon),
+            latitude=float(place.lat),
+            altitude_m=float(getattr(place, "altitude", 0.0) or 0.0),
+            place_name=str(getattr(place, "place", "") or ""),
+            zt=chart.Time.LOCALMEAN,
+            zh=0.0,
+            zm=0.0,
+            plus=True,
+            daylightsaving=False,
+        )
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _same_place(a, b) -> bool:
+    return (
+        abs(float(a.lon) - float(b.lon)) < 1e-6
+        and abs(float(a.lat) - float(b.lat)) < 1e-6
+        # A place payload stores the altitude in whole metres.
+        and abs(float(getattr(a, "altitude", 0.0) or 0.0) - float(getattr(b, "altitude", 0.0) or 0.0)) < 1.0
+    )
+
+
+def _geometric_events(
+    planet_type: int,
+    pid: int,
+    start_jd: float,
+    end_jd: float,
+    codes: Optional[frozenset[str]],
+) -> list[SynodicEvent]:
+    """Stations, conjunctions, oppositions and greatest elongations in the range."""
+    events = []
+    if _wants(codes, _STATION_CODES):
+        events.extend(_station_events(planet_type, pid, start_jd, end_jd))
+    if _wants(codes, _CONJUNCTION_FAMILY_CODES):
+        events.extend(_conjunction_events(planet_type, pid, start_jd, end_jd))
+    if _wants(codes, _ELONGATION_CODES):
+        events.extend(_elongation_events(planet_type, pid, start_jd, end_jd))
+    return events
+
+
+def _filtered(events: Iterable[SynodicEvent], codes: Optional[frozenset[str]]) -> list[SynodicEvent]:
+    events = _dedupe_events(events)
+    if codes is not None:
+        events = [event for event in events if event.code in codes]
+    return events
+
+
 def events_around(
     radix,
     planet_type: int,
@@ -177,26 +253,27 @@ def events_around(
     event_mode: int = SYNODIC_MODE_ALL,
     phasis_mode=None,
 ) -> list[SynodicEvent]:
-    """Return synodic events in ``[start_dt, end_dt]`` sorted by exact JD."""
+    """Return synodic events in ``[start_dt, end_dt]`` sorted by exact JD.
+
+    ``start_dt`` and ``end_dt`` are UT. Visibility events are those of the
+    heliacal entry point for the phasis mode at the chart's place.
+    """
     pid = revolutions.Revolutions.planetary_pid(int(planet_type))
     if pid is None:
         return []
-    if phasis_mode is None:
-        phasis_mode = getattr(getattr(radix, "options", None), "phasismode", phasiscalc.PHASIS_MODE_SIMPLE_SWEP)
+    mode = _resolve_phasis_mode(radix, phasis_mode)
     start_jd = datetime_to_jd(radix, start_dt)
     end_jd = datetime_to_jd(radix, end_dt)
     if end_jd < start_jd:
         start_jd, end_jd = end_jd, start_jd
-    events = []
-    events.extend(_station_events(int(planet_type), pid, start_jd, end_jd))
-    events.extend(_conjunction_events(int(planet_type), pid, start_jd, end_jd))
-    events.extend(_elongation_events(int(planet_type), pid, start_jd, end_jd))
-    events.extend(_visibility_events(int(planet_type), pid, start_jd, end_jd, phasis_mode=phasis_mode))
-    events = _dedupe_events(events)
     codes = event_codes_for_mode(event_mode)
-    if codes is not None:
-        events = [event for event in events if event.code in codes]
-    return events
+    events = _geometric_events(int(planet_type), pid, start_jd, end_jd, codes)
+    if _wants(codes, _VISIBILITY_EVENT_CODES):
+        events.extend(_visibility_events(
+            int(planet_type), pid, start_jd, end_jd,
+            observer=_observer_for_chart(radix), phasis_mode=mode,
+        ))
+    return _filtered(events, codes)
 
 
 def next_event(
@@ -206,22 +283,49 @@ def next_event(
     direction: int,
     event_mode: int = SYNODIC_MODE_ALL,
     phasis_mode=None,
+    observer_place=None,
 ) -> Optional[SynodicEvent]:
-    """Find the nearest synodic event after/before ``anchor_dt``."""
+    """Find the nearest synodic event after/before ``anchor_dt`` (UT).
+
+    ``observer_place`` is the place first and last visibility are observed
+    from. It defaults to the chart's place. A relocated return passes its
+    return place.
+
+    The result equals the first (forward) or last (backward) event of
+    ``events_around`` over the search horizon. Visibility is searched only
+    between the anchor and the nearest other event, because a nearer
+    visibility event is the only one that can win. Every half of the
+    synodic cycle is bounded by conjunctions or oppositions, so this range
+    never spans more than one boundary.
+    """
     pid = revolutions.Revolutions.planetary_pid(int(planet_type))
     if pid is None:
         return None
+    mode = _resolve_phasis_mode(radix, phasis_mode)
     days = search_days_for_planet(pid)
     direction = 1 if int(direction) >= 0 else -1
     if direction > 0:
         start_dt = anchor_dt + datetime.timedelta(minutes=1)
         end_dt = anchor_dt + datetime.timedelta(days=days)
-        candidates = events_around(radix, planet_type, start_dt, end_dt, event_mode, phasis_mode=phasis_mode)
-        return candidates[0] if candidates else None
-    start_dt = anchor_dt - datetime.timedelta(days=days)
-    end_dt = anchor_dt - datetime.timedelta(minutes=1)
-    candidates = events_around(radix, planet_type, start_dt, end_dt, event_mode, phasis_mode=phasis_mode)
-    return candidates[-1] if candidates else None
+    else:
+        start_dt = anchor_dt - datetime.timedelta(days=days)
+        end_dt = anchor_dt - datetime.timedelta(minutes=1)
+    start_jd = datetime_to_jd(radix, start_dt)
+    end_jd = datetime_to_jd(radix, end_dt)
+    codes = event_codes_for_mode(event_mode)
+    events = _filtered(_geometric_events(int(planet_type), pid, start_jd, end_jd, codes), codes)
+    if _wants(codes, _VISIBILITY_EVENT_CODES):
+        if direction > 0:
+            vis_start, vis_end = start_jd, (events[0].jd_ut if events else end_jd)
+        else:
+            vis_start, vis_end = (events[-1].jd_ut if events else start_jd), end_jd
+        events = _filtered(events + _visibility_events(
+            int(planet_type), pid, vis_start, vis_end,
+            observer=_observer_for_chart(radix, observer_place), phasis_mode=mode,
+        ), codes)
+    if not events:
+        return None
+    return events[0] if direction > 0 else events[-1]
 
 
 def _body_state(jd_ut: float, planet_id: int):
@@ -377,9 +481,14 @@ def _opposition_root(left: float, right: float, pid: int, prev_delta, cur_delta)
 def _elongation_events(planet_type: int, pid: int, start_jd: float, end_jd: float) -> list[SynodicEvent]:
     if pid not in INNER_PLANETS:
         return []
+    # A maximum is found from three daily samples around it. The samples
+    # start two days before the range and end two days after it, so a
+    # maximum near either edge is still found. Stepping starts a range one
+    # minute from the current event, and a greatest elongation can lie less
+    # than a day from a visibility event.
     samples = []
-    t = float(start_jd)
-    while t <= end_jd + 1e-9:
+    t = float(start_jd) - 2.0
+    while t <= end_jd + 2.0 + 1e-9:
         val = _safe_signed_elongation(t, pid)
         if val is not None:
             samples.append((t, val))
@@ -390,11 +499,14 @@ def _elongation_events(planet_type: int, pid: int, start_jd: float, end_jd: floa
         mid_t, mid_v = samples[idx]
         right_t, right_v = samples[idx + 1]
         if mid_v > 0.0 and left_v < mid_v and right_v < mid_v:
-            root = _maximize_signed_elongation(left_t, right_t, pid, sign=1.0)
-            events.append(_event(planet_type, pid, "greatest_eastern_elongation", root, solar_phase="east"))
+            code, sign, solar_phase = "greatest_eastern_elongation", 1.0, "east"
         elif mid_v < 0.0 and left_v > mid_v and right_v > mid_v:
-            root = _maximize_signed_elongation(left_t, right_t, pid, sign=-1.0)
-            events.append(_event(planet_type, pid, "greatest_western_elongation", root, solar_phase="west"))
+            code, sign, solar_phase = "greatest_western_elongation", -1.0, "west"
+        else:
+            continue
+        root = _maximize_signed_elongation(left_t, right_t, pid, sign=sign)
+        if start_jd <= root <= end_jd:
+            events.append(_event(planet_type, pid, code, root, solar_phase=solar_phase))
     return events
 
 
@@ -426,69 +538,42 @@ def _maximize_signed_elongation(left: float, right: float, pid: int, *, sign: fl
     return 0.5 * (lo + hi)
 
 
-def _visibility_events(planet_type: int, pid: int, start_jd: float, end_jd: float, *, phasis_mode=None) -> list[SynodicEvent]:
-    threshold = visibility_threshold_deg(pid, phasis_mode)
-    if threshold is None:
+def _visibility_events(
+    planet_type: int,
+    pid: int,
+    start_jd: float,
+    end_jd: float,
+    *,
+    observer: Optional[heliacal_events.ObserverContext],
+    phasis_mode,
+) -> list[SynodicEvent]:
+    """Heliacal events of the entry point in ``[start_jd, end_jd]``.
+
+    The event instant is the entry point's ``jd_ut``. Hellenistic events are
+    the exact 15-degree elongation crossing. Swiss Ephemeris and Arcus
+    visionis events are the moment of visibility on the event day.
+    Astronomical events are the moment of first sight (MF, EF) or last sight
+    (ML, EL) in the twilight of the event day at the observer.
+    """
+    if observer is None or int(pid) not in phasiscalc.PLANET_IDS:
+        return []
+    body = heliacal_events.HeliacalBody.planet(int(pid))
+    try:
+        found = heliacal_events.range_events(observer, body, start_jd, end_jd, phasis_mode)
+    except Exception:
+        # A finder error gives no visibility events, as on the other surfaces.
         return []
     events = []
-    prev_jd = None
-    prev_signed = None
-    for left, right in _scan_pairs(start_jd, end_jd, 1.0):
-        if prev_jd is None:
-            prev_jd = left
-            prev_signed = _safe_signed_elongation(prev_jd, pid)
-        cur_signed = _safe_signed_elongation(right, pid)
-        if prev_signed is None or cur_signed is None or abs(cur_signed - prev_signed) >= 180.0:
-            prev_jd = right
-            prev_signed = cur_signed
+    for item in found:
+        code = _VISIBILITY_CODES.get(item.code)
+        if code is None:
             continue
-
-        # Evening visibility: planet east of Sun, signed elongation >= +AV.
-        prev_e = prev_signed - threshold
-        cur_e = cur_signed - threshold
-        if prev_e < 0.0 <= cur_e:
-                root = _bisect_root(lambda jd: _signed_elongation(jd, pid) - threshold, prev_jd, right)
-                if root is not None:
-                    events.append(_event(
-                        planet_type, pid, "evening_first_visibility", root,
-                        solar_phase="evening",
-                        visibility_threshold_deg=threshold,
-                        visibility_method_label=visibility_method_label(phasis_mode),
-                    ))
-        elif prev_e >= 0.0 > cur_e:
-            root = _bisect_root(lambda jd: _signed_elongation(jd, pid) - threshold, prev_jd, right)
-            if root is not None:
-                events.append(_event(
-                    planet_type, pid, "evening_last_visibility", root,
-                    solar_phase="evening",
-                    visibility_threshold_deg=threshold,
-                    visibility_method_label=visibility_method_label(phasis_mode),
-                ))
-
-        # Morning visibility: planet west of Sun, signed elongation <= -AV.
-        prev_m = prev_signed + threshold
-        cur_m = cur_signed + threshold
-        if prev_m > 0.0 >= cur_m:
-                root = _bisect_root(lambda jd: _signed_elongation(jd, pid) + threshold, prev_jd, right)
-                if root is not None:
-                    events.append(_event(
-                        planet_type, pid, "morning_first_visibility", root,
-                        solar_phase="morning",
-                        visibility_threshold_deg=threshold,
-                        visibility_method_label=visibility_method_label(phasis_mode),
-                    ))
-        elif prev_m <= 0.0 < cur_m:
-            root = _bisect_root(lambda jd: _signed_elongation(jd, pid) + threshold, prev_jd, right)
-            if root is not None:
-                events.append(_event(
-                    planet_type, pid, "morning_last_visibility", root,
-                    solar_phase="morning",
-                    visibility_threshold_deg=threshold,
-                    visibility_method_label=visibility_method_label(phasis_mode),
-                ))
-
-        prev_jd = right
-        prev_signed = cur_signed
+        events.append(_event(
+            planet_type, pid, code, item.jd_ut,
+            solar_phase=_VISIBILITY_SOLAR_PHASE[item.code],
+            visibility_threshold_deg=item.threshold_deg,
+            visibility_method_label=item.method_label,
+        ))
     return events
 
 

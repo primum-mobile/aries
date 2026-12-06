@@ -346,7 +346,12 @@ class ChartEventsService:
         resolved = self.library.resolve(event['ref'])
         if resolved is None:
             raise ValueError('The referenced chart is no longer in the library')
-        return [self._reference_node(resolved[1])]
+        # A referenced chart's moment opens as a transit of the radix, as any
+        # other event does; replay binds it to the receiving radix.
+        node = self._reference_node(resolved[1])
+        node['feature'] = 'transits'
+        node['binding'] = None
+        return [node]
 
     def add_references(self, document_id, charts):
         """Point this radix's Events at library charts; nothing is copied."""
@@ -1159,6 +1164,12 @@ class ChartEventsService:
         # Normalize at the persistence boundary; live sessions use ordinary
         # supplementary ownership, steppers and projections thereafter.
         node = copy.deepcopy(node)
+        # Events saved from an Ascensional Transits tab open as their chart in
+        # mundo, the same technique on the chart itself.
+        in_mundo = node.get('launcher') == 'ascensional_transits'
+        if in_mundo:
+            node['launcher'] = None
+            node['presentation'].pop('chart_visual_mode', None)
         if (node.get('feature') == 'transits' and not node.get('binding')
             and not node.get('pd') and not node.get('participants')):
             chrt = chart_factory.chart_from_record(node['chart'], opts)
@@ -1177,11 +1188,7 @@ class ChartEventsService:
             comparison = workspace._controller._comparison_chart_for_parent(workspace._controller.session(parent_id))
         elif node.get('comparisonRole') == 'radix':
             comparison = self.owner(parent_id)[2]
-        if node.get('launcher') == 'ascensional_transits':
-            result = workspace.open_ascensional_transits(
-                parent_id, source_document_id=parent_id, publish=False)
-            doc_id = result['documentId']
-        elif node.get('pd'):
+        if node.get('pd'):
             pd = node['pd']
             result = workspace.open_directions_pd_in_chart(
                 directions_document_id=parent_id, arc=pd['currentArc'],
@@ -1221,6 +1228,8 @@ class ChartEventsService:
             doc_id = document.document_id
         session = workspace._controller.session(doc_id)
         session.update(copy.deepcopy(node['presentation']))
+        if in_mundo:
+            workspace._show_in_mundo(doc_id, {})
         session['base_title'] = label
         session['custom_title_root'] = label
         cs = session['chart_session']

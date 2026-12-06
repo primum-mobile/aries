@@ -8,7 +8,6 @@ import astrology
 import chart
 import houses
 import fortune
-import arabicparts
 import planets
 import untimed_chart
 import util
@@ -28,6 +27,119 @@ def _daytime(chrt):
 
 def _supported(chrt, family):
 	return untimed_chart.point_unsupported_reason(chrt, family) is None
+
+
+_DOMICILES = (4, 3, 2, 1, 0, 2, 3, 4, 5, 6, 6, 5)
+_EXALTATIONS = (0, 1, -1, 5, -1, 2, 6, -1, -1, 4, -1, 3)
+_TRIPLICITIES = (0, 3, 1, 2, 0, 3, 1, 2, 0, 3, 1, 2)
+
+
+def degree_almuten(chrt, lon):
+	"""Almuten of one zodiac degree: up to three tied [planet, score] pairs
+	(planet -1 for an empty place), by the chart's dignity settings."""
+	daytime = _daytime(chrt)
+	winners = [[-1, 0], [-1, 0], [-1, 0]]
+	for i in range(astrology.SE_SATURN + 1):
+		score = _essential_score(chrt, i, lon, daytime)[0]
+		if score > winners[0][1]:
+			winners = [[i, score], [-1, 0], [-1, 0]]
+		elif score == winners[0][1]:
+			winners[1 if winners[1][0] == -1 else 2][0] = i
+	return winners
+
+
+def _essential_score(chrt, i, lon, daytime):
+	'''Essential score of planet *i* at *lon*: (score, score text, shares).'''
+
+	score = 0
+	scoretxt = ''
+	share = 0
+
+	sign = int(lon/chart.Chart.SIGN_DEG)
+	if i == _DOMICILES[sign]:
+		sc = chrt.options.dignityscores[0]
+		score += sc
+		add = '+'
+		if scoretxt == '':
+			add = ''
+		scoretxt += add+str(sc)
+		share += 1
+	if _EXALTATIONS[sign] != -1 and i == _EXALTATIONS[sign]:
+		mercuryinvirgo = sign == 5 and i == 2
+		if not mercuryinvirgo or (mercuryinvirgo and chrt.options.useexaltationmercury):
+			sc = chrt.options.dignityscores[1]
+			score += sc
+			add = '+'
+			if scoretxt == '':
+				add = ''
+			scoretxt += add+str(sc)
+			share += 1
+	if chrt.options.oneruler:
+		# The single (sect) triplicity ruler is left out when the sect is
+		# unknown (daytime None).
+		tr = _TRIPLICITIES[sign]
+		tripl = -1
+		if daytime is None:
+			pass
+		elif daytime:
+			tripl = chrt.options.trips[chrt.options.seltrip][tr][0]
+		else:
+			tripl = chrt.options.trips[chrt.options.seltrip][tr][1]
+
+		if tripl == i:
+			sc = chrt.options.dignityscores[2]
+			score += sc
+			add = '+'
+			if scoretxt == '':
+				add = ''
+			scoretxt += add+str(sc)
+			share += 1
+	else:
+		tr = _TRIPLICITIES[sign]
+		for k in range(3):#3 is the maximum number of triplicity rulers
+			tripl = chrt.options.trips[chrt.options.seltrip][tr][k]
+
+			if tripl != -1 and tripl == i:
+				sc = chrt.options.dignityscores[2]
+				score += sc
+				add = '+'
+				if scoretxt == '':
+					add = ''
+				scoretxt += add+str(sc)
+				share += 1
+				break
+
+	pos = lon%chart.Chart.SIGN_DEG
+
+	subnum = len(chrt.options.terms[0][0])
+	summa = 0.0
+	for t in range(subnum):
+		summa += chrt.options.terms[chrt.options.selterm][sign][t][1]#degs
+		if summa > pos:
+			break
+
+	term = chrt.options.terms[chrt.options.selterm][sign][t][0]#planet
+	if term == i:
+		sc = chrt.options.dignityscores[3]
+		score += sc
+		add = '+'
+		if scoretxt == '':
+			add = ''
+		scoretxt += add+str(sc)
+		share += 1
+
+	dec = int(pos/10)
+	decan = chrt.options.decans[chrt.options.seldecan][sign][dec]
+	if decan == i:
+		sc = chrt.options.dignityscores[4]
+		score += sc
+		add = '+'
+		if scoretxt == '':
+			add = ''
+		scoretxt += add+str(sc)
+		share += 1
+
+	return score, scoretxt, share
 
 
 class Essentials:
@@ -50,9 +162,6 @@ class Essentials:
 		self.degwinnermc = [[-1,0],[-1,0],[-1,0]]
 		self.degwinnerhcs = [[[-1,0],[-1,0],[-1,0]], [[-1,0],[-1,0],[-1,0]], [[-1,0],[-1,0],[-1,0]], [[-1,0],[-1,0],[-1,0]], [[-1,0],[-1,0],[-1,0]], [[-1,0],[-1,0],[-1,0]], [[-1,0],[-1,0],[-1,0]], [[-1,0],[-1,0],[-1,0]], [[-1,0],[-1,0],[-1,0]], [[-1,0],[-1,0],[-1,0]], [[-1,0],[-1,0],[-1,0]], [[-1,0],[-1,0],[-1,0]]] 
 
-		self.doms = [4, 3, 2, 1, 0, 2, 3, 4, 5, 6, 6, 5]
-		self.exals = [0, 1, -1, 5, -1, 2, 6, -1, -1, 4, -1, 3]
-		self.tripls = [0, 3, 1, 2, 0, 3, 1, 2, 0, 3, 1, 2]
 
 		# An untimed chart has no Ascendant and no Lot of Fortune: their
 		# collection slots stay empty and score nothing (untimed_chart).
@@ -182,97 +291,7 @@ class Essentials:
 
 
 	def getData(self, i, lon, daytime):
-		'''i is the index of the planet, and lon is the longitude to check'''
-
-		score = 0
-		scoretxt = ''
-		share = 0
-
-		sign = int(lon/chart.Chart.SIGN_DEG)
-		if i == self.doms[sign]:
-			sc = self.chart.options.dignityscores[0]
-			score += sc
-			add = '+'
-			if scoretxt == '':
-				add = ''
-			scoretxt += add+str(sc)
-			share += 1
-		if self.exals[sign] != -1 and i == self.exals[sign]:
-			mercuryinvirgo = sign == 5 and i == 2
-			if not mercuryinvirgo or (mercuryinvirgo and self.chart.options.useexaltationmercury):
-				sc = self.chart.options.dignityscores[1]
-				score += sc
-				add = '+'
-				if scoretxt == '':
-					add = ''
-				scoretxt += add+str(sc)
-				share += 1
-		if self.chart.options.oneruler:
-			# The single (sect) triplicity ruler is left out when the sect is
-			# unknown (daytime None).
-			tr = self.tripls[sign]
-			tripl = -1
-			if daytime is None:
-				pass
-			elif daytime:
-				tripl = self.chart.options.trips[self.chart.options.seltrip][tr][0]
-			else:
-				tripl = self.chart.options.trips[self.chart.options.seltrip][tr][1]
-
-			if tripl == i:
-				sc = self.chart.options.dignityscores[2]
-				score += sc
-				add = '+'
-				if scoretxt == '':
-					add = ''
-				scoretxt += add+str(sc)
-				share += 1
-		else:
-			tr = self.tripls[sign]
-			for k in range(3):#3 is the maximum number of triplicity rulers
-				tripl = self.chart.options.trips[self.chart.options.seltrip][tr][k]
-
-				if tripl != -1 and tripl == i:
-					sc = self.chart.options.dignityscores[2]
-					score += sc 
-					add = '+'
-					if scoretxt == '':
-						add = ''
-					scoretxt += add+str(sc)
-					share += 1
-					break
-
-		pos = lon%chart.Chart.SIGN_DEG
-
-		subnum = len(self.chart.options.terms[0][0])
-		summa = 0.0
-		for t in range(subnum):
-			summa += self.chart.options.terms[self.chart.options.selterm][sign][t][1]#degs
-			if summa > pos:
-				break
-
-		term = self.chart.options.terms[self.chart.options.selterm][sign][t][0]#planet
-		if term == i:
-			sc = self.chart.options.dignityscores[3]
-			score += sc
-			add = '+'
-			if scoretxt == '':
-				add = ''
-			scoretxt += add+str(sc)
-			share += 1
-
-		dec = int(pos/10)
-		decan = self.chart.options.decans[self.chart.options.seldecan][sign][dec]
-		if decan == i:
-			sc = self.chart.options.dignityscores[4]
-			score += sc
-			add = '+'
-			if scoretxt == '':
-				add = ''
-			scoretxt += add+str(sc)
-			share += 1
-
-		return score, scoretxt, share
+		return _essential_score(self.chart, i, lon, daytime)
 
 
 class Accidentals:
@@ -496,7 +515,7 @@ class Topicals:
 				return False, lons
 			longitude = chrt.fortune.fortune[fortune.Fortune.LON]
 			if val > 0:
-				longitude = chrt.parts.parts[val-1][arabicparts.ArabicParts.LONG]
+				longitude = chrt.lots[val-1].lon
 			ok, lon = self.getLonSub(chrt, longitude, rul, daytime)
 			if ok:
 				lons.append(lon)

@@ -20,10 +20,7 @@ def comparison_purpose(session):
         return 'derived'
     if session.get('ascensional_event_jd') is not None:
         return 'event'
-    if session.get('chart_visual_mode') == 'ascensional_transits' or (
-        session.get('launcher_kind') == 'ascensional_transits'
-        and not session.get('ascensional_presentation_only')
-    ):
+    if session.get('chart_visual_mode') == 'ascensional_transits':
         return 'event'
     return 'chart'
 
@@ -56,8 +53,7 @@ def apply_precession(session):
     if comparison_purpose(session) != 'event':
         return bool(session.get('ascensional_apply_precession', False))
     return bool(session.get('ascensional_apply_precession',
-        session.get('launcher_kind') == 'ascensional_transits'
-        or session.get('chart_visual_mode') == 'ascensional_transits'))
+        session.get('chart_visual_mode') == 'ascensional_transits'))
 
 
 def method_payload(session, options=None):

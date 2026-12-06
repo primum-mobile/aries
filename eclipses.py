@@ -280,7 +280,12 @@ def eclipse_kind_token(event):
 
 
 def eclipse_kind_label(event):
-    token = eclipse_kind_token(event)
+    return eclipse_kind_label_for_token(eclipse_kind_token(event))
+
+
+def eclipse_kind_label_for_token(token):
+    """Localized type word for an eclipse type token (case-insensitive)."""
+    token = str(token or '').upper()
     key, fallback = {
         'TOTAL': ('EclipseTotal', u'Total'),
         'ANNULAR': ('EclipseAnnular', u'Annular'),

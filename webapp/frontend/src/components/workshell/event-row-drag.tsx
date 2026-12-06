@@ -19,7 +19,7 @@ import {
 } from "@/stores/event-row-drag-store";
 
 import { eventDropOwner } from "./workspace-tab-drag";
-import { DragActionLabel, DROP_TARGET_EASE, DROP_TARGET_SCALE } from "./sidebar-tab-drag-preview";
+import { DragActionLabel, DROP_TARGET_EASE, DROP_TARGET_SCALE, unfoldOverChart } from "./sidebar-tab-drag-preview";
 
 // Dragging selected Events rows onto another chart's sidebar tab, as Notes does
 // it (design: event-drag-ghost round 05). The grabbed row leads: it is the row
@@ -234,9 +234,10 @@ export function useEventRowDrag({ documentId, selectedRows, scrollerRef, onOpenE
       return;
     }
     if (!cancel && s.overChart) {
-      // Dropped on the chart: the events open as their charts, the grabbed one last so it is shown.
-      inner.animate([{ transform: "none", opacity: 1 }, { transform: "scale(0.35)", opacity: 0 }],
-        { duration, easing, fill: "forwards" }).onfinish = done;
+      // Dropped on the chart: the events open as their charts, the grabbed one last so it is shown,
+      // and the ghost unfolds over it.
+      const unfolding = scaleRef.current ?? inner;
+      unfoldOverChart(unfolding).onfinish = done;
       onOpenEvents([...s.rows.slice(1), s.leader], { synastry: s.alt });
       return;
     }

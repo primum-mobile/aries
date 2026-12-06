@@ -23,8 +23,24 @@ export type TypefaceTune = Readonly<{
 /** Moved values per face family; absent faces and keys are shipped. */
 export type TypefaceTunes = Readonly<Record<string, TypefaceTune>>;
 
-/** Shipped values; mirror the :root defaults in globals.css. */
+/** Neutral values; mirror the :root defaults in globals.css. */
 export const TYPEFACE_TUNE_DEFAULT: TypefaceTune = Object.freeze({ tracking: 0, wordSpacing: 0, leading: 1 });
+
+/**
+ * Baked values per face: what the face ships with and what Reset returns to.
+ * Each mirrors its `:root[data-ui-face="<slug>"]` rule in globals.css
+ * (scripts/typeface-tune.test.mjs holds the two together).
+ */
+export const TYPEFACE_BAKED: TypefaceTunes = Object.freeze({
+  "Hershey Simplex": Object.freeze({ tracking: 0, wordSpacing: -0.14, leading: 0.9 }),
+  "system-ui": Object.freeze({ tracking: 0.005, wordSpacing: -0.05, leading: 1 }),
+  "Kosugi Aries": Object.freeze({ tracking: 0.09, wordSpacing: 0.15, leading: 1 }),
+});
+
+/** A face's shipped values: its baked ones, else the neutral ones. */
+export function shippedTuneForFace(family: string | null): TypefaceTune {
+  return (family && TYPEFACE_BAKED[family]) || TYPEFACE_TUNE_DEFAULT;
+}
 
 export const TYPEFACE_TUNE_PROPERTIES: Readonly<Record<keyof TypefaceTune, string>> = {
   tracking: "--aries-font-face-tracking",
@@ -47,45 +63,43 @@ export function uiFaceSlug(family: string | null | undefined): string | null {
   return slug || null;
 }
 
-/** A face's tune: its moved values over the shipped ones. */
+/** A face's tune: its stored values, else its shipped ones. */
 export function tuneForFace(tunes: TypefaceTunes, family: string | null): TypefaceTune {
-  return (family && tunes[family]) || TYPEFACE_TUNE_DEFAULT;
+  return (family && tunes[family]) || shippedTuneForFace(family);
 }
 
-/** Inline root properties for a tune: only values moved from the shipped ones. */
-export function typefaceInlineProperties(tune: TypefaceTune): Record<string, string> {
+/** Inline root properties for a tune: only values moved from the face's shipped ones. */
+export function typefaceInlineProperties(tune: TypefaceTune, shipped: TypefaceTune = TYPEFACE_TUNE_DEFAULT): Record<string, string> {
   const properties: Record<string, string> = {};
   for (const key of KEYS) {
-    if (tune[key] !== TYPEFACE_TUNE_DEFAULT[key]) properties[TYPEFACE_TUNE_PROPERTIES[key]] = `${tune[key]}${UNITS[key]}`;
+    if (tune[key] !== shipped[key]) properties[TYPEFACE_TUNE_PROPERTIES[key]] = `${tune[key]}${UNITS[key]}`;
   }
   return properties;
 }
 
-/** Write a tune onto the root; shipped values leave the CSS defaults in charge. */
-export function applyTypefaceTune(root: HTMLElement, tune: TypefaceTune): void {
-  const inline = typefaceInlineProperties(tune);
+/** Write a tune onto the root; the face's shipped values leave its CSS rule in charge. */
+export function applyTypefaceTune(root: HTMLElement, tune: TypefaceTune, shipped: TypefaceTune = TYPEFACE_TUNE_DEFAULT): void {
+  const inline = typefaceInlineProperties(tune, shipped);
   for (const property of Object.values(TYPEFACE_TUNE_PROPERTIES)) {
     if (property in inline) root.style.setProperty(property, inline[property]);
     else root.style.removeProperty(property);
   }
 }
 
-function parseTune(value: unknown): TypefaceTune | null {
+/** A stored entry: finite numbers over the neutral values; null when it equals the face's shipped values. */
+function parseTune(value: unknown, family: string): TypefaceTune | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const source = value as Record<string, unknown>;
+  const shipped = shippedTuneForFace(family);
   const tune: Record<string, number> = { ...TYPEFACE_TUNE_DEFAULT };
-  let moved = false;
   for (const key of KEYS) {
     const entry = source[key];
-    if (typeof entry === "number" && Number.isFinite(entry) && entry !== TYPEFACE_TUNE_DEFAULT[key]) {
-      tune[key] = entry;
-      moved = true;
-    }
+    if (typeof entry === "number" && Number.isFinite(entry)) tune[key] = entry;
   }
-  return moved ? (Object.freeze(tune) as TypefaceTune) : null;
+  return KEYS.some((key) => tune[key] !== shipped[key]) ? (Object.freeze(tune) as TypefaceTune) : null;
 }
 
-/** Stored tunes: per face, finite moved numbers only; anything else is shipped. */
+/** Stored tunes: per face, finite numbers away from the face's shipped values; anything else is shipped. */
 export function parseTypefaceTunes(raw: string | null): TypefaceTunes {
   let parsed: unknown = null;
   try {
@@ -96,7 +110,7 @@ export function parseTypefaceTunes(raw: string | null): TypefaceTunes {
   const tunes: Record<string, TypefaceTune> = {};
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
     for (const [family, value] of Object.entries(parsed as Record<string, unknown>)) {
-      const tune = parseTune(value);
+      const tune = parseTune(value, family);
       if (tune && family.trim()) tunes[family] = tune;
     }
   }
@@ -106,7 +120,7 @@ export function parseTypefaceTunes(raw: string | null): TypefaceTunes {
 /** A face's tune replaced; a face back at the shipped values is dropped. */
 export function withFaceTune(tunes: TypefaceTunes, family: string, tune: TypefaceTune): TypefaceTunes {
   const next: Record<string, TypefaceTune> = { ...tunes };
-  const moved = parseTune(tune);
+  const moved = parseTune(tune, family);
   if (moved) next[family] = moved;
   else delete next[family];
   return Object.freeze(next);

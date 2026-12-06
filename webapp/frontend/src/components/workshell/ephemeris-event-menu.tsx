@@ -38,7 +38,7 @@ export function EphemerisTimedOpens({ onTimed, disabled = false }: {
 
 /** An eclipse disc's Saros commands, the Eclipse list row's own: its series in
  * the list, the plate at the series' first eclipse (read when the menu opens),
- * and a central solar eclipse's path on the map. */
+ * and a solar eclipse's shadow on the map. */
 export function EphemerisSarosItems({ firstLabel, onShowSeries, onGoToFirst, onShowPath }: {
   /** The first eclipse's date once read, else null (the item waits disabled). */
   firstLabel: string | null;

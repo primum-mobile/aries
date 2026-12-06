@@ -30,7 +30,7 @@ import fortune
 import firdaria
 # ###########################################
 import munfortune
-import arabicparts
+import lots
 import antiscia
 import customerpd
 import syzygy
@@ -694,7 +694,7 @@ class Chart:
 			self.houses.ascmc2,
 			getattr(self.options, 'asteroids', None),
 		)
-		self.parts = None
+		self.lots = None
 		self.fixstars = None
 		self.midpoints = None
 		self.riseset = None
@@ -714,7 +714,6 @@ class Chart:
 # ###########################################
 			self.munfortune = munfortune.MundaneFortune(self.options.lotoffortune, self.houses.ascmc2, self.planets, self.obl[0], self.place.lat, abovehor)
 			self.syzygy = syzygy.Syzygy(self)
-			self.parts = arabicparts.ArabicParts(self.options.arabicparts, self.houses.ascmc, self.planets, self.houses, self.houses.cusps, self.fortune, self.syzygy, self.options, self.ayanamsha_offset, self.male)
 			self.fixstars = fixstars.FixStars(
 				self.time.jd,
 				fsflag,
@@ -722,6 +721,7 @@ class Chart:
 				self.obl[0],
 				self.ayanamsha_offset,
 			)
+			self.lots = lots.chart_lots(self)
 			self.midpoints = midpoints.MidPoints(self.planets, chiron=self.chiron, apogee=getattr(self, 'apogee', None))
 			# 차트의 시간 설정을 그대로 따른다 (ZONE / GREENWICH / LMT / LAT)
 			if self.time.zt == Time.ZONE:  # 표준시
@@ -971,12 +971,12 @@ class Chart:
 
 		refresh_parts = (
 			materialize_optional
-			or self.parts != None
+			or self.lots != None
 			or getattr(self, 'pd_arabic_part_prom', None) != None
 			or getattr(self, 'pd_arabic_part_sig', None) != None
 		)
 		if refresh_parts:
-			self.calcArabicParts()
+			self.calcLots()
 
 		if self.cpd != None:
 			self.cpd = self._rebuild_cached_customer_pd_point(self.cpd)
@@ -1061,20 +1061,16 @@ class Chart:
 		self.syzygy = syzygy.Syzygy(self)
 
 
-	def calcArabicParts(self, lot_houses=None):
+	def calcLots(self, lot_houses=None):
 		"""Build the Lots; ``lot_houses`` supplies the cusps (default: the chart's)."""
-		hs = lot_houses if lot_houses is not None else self.houses
-		if self.parts != None:
-			del self.parts
 		if self.syzygy == None:
 			try:
 				self.calcSyzygy()
 			except Exception:
 				self.syzygy = None
-		if self.syzygy == None:
-			self.parts = None
-			return
-		self.parts = arabicparts.ArabicParts(self.options.arabicparts, hs.ascmc, self.planets, hs, hs.cusps, self.fortune, self.syzygy, self.options, self.ayanamsha_offset, self.male)
+		if self.fixstars is None and lots.uses_fixed_stars(lots.catalog(self.options)):
+			self.rebuildFixStars()
+		self.lots = None if self.syzygy == None else lots.chart_lots(self, lot_houses)
 
 
 	def calcAntiscia(self):
@@ -2046,7 +2042,7 @@ class Chart:
 		del replacement.antzodpars
 		del replacement.syzygy
 		del replacement.almutens
-		del replacement.parts
+		del replacement.lots
 		del replacement.cpd
 		del replacement.cpd2
 
@@ -2086,7 +2082,7 @@ class Chart:
 	# The optional tables a full chart builds and a lean (``full=False``,
 	# stepped or derived) chart leaves unset, in the full constructor's order.
 	OPTIONAL_FEATURES = (
-		'firdaria', 'munfortune', 'syzygy', 'parts', 'fixstars', 'midpoints',
+		'firdaria', 'munfortune', 'syzygy', 'fixstars', 'lots', 'midpoints',
 		'riseset', 'zodpars', 'antiscia', 'antzodpars', 'ph', 'almutens', 'cpd',
 	)
 
@@ -2113,9 +2109,9 @@ class Chart:
 			return
 		wanted = set(features)
 		if 'almutens' in wanted:
-			wanted.update(('syzygy', 'parts', 'ph'))
-		if 'parts' in wanted:
-			wanted.add('syzygy')
+			wanted.update(('syzygy', 'lots', 'ph'))
+		if 'lots' in wanted:
+			wanted.update(('syzygy', 'fixstars'))  # a lot may use a fixed star
 		if 'antzodpars' in wanted:
 			wanted.add('antiscia')
 		missing = [
@@ -2141,8 +2137,8 @@ class Chart:
 			self.munfortune = munfortune.MundaneFortune(self.options.lotoffortune, self.houses.ascmc2, self.planets, self.obl[0], self.place.lat, abovehor)
 		elif name == 'syzygy':
 			self.calcSyzygy()
-		elif name == 'parts':
-			self.calcArabicParts()
+		elif name == 'lots':
+			self.calcLots()
 		elif name == 'fixstars':
 			self.rebuildFixStars()
 		elif name == 'midpoints':
@@ -2217,15 +2213,9 @@ class Chart:
 		selected_name = getattr(self.options, name_attr, '')
 		if not selected_name:
 			return None
-		for item in getattr(self.options, 'arabicparts', []):
-			try:
-				if item[arabicparts.ArabicParts.NAME] != selected_name:
-					continue
-				if len(item) > 4 and not bool(item[4]):
-					return None
-				return selected_name
-			except Exception:
-				continue
+		for lot in lots.catalog(self.options):
+			if lot.name == selected_name:
+				return selected_name if lot.active else None
 		return None
 
 	def _get_pd_arabic_part_point(self, promissor=False, selected_name=None):
@@ -2233,24 +2223,17 @@ class Chart:
 			selected_name = self._get_pd_active_arabic_part_name(promissor)
 		if selected_name is None:
 			return None
-		parts = getattr(getattr(self, 'parts', None), 'parts', None)
-		if not parts:
+		lot = next((lot for lot in self.lots or () if lot.name == selected_name), None)
+		if lot is None:
 			return None
-		for part in parts:
-			try:
-				if part[arabicparts.ArabicParts.NAME] != selected_name:
-					continue
-				return customerpd.CustomerPD.from_ecliptic_longitude(
-					part[arabicparts.ArabicParts.LONG],
-					self.place.lat,
-					self.houses.ascmc2,
-					self.obl[0],
-					self.raequasc,
-					ayanamsha_offset=self.ayanamsha_offset,
-				)
-			except Exception:
-				return None
-		return None
+		return customerpd.CustomerPD.from_ecliptic_longitude(
+			lot.lon,
+			self.place.lat,
+			self.houses.ascmc2,
+			self.obl[0],
+			self.raequasc,
+			ayanamsha_offset=self.ayanamsha_offset,
+		)
 
 	def _get_pd_arabic_part_promissor_point(self):
 		return self._get_pd_arabic_part_point(True)
@@ -2265,7 +2248,7 @@ class Chart:
 			for name in pd_point_selection.arabic_part_names(opts, promissor):
 				point = self._get_pd_arabic_part_point(promissor, name)
 				if point is not None:
-					index = next(i for i, part in enumerate(opts.arabicparts) if part[0] == name)
+					index = next(i for i, lot in enumerate(lots.catalog(opts)) if lot.name == name)
 					yield 'part:%03d' % index, point
 		if getattr(opts, fields['asteroidsEnabled'], False):
 			selected = set(pd_point_selection.asteroid_numbers(opts, promissor))
@@ -2289,7 +2272,7 @@ class Chart:
 	def get_pd_dynamic_point_label(self, key, promissor):
 		if key and key.startswith('part:'):
 			index = int(key.split(':', 1)[1])
-			return self.options.arabicparts[index][arabicparts.ArabicParts.NAME]
+			return lots.catalog(self.options)[index].name
 		if key and key.startswith('asteroid:'):
 			number = int(key.split(':', 1)[1])
 			return astrology.swe_get_planet_name(asteroids.asteroid_body_id(number))

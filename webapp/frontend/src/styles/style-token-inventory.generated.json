@@ -6,14 +6,14 @@
     "legacyOverlay": "src/styles/style-tokens.ts"
   },
   "counts": {
-    "tokens": 1701,
-    "cssTokens": 1666,
-    "cssDeclarations": 1780,
-    "runtimeOnlyTokens": 28,
+    "tokens": 1722,
+    "cssTokens": 1683,
+    "cssDeclarations": 1803,
+    "runtimeOnlyTokens": 32,
     "externalTokens": 10,
-    "public": 1156,
-    "derived": 227,
-    "runtime": 318
+    "public": 1168,
+    "derived": 229,
+    "runtime": 325
   },
   "legacyMigration": {
     "authority": "legacy-preview-v1",
@@ -207,7 +207,7 @@
   "families": [
     {
       "id": "app.typography",
-      "tokenCount": 23
+      "tokenCount": 24
     },
     {
       "id": "app.palette",
@@ -231,7 +231,7 @@
     },
     {
       "id": "app.inspector",
-      "tokenCount": 46
+      "tokenCount": 47
     },
     {
       "id": "app.style-lab",
@@ -291,7 +291,7 @@
     },
     {
       "id": "app.search",
-      "tokenCount": 8
+      "tokenCount": 9
     },
     {
       "id": "renderer.chart-module",
@@ -307,11 +307,11 @@
     },
     {
       "id": "app.sidebar",
-      "tokenCount": 28
+      "tokenCount": 32
     },
     {
       "id": "app.shell",
-      "tokenCount": 31
+      "tokenCount": 32
     },
     {
       "id": "foundation.radius",
@@ -351,7 +351,7 @@
     },
     {
       "id": "runtime.titlebar",
-      "tokenCount": 8
+      "tokenCount": 12
     },
     {
       "id": "runtime.measured-layout",
@@ -367,7 +367,7 @@
     },
     {
       "id": "renderer.astrocart",
-      "tokenCount": 222
+      "tokenCount": 231
     },
     {
       "id": "renderer.astrolabe",
@@ -3600,6 +3600,99 @@
       }
     },
     {
+      "id": "--aries-astrocart-map-eclipse-contact-radius",
+      "name": "--aries-astrocart-map-eclipse-contact-radius",
+      "family": "renderer.astrocart",
+      "class": "public",
+      "role": "renderer-style",
+      "owner": "astrocart-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "px",
+      "default": "2.5px",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "2.5px"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/astrocart-style.ts"
+      ],
+      "bounds": {
+        "min": 1,
+        "max": 16,
+        "step": 0.5
+      }
+    },
+    {
+      "id": "--aries-astrocart-map-eclipse-curve-opacity",
+      "name": "--aries-astrocart-map-eclipse-curve-opacity",
+      "family": "renderer.astrocart",
+      "class": "public",
+      "role": "renderer-style",
+      "owner": "astrocart-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.9",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.9"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/astrocart-style.ts"
+      ],
+      "bounds": {
+        "min": 0,
+        "max": 1,
+        "step": 0.01
+      }
+    },
+    {
+      "id": "--aries-astrocart-map-eclipse-curve-width",
+      "name": "--aries-astrocart-map-eclipse-curve-width",
+      "family": "renderer.astrocart",
+      "class": "public",
+      "role": "renderer-style",
+      "owner": "astrocart-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "px",
+      "default": "0.8px",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.8px"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/astrocart-style.ts"
+      ],
+      "bounds": {
+        "min": 0.25,
+        "max": 8,
+        "step": 0.25
+      }
+    },
+    {
       "id": "--aries-astrocart-map-eclipse-fill-opacity",
       "name": "--aries-astrocart-map-eclipse-fill-opacity",
       "family": "renderer.astrocart",
@@ -3628,6 +3721,94 @@
         "min": 0,
         "max": 1,
         "step": 0.01
+      }
+    },
+    {
+      "id": "--aries-astrocart-map-eclipse-graticule-color",
+      "name": "--aries-astrocart-map-eclipse-graticule-color",
+      "family": "renderer.astrocart",
+      "class": "public",
+      "role": "renderer-style",
+      "owner": "astrocart-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "color",
+      "unit": "",
+      "default": "#59616a",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "#59616a"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/astrocart-style.ts"
+      ]
+    },
+    {
+      "id": "--aries-astrocart-map-eclipse-graticule-opacity",
+      "name": "--aries-astrocart-map-eclipse-graticule-opacity",
+      "family": "renderer.astrocart",
+      "class": "public",
+      "role": "renderer-style",
+      "owner": "astrocart-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "",
+      "default": "0.5",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.5"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/astrocart-style.ts"
+      ],
+      "bounds": {
+        "min": 0,
+        "max": 1,
+        "step": 0.01
+      }
+    },
+    {
+      "id": "--aries-astrocart-map-eclipse-graticule-width",
+      "name": "--aries-astrocart-map-eclipse-graticule-width",
+      "family": "renderer.astrocart",
+      "class": "public",
+      "role": "renderer-style",
+      "owner": "astrocart-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "number",
+      "unit": "px",
+      "default": "0.4px",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "0.4px"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/astrocart-style.ts"
+      ],
+      "bounds": {
+        "min": 0.25,
+        "max": 8,
+        "step": 0.25
       }
     },
     {
@@ -3905,6 +4086,32 @@
       }
     },
     {
+      "id": "--aries-astrocart-map-eclipse-magnitude-color",
+      "name": "--aries-astrocart-map-eclipse-magnitude-color",
+      "family": "renderer.astrocart",
+      "class": "public",
+      "role": "renderer-style",
+      "owner": "astrocart-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "color",
+      "unit": "",
+      "default": "#4f8cff",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "#4f8cff"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/astrocart-style.ts"
+      ]
+    },
+    {
       "id": "--aries-astrocart-map-eclipse-maximum-radius",
       "name": "--aries-astrocart-map-eclipse-maximum-radius",
       "family": "renderer.astrocart",
@@ -4055,6 +4262,32 @@
       }
     },
     {
+      "id": "--aries-astrocart-map-eclipse-rise-set-color",
+      "name": "--aries-astrocart-map-eclipse-rise-set-color",
+      "family": "renderer.astrocart",
+      "class": "public",
+      "role": "renderer-style",
+      "owner": "astrocart-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "color",
+      "unit": "",
+      "default": "#c9a7ff",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "#c9a7ff"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/astrocart-style.ts"
+      ]
+    },
+    {
       "id": "--aries-astrocart-map-eclipse-shadow-blur",
       "name": "--aries-astrocart-map-eclipse-shadow-blur",
       "family": "renderer.astrocart",
@@ -4172,6 +4405,32 @@
         "max": 40,
         "step": 0.25
       }
+    },
+    {
+      "id": "--aries-astrocart-map-eclipse-time-color",
+      "name": "--aries-astrocart-map-eclipse-time-color",
+      "family": "renderer.astrocart",
+      "class": "public",
+      "role": "renderer-style",
+      "owner": "astrocart-renderer",
+      "provider": "css-declaration",
+      "scope": "renderer",
+      "type": "color",
+      "unit": "",
+      "default": "#2ecc71",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "#2ecc71"
+        }
+      ],
+      "consumerFiles": [
+        "src/lib/chart/astrocart-style.ts"
+      ]
     },
     {
       "id": "--aries-astrocart-map-fallback-asc-color",
@@ -12312,6 +12571,7 @@
         "src/components/workshell/inspector-panel.tsx",
         "src/components/workshell/list-controls.tsx",
         "src/components/workshell/primdir-settings.tsx",
+        "src/components/workshell/relocate-dialog.tsx",
         "src/components/workshell/retained-pane-shell.tsx",
         "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/settings-search.tsx",
@@ -12525,6 +12785,7 @@
         "src/components/workshell/notes-panel.tsx",
         "src/components/workshell/pane-action-rail.tsx",
         "src/components/workshell/retained-pane-shell.tsx",
+        "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/synodic-cycle-list-view.tsx",
         "src/components/workshell/system-chart-picker.tsx",
         "src/components/workshell/text-export-actions.tsx",
@@ -12877,6 +13138,7 @@
         "src/components/workshell/license-management-panel.tsx",
         "src/components/workshell/list-controls.tsx",
         "src/components/workshell/place-search-field.tsx",
+        "src/components/workshell/relocate-dialog.tsx",
         "src/components/workshell/save-to-collection-dialog.tsx",
         "src/components/workshell/sectioned-table-view.tsx",
         "src/components/workshell/settings-dialog.tsx",
@@ -17206,12 +17468,17 @@
       "default": "1",
       "dependencies": [],
       "selectors": [
-        ":root"
+        ":root",
+        ":root[data-ui-face=\"hershey-simplex\"]"
       ],
       "declarations": [
         {
           "selector": ":root",
           "value": "1"
+        },
+        {
+          "selector": ":root[data-ui-face=\"hershey-simplex\"]",
+          "value": "0.9"
         }
       ],
       "consumerFiles": [
@@ -17234,12 +17501,22 @@
       "default": "0em",
       "dependencies": [],
       "selectors": [
-        ":root"
+        ":root",
+        ":root[data-ui-face=\"kosugi-aries\"]",
+        ":root[data-ui-face=\"system-ui\"]"
       ],
       "declarations": [
         {
           "selector": ":root",
           "value": "0em"
+        },
+        {
+          "selector": ":root[data-ui-face=\"system-ui\"]",
+          "value": "0.005em"
+        },
+        {
+          "selector": ":root[data-ui-face=\"kosugi-aries\"]",
+          "value": "0.09em"
         }
       ],
       "consumerFiles": [
@@ -17262,12 +17539,27 @@
       "default": "0em",
       "dependencies": [],
       "selectors": [
-        ":root"
+        ":root",
+        ":root[data-ui-face=\"hershey-simplex\"]",
+        ":root[data-ui-face=\"kosugi-aries\"]",
+        ":root[data-ui-face=\"system-ui\"]"
       ],
       "declarations": [
         {
           "selector": ":root",
           "value": "0em"
+        },
+        {
+          "selector": ":root[data-ui-face=\"hershey-simplex\"]",
+          "value": "-0.14em"
+        },
+        {
+          "selector": ":root[data-ui-face=\"system-ui\"]",
+          "value": "-0.05em"
+        },
+        {
+          "selector": ":root[data-ui-face=\"kosugi-aries\"]",
+          "value": "0.15em"
         }
       ],
       "consumerFiles": [
@@ -17339,6 +17631,37 @@
         "min": 13,
         "max": 32,
         "step": 1
+      }
+    },
+    {
+      "id": "--aries-font-line-height-splash",
+      "name": "--aries-font-line-height-splash",
+      "family": "app.typography",
+      "class": "public",
+      "role": "typography",
+      "owner": "app-theme",
+      "provider": "css-declaration",
+      "scope": "app",
+      "type": "number",
+      "unit": "",
+      "default": "1.55",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "1.55"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css"
+      ],
+      "bounds": {
+        "min": 1,
+        "max": 2,
+        "step": 0.05
       }
     },
     {
@@ -17449,6 +17772,7 @@
         "src/components/workshell/place-search-field.tsx",
         "src/components/workshell/primdir-settings.tsx",
         "src/components/workshell/profections-view.tsx",
+        "src/components/workshell/relocate-dialog.tsx",
         "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/settings-search.tsx",
         "src/components/workshell/support-diagnostics-dialog.tsx",
@@ -17917,6 +18241,7 @@
         "src/components/workshell/place-search-field.tsx",
         "src/components/workshell/primdir-settings.tsx",
         "src/components/workshell/profections-view.tsx",
+        "src/components/workshell/relocate-dialog.tsx",
         "src/components/workshell/retained-pane-shell.tsx",
         "src/components/workshell/role-point-chooser.tsx",
         "src/components/workshell/save-to-collection-dialog.tsx",
@@ -18282,6 +18607,7 @@
         "src/components/workshell/chart-editor-primitives.tsx",
         "src/components/workshell/license-management-panel.tsx",
         "src/components/workshell/place-search-field.tsx",
+        "src/components/workshell/relocate-dialog.tsx",
         "src/components/workshell/save-to-collection-dialog.tsx",
         "src/components/workshell/settings-dialog.tsx",
         "src/components/workshell/surveil-studies-dialog.tsx",
@@ -18431,6 +18757,7 @@
         "src/components/workshell/inspector-panel.tsx",
         "src/components/workshell/speculum-label-tuner.tsx",
         "src/components/workshell/typeface-tuner.tsx",
+        "src/components/workshell/wheel-preset-controls.tsx",
         "src/lib/theme/app-material-runtime.ts"
       ]
     },
@@ -19212,7 +19539,8 @@
         "src/components/workshell/app-theme-controls.tsx",
         "src/components/workshell/chart-style-panel.tsx",
         "src/components/workshell/inspector-panel.tsx",
-        "src/components/workshell/style-lab-color-picker.tsx"
+        "src/components/workshell/style-lab-color-picker.tsx",
+        "src/components/workshell/wheel-preset-controls.tsx"
       ]
     },
     {
@@ -19306,7 +19634,8 @@
         "src/components/workshell/app-theme-controls.tsx",
         "src/components/workshell/chart-style-panel.tsx",
         "src/components/workshell/inspector-panel.tsx",
-        "src/components/workshell/wheel-composition-controls.tsx"
+        "src/components/workshell/wheel-composition-controls.tsx",
+        "src/components/workshell/wheel-preset-controls.tsx"
       ]
     },
     {
@@ -19429,6 +19758,7 @@
         }
       ],
       "consumerFiles": [
+        "src/app/globals.css",
         "src/components/workshell/app-theme-controls.tsx",
         "src/components/workshell/chart-style-panel.tsx",
         "src/components/workshell/inspector-panel.tsx"
@@ -19534,6 +19864,37 @@
         "min": 2,
         "max": 20,
         "step": 1
+      }
+    },
+    {
+      "id": "--aries-inspector-speculum-leading",
+      "name": "--aries-inspector-speculum-leading",
+      "family": "app.inspector",
+      "class": "public",
+      "role": "inspector",
+      "owner": "inspector",
+      "provider": "css-declaration",
+      "scope": "component",
+      "type": "number",
+      "unit": "",
+      "default": "1.55",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "1.55"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css"
+      ],
+      "bounds": {
+        "min": 1,
+        "max": 2,
+        "step": 0.05
       }
     },
     {
@@ -19744,7 +20105,8 @@
         "src/components/workshell/app-theme-controls.tsx",
         "src/components/workshell/chart-style-panel.tsx",
         "src/components/workshell/inspector-panel.tsx",
-        "src/components/workshell/wheel-composition-controls.tsx"
+        "src/components/workshell/wheel-composition-controls.tsx",
+        "src/components/workshell/wheel-preset-controls.tsx"
       ]
     },
     {
@@ -19805,7 +20167,8 @@
       ],
       "consumerFiles": [
         "src/components/workshell/chart-style-panel.tsx",
-        "src/components/workshell/inspector-panel.tsx"
+        "src/components/workshell/inspector-panel.tsx",
+        "src/components/workshell/wheel-preset-controls.tsx"
       ]
     },
     {
@@ -20615,6 +20978,8 @@
       ],
       "consumerFiles": [
         "src/app/globals.css",
+        "src/components/workshell/place-search-field.tsx",
+        "src/components/workshell/relocate-dialog.tsx",
         "src/lib/list-tokens.ts"
       ],
       "bounds": {
@@ -21975,6 +22340,7 @@
         "src/components/workshell/browser-menu-bar.tsx",
         "src/components/workshell/chart-copy-control.tsx",
         "src/components/workshell/side-by-side-charts.tsx",
+        "src/components/workshell/sidebar-list-corner.tsx",
         "src/components/workshell/sidebar-sash.tsx",
         "src/components/workshell/text-export-actions.tsx",
         "src/components/workshell/titlebar-options-menu.tsx",
@@ -22008,6 +22374,7 @@
         "src/components/workshell/browser-menu-bar.tsx",
         "src/components/workshell/chart-copy-control.tsx",
         "src/components/workshell/side-by-side-charts.tsx",
+        "src/components/workshell/sidebar-list-corner.tsx",
         "src/components/workshell/sidebar-sash.tsx",
         "src/components/workshell/text-export-actions.tsx",
         "src/components/workshell/titlebar-options-menu.tsx",
@@ -24539,7 +24906,8 @@
         "src/app/globals.css",
         "src/components/workshell/app-theme-controls.tsx",
         "src/components/workshell/chart-style-panel.tsx",
-        "src/components/workshell/wheel-composition-controls.tsx"
+        "src/components/workshell/wheel-composition-controls.tsx",
+        "src/components/workshell/wheel-preset-controls.tsx"
       ]
     },
     {
@@ -24970,6 +25338,7 @@
         }
       ],
       "consumerFiles": [
+        "src/app/globals.css",
         "src/components/workshell/notes-panel.tsx"
       ],
       "bounds": {
@@ -25032,6 +25401,7 @@
         }
       ],
       "consumerFiles": [
+        "src/app/globals.css",
         "src/components/workshell/notes-panel.tsx"
       ],
       "bounds": {
@@ -25416,6 +25786,7 @@
         }
       ],
       "consumerFiles": [
+        "src/app/globals.css",
         "src/components/workshell/astrocart-controls.tsx",
         "src/components/workshell/calendar-prototype-view.tsx",
         "src/components/workshell/directions-view.tsx",
@@ -25494,6 +25865,7 @@
         }
       ],
       "consumerFiles": [
+        "src/app/globals.css",
         "src/components/workshell/aspect-list-panel.tsx",
         "src/components/workshell/chart-event-search-controls.tsx",
         "src/components/workshell/chart-events-library.tsx",
@@ -25503,6 +25875,7 @@
         "src/components/workshell/list-pane-split.tsx",
         "src/components/workshell/pd-positions-view.tsx",
         "src/components/workshell/side-by-side-charts.tsx",
+        "src/components/workshell/sidebar-list-corner.tsx",
         "src/components/workshell/transit-list-filter-drawer.tsx",
         "src/lib/list-tokens.ts"
       ],
@@ -26045,6 +26418,7 @@
         "src/components/workshell/notes-panel.tsx",
         "src/components/workshell/place-search-field.tsx",
         "src/components/workshell/primdir-settings.tsx",
+        "src/components/workshell/relocate-dialog.tsx",
         "src/components/workshell/retained-pane-shell.tsx",
         "src/components/workshell/save-to-collection-dialog.tsx",
         "src/components/workshell/sectioned-table-view.tsx",
@@ -26472,6 +26846,7 @@
         }
       ],
       "consumerFiles": [
+        "src/components/workshell/bottom-table-pane.tsx",
         "src/components/workshell/graph-ephemeris-view.tsx",
         "src/components/workshell/sidebar-sash.tsx"
       ]
@@ -26677,7 +27052,8 @@
         }
       ],
       "consumerFiles": [
-        "src/app/globals.css"
+        "src/app/globals.css",
+        "src/components/workshell/transit-search-view.tsx"
       ]
     },
     {
@@ -26756,6 +27132,36 @@
       ],
       "consumerFiles": [
         "src/app/globals.css"
+      ]
+    },
+    {
+      "id": "--aries-search-side-slot-min",
+      "name": "--aries-search-side-slot-min",
+      "family": "app.search",
+      "class": "derived",
+      "role": "search",
+      "owner": "search-surfaces",
+      "provider": "css-expression",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "calc(var(--aries-search-glyph-size) + var(--aries-control-gap-compact) + var(--aries-search-marker-size) * 1.4)",
+      "dependencies": [
+        "--aries-control-gap-compact",
+        "--aries-search-glyph-size",
+        "--aries-search-marker-size"
+      ],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "calc(var(--aries-search-glyph-size) + var(--aries-control-gap-compact) + var(--aries-search-marker-size) * 1.4)"
+        }
+      ],
+      "consumerFiles": [
+        "src/components/workshell/transit-search-view.tsx"
       ]
     },
     {
@@ -27552,6 +27958,65 @@
       }
     },
     {
+      "id": "--aries-sidebar-close-icon",
+      "name": "--aries-sidebar-close-icon",
+      "family": "app.sidebar",
+      "class": "derived",
+      "role": "sidebar",
+      "owner": "workspace-sidebar",
+      "provider": "css-expression",
+      "scope": "component",
+      "type": "color",
+      "unit": "",
+      "default": "color-mix(in srgb, var(--aries-text-primary) var(--aries-sidebar-close-tone), var(--aries-background))",
+      "dependencies": [
+        "--aries-background",
+        "--aries-sidebar-close-tone",
+        "--aries-text-primary"
+      ],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "color-mix(in srgb, var(--aries-text-primary) var(--aries-sidebar-close-tone), var(--aries-background))"
+        }
+      ],
+      "consumerFiles": [
+        "src/components/workshell/notes-panel.tsx",
+        "src/components/workshell/sidebar-list-corner.tsx"
+      ]
+    },
+    {
+      "id": "--aries-sidebar-close-icon-size",
+      "name": "--aries-sidebar-close-icon-size",
+      "family": "app.sidebar",
+      "class": "runtime",
+      "role": "sidebar",
+      "owner": "workspace-sidebar",
+      "provider": "css-declaration",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "12px",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "12px"
+        }
+      ],
+      "consumerFiles": [
+        "src/components/workshell/notes-panel.tsx",
+        "src/components/workshell/sidebar-list-corner.tsx",
+        "src/stores/sidebar-band-store.ts"
+      ]
+    },
+    {
       "id": "--aries-sidebar-close-inset",
       "name": "--aries-sidebar-close-inset",
       "family": "app.sidebar",
@@ -27591,6 +28056,60 @@
       }
     },
     {
+      "id": "--aries-sidebar-close-tone",
+      "name": "--aries-sidebar-close-tone",
+      "family": "app.sidebar",
+      "class": "runtime",
+      "role": "sidebar",
+      "owner": "workspace-sidebar",
+      "provider": "css-declaration",
+      "scope": "component",
+      "type": "number",
+      "unit": "%",
+      "default": "20%",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "20%"
+        }
+      ],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/stores/sidebar-band-store.ts"
+      ]
+    },
+    {
+      "id": "--aries-sidebar-corner-gap",
+      "name": "--aries-sidebar-corner-gap",
+      "family": "app.sidebar",
+      "class": "runtime",
+      "role": "sidebar",
+      "owner": "workspace-sidebar",
+      "provider": "css-declaration",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "8px",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "8px"
+        }
+      ],
+      "consumerFiles": [
+        "src/components/workshell/sidebar-list-corner.tsx",
+        "src/stores/sidebar-band-store.ts"
+      ]
+    },
+    {
       "id": "--aries-sidebar-drag-opacity",
       "name": "--aries-sidebar-drag-opacity",
       "family": "app.sidebar",
@@ -27615,7 +28134,8 @@
       "consumerFiles": [
         "src/components/workshell/app-sidebar-sortable.tsx",
         "src/components/workshell/collection-tree.tsx",
-        "src/components/workshell/sidebar-tab-drag-preview.tsx"
+        "src/components/workshell/sidebar-tab-drag-preview.tsx",
+        "src/components/workshell/system-chart-picker.tsx"
       ],
       "bounds": {
         "min": 0.15,
@@ -27649,8 +28169,7 @@
         }
       ],
       "consumerFiles": [
-        "src/components/workshell/app-sidebar.tsx",
-        "src/components/workshell/collection-tree.tsx"
+        "src/components/workshell/app-sidebar.tsx"
       ]
     },
     {
@@ -28091,7 +28610,8 @@
         }
       ],
       "consumerFiles": [
-        "src/components/workshell/app-sidebar.tsx"
+        "src/components/workshell/app-sidebar.tsx",
+        "src/components/workshell/collection-tree.tsx"
       ]
     },
     {
@@ -33493,11 +34013,44 @@
       ],
       "consumerFiles": [
         "src/app/globals.css",
-        "src/components/workshell/workspace-content.tsx"
+        "src/components/workshell/workspace-content.tsx",
+        "src/stores/sidebar-band-store.ts"
       ],
       "bounds": {
         "min": 0,
         "max": 20,
+        "step": 1
+      }
+    },
+    {
+      "id": "--aries-titlebar-group-gap",
+      "name": "--aries-titlebar-group-gap",
+      "family": "app.shell",
+      "class": "public",
+      "role": "shell",
+      "owner": "workspace-shell",
+      "provider": "css-declaration",
+      "scope": "app",
+      "type": "number",
+      "unit": "px",
+      "default": "14px",
+      "dependencies": [],
+      "selectors": [
+        ":root"
+      ],
+      "declarations": [
+        {
+          "selector": ":root",
+          "value": "14px"
+        }
+      ],
+      "consumerFiles": [
+        "src/components/workshell/workspace-content.tsx",
+        "src/stores/sidebar-band-store.ts"
+      ],
+      "bounds": {
+        "min": 4,
+        "max": 32,
         "step": 1
       }
     },
@@ -33530,6 +34083,7 @@
         "src/app/globals.css",
         "src/components/workshell/browser-menu-bar.tsx",
         "src/components/workshell/chart-copy-control.tsx",
+        "src/components/workshell/sidebar-list-corner.tsx",
         "src/components/workshell/titlebar-options-menu.tsx",
         "src/components/workshell/workspace-content.tsx"
       ]
@@ -33562,6 +34116,7 @@
       "consumerFiles": [
         "src/app/globals.css",
         "src/components/workshell/browser-menu-bar.tsx",
+        "src/components/workshell/sidebar-list-corner.tsx",
         "src/components/workshell/titlebar-options-menu.tsx",
         "src/components/workshell/workspace-content.tsx"
       ]
@@ -33594,6 +34149,7 @@
       "consumerFiles": [
         "src/components/workshell/browser-menu-bar.tsx",
         "src/components/workshell/chart-copy-control.tsx",
+        "src/components/workshell/sidebar-list-corner.tsx",
         "src/components/workshell/titlebar-options-menu.tsx",
         "src/components/workshell/workspace-content.tsx"
       ]
@@ -49488,6 +50044,7 @@
       ],
       "consumerFiles": [
         "src/components/workshell/browser-menu-bar.tsx",
+        "src/components/workshell/sidebar-list-corner.tsx",
         "src/components/workshell/titlebar-options-menu.tsx",
         "src/components/workshell/workspace-content.tsx"
       ]
@@ -49518,6 +50075,7 @@
       ],
       "consumerFiles": [
         "src/components/workshell/browser-menu-bar.tsx",
+        "src/components/workshell/sidebar-list-corner.tsx",
         "src/components/workshell/titlebar-options-menu.tsx",
         "src/components/workshell/workspace-content.tsx"
       ]
@@ -49552,7 +50110,9 @@
         }
       ],
       "consumerFiles": [
+        "src/app/globals.css",
         "src/components/workshell/browser-menu-bar.tsx",
+        "src/components/workshell/sidebar-list-corner.tsx",
         "src/components/workshell/titlebar-options-menu.tsx",
         "src/components/workshell/workspace-content.tsx"
       ]
@@ -49608,7 +50168,9 @@
         }
       ],
       "consumerFiles": [
+        "src/app/globals.css",
         "src/components/workshell/browser-menu-bar.tsx",
+        "src/components/workshell/sidebar-list-corner.tsx",
         "src/components/workshell/titlebar-options-menu.tsx",
         "src/components/workshell/workspace-content.tsx"
       ]
@@ -50009,7 +50571,9 @@
           "value": "var(--aries-radius-xs)"
         }
       ],
-      "consumerFiles": []
+      "consumerFiles": [
+        "src/components/ui/dropdown-menu.tsx"
+      ]
     },
     {
       "id": "--morinus-scrollbar-width",
@@ -50033,7 +50597,9 @@
           "value": "8px"
         }
       ],
-      "consumerFiles": []
+      "consumerFiles": [
+        "src/components/ui/dropdown-menu.tsx"
+      ]
     },
     {
       "id": "--morinus-sidebar-default-width",
@@ -51756,7 +52322,55 @@
         }
       ],
       "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/sidebar-list-corner.tsx",
         "src/components/workshell/workspace-content.tsx"
+      ]
+    },
+    {
+      "id": "--titlebar-field-left",
+      "name": "--titlebar-field-left",
+      "family": "runtime.titlebar",
+      "class": "runtime",
+      "role": "measured-titlebar-field-left",
+      "owner": "workspace-titlebar",
+      "provider": "react-inline",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "0px",
+      "dependencies": [],
+      "selectors": [],
+      "declarations": [],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/workspace-content.tsx"
+      ],
+      "runtimeProviderFiles": [
+        "src/components/workshell/workspace-content.tsx"
+      ]
+    },
+    {
+      "id": "--titlebar-field-right",
+      "name": "--titlebar-field-right",
+      "family": "runtime.titlebar",
+      "class": "runtime",
+      "role": "measured-titlebar-field-right",
+      "owner": "workspace-titlebar",
+      "provider": "react-inline",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "0px",
+      "dependencies": [],
+      "selectors": [],
+      "declarations": [],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/lib/titlebar-field.ts"
+      ],
+      "runtimeProviderFiles": [
+        "src/lib/titlebar-field.ts"
       ]
     },
     {
@@ -51792,6 +52406,7 @@
         "src/app/globals.css",
         "src/components/workshell/bottom-table-pane.tsx",
         "src/components/workshell/graph-ephemeris-view.tsx",
+        "src/components/workshell/sidebar-list-corner.tsx",
         "src/components/workshell/temporal-confluence-view.tsx",
         "src/components/workshell/workspace-content.tsx"
       ]
@@ -51828,6 +52443,29 @@
       ]
     },
     {
+      "id": "--titlebar-left-reserve",
+      "name": "--titlebar-left-reserve",
+      "family": "runtime.titlebar",
+      "class": "runtime",
+      "role": "measured-titlebar-left-reserve",
+      "owner": "workspace-titlebar",
+      "provider": "react-inline",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "0px",
+      "dependencies": [],
+      "selectors": [],
+      "declarations": [],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/workspace-content.tsx"
+      ],
+      "runtimeProviderFiles": [
+        "src/components/workshell/workspace-content.tsx"
+      ]
+    },
+    {
       "id": "--titlebar-pane-pad-top",
       "name": "--titlebar-pane-pad-top",
       "family": "runtime.titlebar",
@@ -51850,7 +52488,32 @@
         }
       ],
       "consumerFiles": [
+        "src/app/globals.css",
         "src/components/workshell/side-by-side-charts.tsx",
+        "src/components/workshell/sidebar-list-corner.tsx",
+        "src/components/workshell/workspace-content.tsx"
+      ]
+    },
+    {
+      "id": "--titlebar-right-reserve",
+      "name": "--titlebar-right-reserve",
+      "family": "runtime.titlebar",
+      "class": "runtime",
+      "role": "measured-titlebar-right-reserve",
+      "owner": "workspace-titlebar",
+      "provider": "react-inline",
+      "scope": "component",
+      "type": "number",
+      "unit": "px",
+      "default": "0px",
+      "dependencies": [],
+      "selectors": [],
+      "declarations": [],
+      "consumerFiles": [
+        "src/app/globals.css",
+        "src/components/workshell/workspace-content.tsx"
+      ],
+      "runtimeProviderFiles": [
         "src/components/workshell/workspace-content.tsx"
       ]
     },

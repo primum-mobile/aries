@@ -17,7 +17,7 @@ export function filterArabicParts(parts: readonly ArabicPartMeta[], query: strin
   const words = fold(query).split(/\s+/).filter(Boolean);
   if (words.length === 0) return [...parts];
   return parts.filter((part) => {
-    const text = fold(`${part.name} ${part.formula} ${part.nocturnalFormula ?? ""}`);
+    const text = fold(`${part.name} ${part.formula} ${part.nightFormula ?? ""} ${part.femaleFormula ?? ""}`);
     return words.every((word) => text.includes(word));
   });
 }

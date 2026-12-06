@@ -1672,9 +1672,23 @@ def _mutual_reception_item(chrt, options, planet_index, lon=None):
 	}
 
 
-def _nearest_signal_text(chrt, planet_index):
+def _chart_phasis_mode(chrt, options=None):
+	"""The phasis mode of the chart, as the chart overlay reads it."""
+	for source in (getattr(chrt, 'options', None), options):
+		mode = getattr(source, 'phasismode', None) if source is not None else None
+		if mode is not None:
+			try:
+				return int(mode)
+			except Exception:
+				continue
+	return radixsignals.PHASIS_MODE_ASTRONOMICAL
+
+
+def _nearest_signal_text(chrt, planet_index, options=None):
 	try:
-		signals = radixsignals.get_radix_overlay_signals(chrt)
+		signals = radixsignals.get_radix_overlay_signals(
+			chrt, phasis_mode=_chart_phasis_mode(chrt, options),
+		)
 	except Exception:
 		return None
 
@@ -2743,7 +2757,7 @@ def _build_payload(region, options, defer_signals=False):
 		phasis_row = None
 		void_course_row = None
 		if not is_luminary and not defer_signals:
-			phase = _nearest_signal_text(chrt, planet_index) if chrt is not None else None
+			phase = _nearest_signal_text(chrt, planet_index, options) if chrt is not None else None
 			# No nearby phasis/station signal means no row, not an em-dash row.
 			if phase:
 				phasis_row = '%s: %s' % (_safe_text('Phasis', 'Phasis'), phase)

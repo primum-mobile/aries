@@ -11,10 +11,11 @@ import { createPortal } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 
-import { Bell, CalendarDays, CalendarRange, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Coffee, Columns2, Ellipsis, IceCreamCone, Map as MapIcon, PanelLeft, NotebookPen, Pencil, RotateCcw, ScrollText, Search, Settings, type LucideIcon } from "lucide-react";
+import { Bell, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Coffee, Ellipsis, IceCreamCone, Map as MapIcon, RotateCcw, Search, Settings, type LucideIcon } from "lucide-react";
 import { radixPaneOwner } from "@/lib/radix-pane-state";
-import { handleChartEventsMenuAction } from "./chart-events-actions";
+import { toggleChartEventsPane } from "./chart-events-pane-toggle";
 import { shouldRestoreWorkspaceKeyboardFocus } from "./workspace-keyboard-focus";
+import { attachTitlebarFieldRow, publishTitlebarRightTrack, rightTrackWidth } from "@/lib/titlebar-field";
 import { SideBySideCharts, useSideBySideCommand } from "./side-by-side-charts";
 import { SpeculumSourceContext } from "./speculum-source-context";
 import { aspectListViewContext } from "@/lib/chart/aspect-list-context";
@@ -86,6 +87,15 @@ import {
   parseDateDisplayInput,
   type DateConvention,
 } from "@/lib/date-display";
+import {
+  adjacentMomentSegment,
+  momentSegmentAtCaret,
+  momentSegmentRange,
+  textOffsetAtPointer,
+  typeMomentDigit,
+  WHEEL_STEP_PX,
+  type MomentSegment,
+} from "@/lib/date-segments";
 import { resolveListFocusDatetime } from "@/lib/list-follow-policy";
 import { LIST_PANE_CLASSES } from "@/lib/list-tokens";
 import { cn } from "@/lib/utils";
@@ -101,9 +111,9 @@ import {
   withStepCount,
   type NavbarOptionsPatch,
 } from "./navbar-menu";
-import { bottomPaneDocumentHead, hostsRightPanes } from "./chart-launch-parent";
-import { BOTTOM_PANE_COLUMN_CLASS, BottomTablePane, useBottomPaneShown } from "./bottom-table-pane";
-import { bottomPaneDocumentTiles } from "@/stores/bottom-pane-document-store";
+import { bottomPaneDocumentHead, bottomPaneShows, hostsRightPanes } from "./chart-launch-parent";
+import { BOTTOM_PANE_COLUMN_CLASS, BottomPaneSash, BottomTablePane, useBottomPaneShown } from "./bottom-table-pane";
+import { bottomPaneDocumentTiles, openBottomPaneTable } from "@/stores/bottom-pane-document-store";
 import { useWorkspaceManifest } from "@/stores/use-workspace-manifest";
 import type { GraphicEphemerisDisplayMode } from "./graph-ephemeris-view";
 import { EphemerisViewControls } from "./ephemeris-view-controls";
@@ -120,13 +130,13 @@ import {
 } from "./astrocart-controls";
 import { activeRightPaneModule } from "./right-pane-layout";
 import {
-  closeInspectorAndNotes,
-  closeWorkspaceTransientPanes,
+  hideWorkspaceSidebar,
   toggleWorkspaceInspector,
   toggleWorkspaceNotes,
 } from "./workspace-ui-commands";
 import {
   localizedWorkspaceDocumentTitle,
+  requestCloseSidebarNotes,
   useWorkspaceStore,
   type FeatureCatalogPaneState,
   type TimeLordTableId,
@@ -203,12 +213,20 @@ import {
   TouchPaneRestoreBar,
   useTouchPanePresentation,
 } from "./touch-pane-chrome";
+import type { ImperativePanelHandle } from "react-resizable-panels";
+import { SidebarListCorner } from "./sidebar-list-corner";
+import { TitlebarGlyph } from "./titlebar-glyphs";
+import { SidebarBandTunerHost } from "./sidebar-band-tuner";
+import { useSidebarBandAttribute, useSidebarBandStore } from "@/stores/sidebar-band-store";
 import type { SettingsTabId } from "./settings-dialog";
 import {
   chartNavbarHoverZoneFromRect,
   setChartNavbarHoverZone,
 } from "./chart-navbar-hover-zone";
 import { SYMBOL_FONT_CSS, resolveSymbolFont } from "@/lib/chart/symbol-font";
+
+/** The sash's open: the pane's document on the Speculum, as Cmd+J opens it. */
+const openSpeculum = () => openBottomPaneTable("positions");
 
 /** The bottom pane's tiles before the daemon's open list is known. */
 const NO_BOTTOM_PANE_TILES: readonly string[] = [];
@@ -230,10 +248,6 @@ const AstrologSphereView = dynamic(
 );
 const MundaneChartView = dynamic(
   () => import("./mundane-chart-view").then((mod) => mod.MundaneChartView),
-  { loading: () => null },
-);
-const AscensionalTransitsView = dynamic(
-  () => import("./ascensional-transits-view").then((mod) => mod.AscensionalTransitsView),
   { loading: () => null },
 );
 const DirectionsView = dynamic(
@@ -344,11 +358,9 @@ function isChartBearingSurfaceDocument(doc: WorkspaceDocument | null | undefined
 function isAspectListQueryHostDocument(
   doc: WorkspaceDocument | null | undefined,
 ): doc is WorkspaceDocument {
-  // Aspect List follows every live chart-session document. The AT child is a
-  // chart-backed special surface even though it owns additional right-pane
-  // chrome; the remaining exclusions are view-only documents with no chart
-  // session to query.
-  return isChartBearingSurfaceDocument(doc) || doc?.kind === "ascensional-transits";
+  // Aspect List follows every live chart-session document; the exclusions
+  // are view-only documents with no chart session to query.
+  return isChartBearingSurfaceDocument(doc);
 }
 
 function isChartBearingSurfaceKind(kind: WorkspaceDocument["kind"] | null | undefined): boolean {
@@ -1102,16 +1114,6 @@ function ActiveSurfaceArea({
       />
     );
   }
-  if (activeDoc?.kind === "ascensional-transits" && usesLegacyAscensionalRenderer(chart)) {
-    return (
-      <ChartArea
-        chart={chart}
-        activeDoc={activeDoc}
-        navbar={navbar}
-        surface={<AscensionalTransitsView key={activeDoc.id} document={activeDoc} renderSnapshot={chart} snapshotData={chart?.mundaneChart} />}
-      />
-    );
-  }
   return (
     <ChartArea chart={chart} activeDoc={activeDoc} navbar={navbar} />
   );
@@ -1342,9 +1344,9 @@ function EmptyWorkspace() {
             {splash.title.slice(1)}
           </span>
         </div>
-        <div className="mt-[5px] text-[length:var(--aries-font-size-reading)] leading-tight">{splash.subtitle}</div>
+        <div className="aries-splash-text mt-[5px] text-[length:var(--aries-font-size-reading)]">{splash.subtitle}</div>
         {/* Info lines — faithful to wx's mtexts 'FreeSoft' + 'Description'. */}
-        <div className="mt-[10px] flex flex-col text-[length:var(--aries-font-size-micro)] leading-normal text-[color:var(--aries-text-muted)]">
+        <div className="aries-splash-text mt-[10px] flex flex-col text-[length:var(--aries-font-size-micro)] text-[color:var(--aries-text-muted)]">
           {splash.infoLines.map((line, index) => (
             <span key={`${index}:${line}`}>{line}</span>
           ))}
@@ -1352,7 +1354,7 @@ function EmptyWorkspace() {
         <a
           href={splash.supportUrl}
           onClick={handleSupportClick}
-          className="mt-[10px] inline-flex items-center gap-1 text-[length:var(--aries-font-size-micro)] leading-normal text-[color:var(--aries-text-muted)] opacity-80 hover:underline"
+          className="aries-splash-text mt-[10px] inline-flex items-center gap-1 text-[length:var(--aries-font-size-micro)] text-[color:var(--aries-text-muted)] opacity-80 hover:underline"
         >
           <Coffee aria-hidden className="size-3" strokeWidth={1.6} />
           {splash.supportText}
@@ -1402,6 +1404,7 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
   // baked into map.html (window.addEventListener('message', …)).
   const t = useT();
   const tf = useTFallback();
+  const sidebarBand = useSidebarBandAttribute();
   // A retained hidden map must not re-render for every active chart time step.
   // On reactivation the selector immediately exposes the latest event and the
   // existing sequence/relevance logic performs one coherent refresh.
@@ -1518,14 +1521,17 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
   const [steppingLayerCursor, setSteppingLayerCursor] = React.useState(false);
   const [viewStateReadyFor, setViewStateReadyFor] = React.useState<string | null>(null);
   const astrocartControlsPane = useWorkspaceStore((state) => state.astrocartControlsPane);
-  const openAstrocartControlsPane = useWorkspaceStore(
-    (state) => state.openAstrocartControlsPane,
-  );
+  // The map controls are the map's sidebar home: the Map button acts as I, the sash hides the sidebar.
+  const toggleMapSidebar = useWorkspaceStore((state) => state.toggleInspector);
+  const hideMapSidebar = useWorkspaceStore((state) => state.closeSidebar);
   const closeAstrocartControlsPane = useWorkspaceStore(
     (state) => state.closeAstrocartControlsPane,
   );
   const featureCatalogPane = useWorkspaceStore((state) => state.featureCatalogPane);
   const closeFeatureCatalogPane = useWorkspaceStore((state) => state.closeFeatureCatalogPane);
+  // The Eclipses list opens beside the map (E), as it does beside the Astrolabe.
+  const eclipsesPane = useWorkspaceStore((state) => state.eclipsesPane);
+  const closeEclipsesPane = useWorkspaceStore((state) => state.closeEclipsesPane);
   const rightPaneWidth = useFrameLayoutStore((state) => state.rightPaneWidth);
   const theme = useThemeStore((s) => s.theme);
   const bootTheme = theme?.mode === "light" ? "light" : "dark";
@@ -1576,7 +1582,8 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
     active && astrocartControlsPane?.documentId === documentId;
   const activePaneKind = active && featureCatalogPane
     ? "feature-catalog"
-    : controlsOpen ? "astrocart-controls" : null;
+    : controlsOpen ? "astrocart-controls"
+    : active && eclipsesPane ? "eclipses" : null;
   const activePanePolicy = rightPaneWidthPolicy(activePaneKind);
   const effectivePaneWidth = activePaneKind
     ? clampRightPaneWidth(rightPaneWidth, activePanePolicy)
@@ -1585,6 +1592,12 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
     activePaneKind !== null,
     effectivePaneWidth,
   );
+  // The titlebar title sits over the map field: the active map tells it where
+  // its sidebar track ends, in the frame the track changes.
+  useLayoutEffect(() => {
+    if (!active) return;
+    publishTitlebarRightTrack(rightTrackWidth(paneTrack.open, paneTrack.width), paneTrack.transitioning);
+  }, [active, paneTrack.open, paneTrack.transitioning, paneTrack.width]);
   // View-only Astrocartography documents are not themselves rebuilt by a
   // global house-system change, even though their reference geometry depends
   // on the parent radix's new houses. Include that option event explicitly so
@@ -2272,6 +2285,16 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
       natalLayer: t("astrocart.overlay.natalLayer"),
       transitLayer: t("astrocart.overlay.transitLayer"),
       progressionLayer: t("astrocart.overlay.progressionLayer"),
+      eclipseGreatest: t("astrocart.eclipse.greatest"),
+      eclipseSubsolar: t("astrocart.eclipse.subsolar"),
+      eclipseTimeUt: t("astrocart.eclipse.timeUt"),
+      eclipseContactLabels: {
+        P1: t("astrocart.eclipse.contactP1"),
+        P2: t("astrocart.eclipse.contactP2"),
+        P3: t("astrocart.eclipse.contactP3"),
+        P4: t("astrocart.eclipse.contactP4"),
+      },
+      numberLocale: locale,
       techniqueLabels: Object.fromEntries(
         ASTROCART_DYNAMIC_TECHNIQUE_IDS.map((technique) => [
           technique,
@@ -2298,7 +2321,7 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
       },
       "*",
     );
-  }, [active, astrocartLabelRevision, iframeReady, mapInstanceKey, t, tf]);
+  }, [active, astrocartLabelRevision, iframeReady, locale, mapInstanceKey, t, tf]);
 
   React.useEffect(() => {
     if (!active || !iframeReady || !url || viewStateReadyFor === viewStateKey) return;
@@ -3241,11 +3264,21 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
   // Eclipse shadow-path overlay — fetch the daemon-computed GeoJSON
   // (eclipsepath.build_solar_eclipse_path_geojson via /api/astrocart/
   // eclipse-path) and push it through the postMessage twin of wx's
-  // RunScript setEclipseData (astrocartframe.py:442-456). map.html owns the
-  // shadow/fill/limits/center/max layers and fits a newly opened eclipse once.
+  // RunScript setEclipseData (astrocartframe.py:442-456). Every solar
+  // eclipse, partial ones included, returns a collection. map.html owns the
+  // path and curve layers and frames a newly opened eclipse once.
   // ACG line-mode changes reuse that eclipse payload and preserve the camera.
   React.useEffect(() => {
-    if (!active || !iframeReady || !linesPushed || !eclipseEvent) return;
+    if (!active || !iframeReady || !linesPushed) return;
+    if (!eclipseEvent) {
+      // A reused map reopened without an eclipse drops the one it shows,
+      // with its caption; the camera stays.
+      if (completedEclipseKeyRef.current?.startsWith(`${mapInstanceKey}:`)) {
+        iframeRef.current?.contentWindow?.postMessage({ type: "aries.setEclipseData", payload: null }, "*");
+      }
+      completedEclipseKeyRef.current = null;
+      return;
+    }
     const eclipseKey = `${mapInstanceKey}:${eclipseEvent.jdUt}:${eclipseEvent.retflag ?? 0}`;
     if (completedEclipseKeyRef.current === eclipseKey) return;
     const controller = new AbortController();
@@ -3605,13 +3638,7 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
             aria-label={t("astrocart.config.open")}
             title={t("astrocart.config.open")}
             aria-pressed={controlsOpen}
-            onClick={() => {
-              if (controlsOpen) {
-                closeAstrocartControlsPane();
-              } else {
-                openAstrocartControlsPane({ documentId });
-              }
-            }}
+            onClick={toggleMapSidebar}
             className={cn(
               LIST_PANE_CLASSES.segmentedButton,
               "flex w-[var(--aries-control-height-compact)] items-center justify-center px-0",
@@ -3648,7 +3675,7 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
           width={effectivePaneWidth}
           minWidth={activePanePolicy.minContentWidth}
           onResizeStart={paneTrack.stopTransition}
-          onCollapse={activePaneKind === "feature-catalog" ? closeFeatureCatalogPane : closeAstrocartControlsPane}
+          onCollapse={hideMapSidebar}
         />
       ) : null}
       <aside
@@ -3657,6 +3684,7 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
         data-aries-surface="panel"
         data-right-pane-module={activePaneKind ?? undefined}
         data-right-pane-role={activePaneKind ? activePanePolicy.role : undefined}
+        data-sidebar-band={sidebarBand}
         className="box-border min-w-0 overflow-hidden border-l border-[color:var(--aries-titlebar-seam-rule)] bg-[var(--aries-panel-background)] pt-[var(--titlebar-pane-pad-top)] text-[color:var(--aries-panel-text)] [&>*]:bg-transparent"
         style={
           {
@@ -3665,6 +3693,7 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
           } as React.CSSProperties
         }
       >
+        {activePaneKind ? <SidebarListCorner /> : null}
         <div hidden={!controlsOpen} className="h-full">
           <AstrocartControls
             chartTitle={chartTitle}
@@ -3697,6 +3726,16 @@ const AstrocartSurface = React.memo(function AstrocartSurface({
         </div>
         {featureCatalogPane && active ? (
           <FeatureCatalogPaneContent pane={featureCatalogPane} onClose={closeFeatureCatalogPane} />
+        ) : null}
+        {activePaneKind === "eclipses" && eclipsesPane ? (
+          <RightInspectorPaneFrame kind="eclipses">
+            <EclipsesView
+              documentId={eclipsesPane.documentId}
+              sourceName={eclipsesPane.sourceName}
+              sarosRequest={eclipsesPane.sarosRequest}
+              onClose={closeEclipsesPane}
+            />
+          </RightInspectorPaneFrame>
         ) : null}
       </aside>
     </div>
@@ -3755,11 +3794,16 @@ export function UnifiedTitleBar({
 }) {
   const toggleSidebar = useFrameLayoutStore((s) => s.toggleSidebar);
   const sidebarOpen = useFrameLayoutStore((s) => s.sidebarOpen);
+  // The Inspector glyph lights only while the tab's home shows: the Inspector,
+  // or on the Graphic Ephemeris its view controls.
   const inspectorOpen = useFrameLayoutStore((s) => s.inspectorOpen);
+  const ephemerisHomeShown = useWorkspaceStore((s) => s.ephemerisControlsPane !== null);
+  const homeShown = inspectorOpen || ephemerisHomeShown;
   const notesPaneOpen = useFrameLayoutStore((s) => s.notesPaneOpen);
+  // The Inspector glyph's place is a band tuner trial; the outer end ships.
+  const inspectorGlyphPlace = useSidebarBandStore((s) => s.inspectorPlace);
   const requestChartEditor = useWorkspaceStore((s) => s.requestChartEditor);
   const chartEventsPane = useWorkspaceStore((s) => s.chartEventsPane);
-  const closeChartEventsPane = useWorkspaceStore((s) => s.closeChartEventsPane);
   const eventsOwner = useDaemonWorkspaceStore((s) => radixPaneOwner(s.documents, activeDoc?.id ?? null));
   const transitSearchPane = useWorkspaceStore((s) => s.transitSearchPane);
   const openTransitSearchPane = useWorkspaceStore((s) => s.openTransitSearchPane);
@@ -3768,6 +3812,16 @@ export function UnifiedTitleBar({
   const mobile = useMobileLayout();
   const vanillaMode = useVanillaMode().active;
   const captionActionsRef = useRef<HTMLDivElement>(null);
+  // Desktop: the title sits over the chart field and keeps clear of the left
+  // controls and the right glyph cluster (globals.css, titlebar-field.ts).
+  const headerRef = useRef<HTMLElement>(null);
+  const navigationRef = useRef<HTMLDivElement>(null);
+  const titleRowRef = useRef<HTMLDivElement | null>(null);
+  const measureTitleFieldRef = useRef<() => void>(() => {});
+  const setTitleRow = React.useCallback((element: HTMLDivElement | null) => {
+    titleRowRef.current = element;
+    attachTitlebarFieldRow(element);
+  }, []);
   const sideBySideCommand = useSideBySideCommand();
   const t = useT();
   const daemonDocuments = useDaemonWorkspaceStore((s) => s.documents);
@@ -3824,8 +3878,10 @@ export function UnifiedTitleBar({
     const captionActions = captionActionsRef.current;
     root.classList.add("is-tauri");
     if (platform) root.classList.add(`is-${platform}`);
-    const setCaptionInset = (inset: number) =>
+    const setCaptionInset = (inset: number) => {
       captionActions?.style.setProperty("margin-right", `${inset}px`);
+      measureTitleFieldRef.current();
+    };
     let stopCaptionInset = () => {};
     if (platform === "windows") {
       setCaptionInset(resolveWindowsCaptionInset());
@@ -3838,6 +3894,35 @@ export function UnifiedTitleBar({
       captionActions?.style.removeProperty("margin-right");
     };
   }, []);
+  // The reserves change only when a cluster or the window changes size; a
+  // sidebar drag moves the field edges, never these.
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    const navigation = navigationRef.current;
+    const cluster = captionActionsRef.current;
+    const row = titleRowRef.current;
+    if (mobile || !header || !navigation || !cluster || !row) return;
+    const measure = () => {
+      row.style.setProperty("--titlebar-left-reserve", `${navigation.offsetLeft + navigation.offsetWidth}px`);
+      row.style.setProperty("--titlebar-right-reserve", `${header.clientWidth - cluster.offsetLeft}px`);
+      const rightReserve = row.style.getPropertyValue("--titlebar-right-reserve");
+      // The right sidebar's band title reads the same reserve (globals.css,
+      // [data-sidebar-band]). It changes only with the cluster's width, never
+      // during a sash drag; an unchanged value is not rewritten.
+      const root = document.documentElement;
+      if (root.style.getPropertyValue("--titlebar-right-reserve") !== rightReserve) {
+        root.style.setProperty("--titlebar-right-reserve", rightReserve);
+      }
+    };
+    measure();
+    measureTitleFieldRef.current = measure;
+    const observer = new ResizeObserver(measure);
+    for (const element of [header, navigation, cluster]) observer.observe(element);
+    return () => {
+      observer.disconnect();
+      measureTitleFieldRef.current = () => {};
+    };
+  }, [mobile]);
   // Astrolabes edit their live source through the shared chart editor.
   const canEditAstrolabeSource = activeDoc?.kind === "astrolabe" &&
     daemonDocuments.some((doc) => doc.documentId === activeDoc.parentDocumentId && doc.hasChart);
@@ -3849,7 +3934,6 @@ export function UnifiedTitleBar({
     activeDoc.kind !== "astrolog-sphere" &&
     activeDoc.kind !== "ephemeris" &&
     activeDoc.kind !== "transit-search" &&
-    activeDoc.kind !== "ascensional-transits" &&
     activeDoc.kind !== "table";
   // Search and Events stay on every tab that has a chart behind it: a chart
   // tab searches itself, any other tab its chart (the pane opens beside the
@@ -3860,6 +3944,8 @@ export function UnifiedTitleBar({
   const canOpenEvents = chartLaunchParent !== null && eventsOwner !== null;
   const showPaneForChart = () => {
     if (activeDoc && chartLaunchParent && !hostsRightPanes(activeDoc) && activeDoc.id !== chartLaunchParent.id) {
+      // The pane opened next belongs to the chart tab being activated.
+      useWorkspaceStore.getState().targetPanesAt(chartLaunchParent.id);
       activateDocument(chartLaunchParent.id);
     }
   };
@@ -3876,23 +3962,23 @@ export function UnifiedTitleBar({
     }
     showPaneForChart();
     openTransitSearchPane({ documentId: searchDocumentId });
-    closeInspectorAndNotes();
   };
   const eventsActive = panesShown && Boolean(eventsOwner && chartEventsPane?.documentId === eventsOwner);
   const handleToggleEventsPane = () => {
-    if (!eventsOwner || !canOpenEvents) return;
-    if (eventsActive) {
-      closeChartEventsPane();
-      return;
-    }
-    showPaneForChart();
-    void handleChartEventsMenuAction("workspace.show_events", { documentId: eventsOwner });
+    if (!canOpenEvents) return;
+    toggleChartEventsPane(activeDoc ?? null, chartLaunchParent, activateDocument);
   };
   const handleToggleInspector = () => {
     toggleWorkspaceInspector();
   };
+  const inspectorButton = (
+    <HeaderButton label={t("toolbar.toggleInspector")} onClick={handleToggleInspector} pressed={homeShown} shown={homeShown}>
+      <TitlebarGlyph slot="inspector" className="size-[var(--morinus-header-icon-size)]" />
+    </HeaderButton>
+  );
   return (
     <header
+      ref={headerRef}
       data-tauri-drag-region
       className={cn(
         "absolute inset-x-0 top-0 grid h-[var(--titlebar-h)] select-none items-center px-[var(--aries-titlebar-padding-x)] text-[color:var(--aries-header-text)]",
@@ -3916,6 +4002,7 @@ export function UnifiedTitleBar({
       {/* On macOS this starts after the native traffic lights; Windows uses the
           default leading inset and reserves its native controls on the right. */}
       <div
+        ref={navigationRef}
         data-urania-target="navigation"
         data-tauri-drag-region
         className={mobile
@@ -3924,7 +4011,7 @@ export function UnifiedTitleBar({
       >
         {mobile ? null : (
           <HeaderButton label={t("toolbar.toggleSidebar")} onClick={toggleSidebar} pressed={sidebarOpen}>
-            <PanelLeft className="size-[var(--morinus-header-icon-size)]" />
+            <TitlebarGlyph slot="sidebarToggle" className="size-[var(--morinus-header-icon-size)]" />
           </HeaderButton>
         )}
         {/* Browser host only: the native OS menu bar folds into one button.
@@ -3939,7 +4026,7 @@ export function UnifiedTitleBar({
         )}
         {canEdit || canEditAstrolabeSource ? (
           <HeaderButton label={t("toolbar.editChartData")} onClick={() => { if (activeDoc) requestChartEditor({ documentId: activeDoc.id }); }}>
-            <Pencil className="size-[var(--morinus-header-icon-size)]" />
+            <TitlebarGlyph slot="editChart" className="size-[var(--morinus-header-icon-size)]" />
           </HeaderButton>
         ) : null}
         {vanillaMode ? (
@@ -3949,9 +4036,19 @@ export function UnifiedTitleBar({
         ) : null}
       </div>
       <div
+        ref={setTitleRow}
         data-tauri-drag-region
         data-aries-titlebar-title-row=""
-        className="relative z-[42] col-start-2 flex min-w-0 translate-y-[var(--titlebar-content-offset-y)] items-center justify-center px-[var(--aries-titlebar-title-padding-x)] text-[length:var(--aries-font-size-titlebar)] font-normal leading-none tracking-normal text-[color:var(--aries-titlebar-text)]"
+        data-title-over-field={mobile ? undefined : ""}
+        className={cn(
+          "z-[42] flex min-w-0 translate-y-[var(--titlebar-content-offset-y)] items-center justify-center px-[var(--aries-titlebar-title-padding-x)] text-[length:var(--aries-font-size-titlebar)] font-normal leading-none tracking-normal text-[color:var(--aries-titlebar-text)]",
+          // Desktop: over the chart field, from the navigator's edge to the
+          // right sidebar's edge; the phone keeps the centre column.
+          mobile ? "relative col-start-2" : "absolute inset-y-0",
+        )}
+        style={mobile ? undefined : {
+          "--titlebar-field-left": sidebarOpen ? "var(--sidebar-width)" : "0px",
+        } as React.CSSProperties}
       >
         <div className="flex min-w-0 max-w-full">
           <ChartCopyControl
@@ -3968,7 +4065,7 @@ export function UnifiedTitleBar({
         ref={captionActionsRef}
         data-urania-target="toolbar"
         data-tauri-drag-region
-        className="relative z-[42] col-start-3 flex min-w-0 translate-y-[var(--titlebar-content-offset-y)] items-center justify-end gap-[var(--aries-titlebar-cluster-gap)]"
+        className="relative z-[42] col-start-3 flex min-w-0 justify-self-end translate-y-[var(--titlebar-content-offset-y)] items-center justify-end gap-[var(--aries-titlebar-cluster-gap)]"
       >
         <TitlebarOptionsMenu
           manifest={manifest}
@@ -3999,33 +4096,47 @@ export function UnifiedTitleBar({
           {chart && isAspectListQueryHostDocument(activeDoc) ? (
             <HeaderButton label={t("chartview.sideBySide")} pressed={chart.sideBySide?.enabled}
               onClick={() => sideBySideCommand({ enabled: !chart.sideBySide?.enabled })}>
-              <Columns2 className="size-[var(--morinus-header-icon-size)]" />
+              <TitlebarGlyph slot="sideBySide" className="size-[var(--morinus-header-icon-size)]" />
             </HeaderButton>
           ) : null}
+          {/* The chart and sidebar glyphs share one pitch; the group gap sets
+              Settings and the Inspector glyph apart from them. */}
+          {canOpenSearch || canOpenEvents || activeDoc?.kind !== "astrocart" ? (
+          <div
+            data-tauri-drag-region
+            className="flex items-center gap-[var(--aries-titlebar-cluster-gap)]"
+          >
           {canOpenSearch ? (
-            <HeaderButton label={t("toolbar.search")} onClick={handleToggleSearchPane} pressed={searchActive}>
-              <Search className="size-[var(--morinus-header-icon-size)]" />
+            <HeaderButton label={t("toolbar.search")} onClick={handleToggleSearchPane} pressed={searchActive} shown={searchActive}>
+              <TitlebarGlyph slot="search" className="size-[var(--morinus-header-icon-size)]" />
             </HeaderButton>
           ) : null}
           {canOpenEvents ? (
-            <HeaderButton label={t("chartEvents.title")} pressed={eventsActive} onClick={handleToggleEventsPane}>
-              <CalendarRange className="size-[var(--morinus-header-icon-size)]" />
+            <HeaderButton label={t("chartEvents.title")} pressed={eventsActive} shown={eventsActive} onClick={handleToggleEventsPane}>
+              <TitlebarGlyph slot="events" className="size-[var(--morinus-header-icon-size)]" />
             </HeaderButton>
           ) : null}
           {activeDoc?.kind !== "astrocart" ? (
             <>
-              <HeaderButton label={t("toolbar.toggleInspector")} onClick={handleToggleInspector} pressed={inspectorOpen}>
-                <ScrollText className="size-[var(--morinus-header-icon-size)]" />
+              {inspectorGlyphPlace === "inPlace" ? inspectorButton : null}
+              {/* Like the N key: Notes opens with the caret in the editor. */}
+              <HeaderButton label={t("toolbar.toggleNotes")} pressed={notesPaneOpen} shown={notesPaneOpen}
+                onClick={() => toggleWorkspaceNotes(activeDoc ? { opener: document.activeElement, documentId: activeDoc.id } : undefined)}>
+                <TitlebarGlyph slot="notes" className="size-[var(--morinus-header-icon-size)]" />
               </HeaderButton>
-              <HeaderButton label={t("toolbar.toggleNotes")} onClick={() => toggleWorkspaceNotes()} pressed={notesPaneOpen}>
-                <NotebookPen className="size-[var(--morinus-header-icon-size)]" />
-              </HeaderButton>
+              {inspectorGlyphPlace === "groupEnd" ? inspectorButton : null}
             </>
           ) : null}
+          </div>
+          ) : null}
           {onOpenSettings ? (
-            <HeaderButton label={t("toolbar.settings")} onClick={() => onOpenSettings()}>
-              <Settings className="size-[var(--morinus-header-icon-size)]" />
-            </HeaderButton>
+            <div data-tauri-drag-region className="ml-[calc(var(--aries-titlebar-group-gap)_-_var(--aries-titlebar-cluster-gap))] flex items-center gap-[var(--aries-titlebar-cluster-gap)]">
+              <HeaderButton label={t("toolbar.settings")} onClick={() => onOpenSettings()}>
+                <TitlebarGlyph slot="settings" className="size-[var(--morinus-header-icon-size)]" />
+              </HeaderButton>
+              {/* Shipped: the panel sign sits at the outer end, on its panel's side, as the left sidebar glyph does. */}
+              {inspectorGlyphPlace === "outer" && activeDoc?.kind !== "astrocart" ? inspectorButton : null}
+            </div>
           ) : null}
           </>
         )}
@@ -4110,9 +4221,6 @@ export function buildTitleParts(
     // "<Title> — <source>"; the source already renders as the first part.
     const tableTitle = activeDoc.titleKey ? t(activeDoc.titleKey) : activeDoc.title;
     return [activeDoc.sourceName, tableTitle || t("toolbar.table")];
-  }
-  if (activeDoc?.kind === "ascensional-transits") {
-    return [activeDoc.sourceName, t("toolbar.ascensionalTransits")];
   }
   if (!activeDoc) return [t("toolbar.noChartOpen")];
   if (!chart) return [cleanDocumentTitle(activeDoc, t) || activeDoc.sourceName || t("toolbar.chart")];
@@ -5102,110 +5210,11 @@ export function chartCursorTimeLabel(iso: string | null | undefined): string | n
   return iso?.match(/[T ](\d{2}:\d{2})/)?.[1] ?? null;
 }
 
-type MomentSegment = "year" | "month" | "day" | "hour" | "minute" | "second";
-
-/** The [start, end) of the number under the caret, the block a click selects
- * (separators stay out). Same rule as momentSegmentAtCaret. */
-export function momentSegmentRange(text: string, caret: number): [number, number] | null {
-  const runs = [...text.matchAll(/\d+/g)].map((match) => {
-    const start = match.index ?? 0;
-    return [start, start + match[0].length] as [number, number];
-  });
-  return runs.find(([, end]) => caret <= end) ?? runs[runs.length - 1] ?? null;
-}
-
-/** Each part's range and how many digits it takes, for typing into it. */
-const SEGMENT_DIGITS: Record<MomentSegment, { min: number; max: number; width: number }> = {
-  year: { min: 1, max: 9999, width: 4 },
-  month: { min: 1, max: 12, width: 2 },
-  day: { min: 1, max: 31, width: 2 },
-  hour: { min: 0, max: 23, width: 2 },
-  minute: { min: 0, max: 59, width: 2 },
-  second: { min: 0, max: 59, width: 2 },
-};
-
-/** A digit typed into a selected part, as native date fields take it: the
- * part fills with leading zeros ("3" → 03), a second digit joins the first
- * while the value still fits (3, 1 → 31), and the part is complete (the
- * selection moves on) once no further digit could fit (4 → 04, 31, 1981).
- * `entry` is the digits typed into this part so far. The year waits for all
- * four digits (or for leaving the part) before it moves the chart. */
-export function typeMomentDigit(
-  text: string,
-  range: [number, number],
-  entry: string,
-  digit: string,
-  segment: MomentSegment,
-): { text: string; selection: [number, number]; entry: string; complete: boolean; send: boolean } {
-  const { min, max, width } = SEGMENT_DIGITS[segment];
-  let digits = entry + digit;
-  if (entry && Number(digits) > max) digits = digit;
-  const value = Number(digits);
-  const complete = digits.length >= width || value * 10 > max;
-  const part = String(value).padStart(width, "0");
-  const next = text.slice(0, range[0]) + part + text.slice(range[1]);
-  const own: [number, number] = [range[0], range[0] + part.length];
-  const selection = complete ? adjacentMomentSegment(next, own[0], 1) ?? own : own;
-  return {
-    text: next,
-    selection,
-    entry: complete ? "" : digits,
-    complete,
-    send: value >= min && (segment !== "year" || complete),
-  };
-}
-
-/** The number before (-1) or after (+1) the selected one, for ←/→. */
-function adjacentMomentSegment(text: string, start: number, direction: -1 | 1): [number, number] | null {
-  const runs = [...text.matchAll(/\d+/g)].map((match) => {
-    const runStart = match.index ?? 0;
-    return [runStart, runStart + match[0].length] as [number, number];
-  });
-  const index = runs.findIndex(([runStart]) => runStart === start);
-  return index < 0 ? null : runs[index + direction] ?? null;
-}
-
-/** The date/time part under the caret in the field's display order. */
-export function momentSegmentAtCaret(text: string, caret: number, convention: string | undefined): MomentSegment {
-  const dateOrder: MomentSegment[] = convention === "dmy"
-    ? ["day", "month", "year"]
-    : convention === "mdy" ? ["month", "day", "year"] : ["year", "month", "day"];
-  const order = [...dateOrder, "hour", "minute", "second"] as MomentSegment[];
-  const spans = [...text.matchAll(/\d+/g)].map((match) => (match.index ?? 0) + match[0].length);
-  const index = spans.findIndex((end) => caret <= end);
-  return order[Math.min(index < 0 ? spans.length - 1 : index, order.length - 1)] ?? "day";
-}
+// The segment rules live in date-segments; these stay importable from here.
+export { momentSegmentAtCaret, momentSegmentRange, typeMomentDigit };
 
 /** Hover time before the date field names how to change it. */
 const CHART_DATE_HINT_DELAY_MS = 700;
-
-/** Trackpad scroll distance (CSS px) for one step of the part under the pointer. */
-const WHEEL_STEP_PX = 24;
-
-let textMeasureContext: CanvasRenderingContext2D | null = null;
-
-/** The character offset of the input's text under a pointer x, from its
- * computed font and alignment; only read on a wheel event. */
-function textOffsetAtPointer(input: HTMLInputElement, text: string, clientX: number): number {
-  textMeasureContext ??= document.createElement("canvas").getContext("2d");
-  const context = textMeasureContext;
-  if (!context) return text.length;
-  const style = getComputedStyle(input);
-  context.font = style.font || `${style.fontSize} ${style.fontFamily}`;
-  const rect = input.getBoundingClientRect();
-  const padLeft = parseFloat(style.paddingLeft) || 0;
-  const padRight = parseFloat(style.paddingRight) || 0;
-  const room = rect.width - padLeft - padRight;
-  const width = context.measureText(text).width;
-  const start = rect.left + padLeft + (style.textAlign === "center" ? (room - width) / 2 : 0);
-  const x = clientX - start;
-  for (let index = 1; index <= text.length; index += 1) {
-    const before = context.measureText(text.slice(0, index - 1)).width;
-    const after = context.measureText(text.slice(0, index)).width;
-    if (x < (before + after) / 2) return index - 1;
-  }
-  return text.length;
-}
 
 /** Each part steps through the chart's own keys, as the chevrons and arrows do. */
 const SEGMENT_STEP: Record<MomentSegment, {
@@ -6192,7 +6201,6 @@ export function hasCivilDateStepper({
   if (kind === "ephemeris" || kind === "astrolabe" || !isChartBearingSurfaceKind(kind)) return false;
   if (launcherKind === "pd_in_chart" || compoundKind) return false;
   if (
-    kind === "ascensional-transits" ||
     chartVisualMode === "mdo" ||
     chartVisualMode === "mundane" ||
     chartVisualMode === "ascensional_transits"
@@ -6321,7 +6329,6 @@ export function navigationStepCatalog({
   }
   if (compoundKind) return null;
   if (
-    kind === "ascensional-transits" ||
     chartVisualMode === "mdo" ||
     chartVisualMode === "mundane" ||
     chartVisualMode === "ascensional_transits"
@@ -6690,12 +6697,15 @@ function HeaderButton({
   onClick,
   active,
   pressed = active,
+  shown,
   children,
 }: {
   label: string;
   onClick?: () => void;
   active?: boolean;
   pressed?: boolean;
+  /** A sidebar view button whose view is showing: its glyph is lit. */
+  shown?: boolean;
   children: React.ReactNode;
 }) {
   return (
@@ -6710,6 +6720,7 @@ function HeaderButton({
             className={cn(
               "flex h-[var(--morinus-header-btn-h)] w-[var(--morinus-header-btn-w)] items-center justify-center rounded-[var(--morinus-header-btn-radius)] text-[color:var(--aries-titlebar-icon)] transition-colors duration-[var(--aries-motion-shell-duration)] ease-[var(--aries-motion-shell-ease)] hover:bg-sidebar-accent hover:text-[color:var(--aries-titlebar-icon-hover)]",
               active && "bg-sidebar-accent text-[color:var(--aries-titlebar-icon-active)]",
+              shown && "text-[color:var(--aries-titlebar-icon-active)]",
             )}
           />
         }
@@ -6800,12 +6811,13 @@ function ChartArea({
     effectiveRightPaneWidth,
   );
   const closeRightPane = React.useCallback(() => {
-    closeWorkspaceTransientPanes();
+    hideWorkspaceSidebar();
   }, []);
   // Touch layout: the Inspector becomes a sheet under the wheel, every other
   // pane a full-screen view that Back minimizes to a bar (still mounted), and
   // the stepping rail docks in flow under the wheel.
   const mobile = useMobileLayout();
+  const sidebarBand = useSidebarBandAttribute();
   const touchPane = useTouchPanePresentation(mobile, activeRightPane);
   // The bottom table pane belongs to the window; it shows its table for the
   // active chart tab (none on a touch layout or a tab without a chart).
@@ -6815,6 +6827,8 @@ function ChartArea({
   const bottomPaneTiles = bottomPaneDocumentTiles(useWorkspaceManifest());
   const bottomPaneHead = bottomPaneOpen ? bottomPaneDocumentHead(activeDoc, bottomPaneTiles) : null;
   const bottomPane = useBottomPaneShown(mobile ? null : activeDoc, bottomPaneHead);
+  // The pane's sash stays on the chart frame's bottom edge while the pane is closed.
+  const speculumDocument = !mobile && bottomPaneShows(activeDoc, "positions") ? activeDoc : null;
   // Which chart the pane's table belongs to: the status line's name and type
   // fields (statusFields[0] is the build). Kept by value, so a time step,
   // which changes only the date field, re-renders nothing.
@@ -6828,6 +6842,24 @@ function ChartArea({
     [onOpenSettings],
   );
   const touchPresentation = touchPane.presentation;
+  // Search can fill the chart frame; leaving Search ends it.
+  const searchPaneFull = useFrameLayoutStore((s) => s.searchPaneFull);
+  const setSearchPaneFull = useFrameLayoutStore((s) => s.setSearchPaneFull);
+  const rightPaneFull = searchPaneFull && activeRightPane === "transit-search" && !mobile;
+  // The titlebar title sits over the chart field: this surface tells it where
+  // its sidebar track ends, in the frame the track changes. Search in full
+  // screen covers the chart frame, so the title centres over it.
+  useLayoutEffect(() => {
+    publishTitlebarRightTrack(
+      rightTrackWidth(rightPaneTrack.open && !mobile && !rightPaneFull, rightPaneTrack.width),
+      rightPaneTrack.transitioning,
+    );
+  }, [mobile, rightPaneFull, rightPaneTrack.open, rightPaneTrack.transitioning, rightPaneTrack.width]);
+  useEffect(() => {
+    if (searchPaneFull && activeRightPane !== "transit-search") {
+      useFrameLayoutStore.getState().setSearchPaneFull(false);
+    }
+  }, [activeRightPane, searchPaneFull]);
   const [chartPaneElement, setChartPaneElement] = useState<HTMLDivElement | null>(null);
   const focusTarget = keyboardFocusTarget ?? chartPaneElement;
   const focusChart = React.useCallback(() => {
@@ -6912,6 +6944,9 @@ function ChartArea({
           ))}
           {navbar ? <ModeHintRail {...navbar} mobile={mobile} /> : null}
         </div>
+        {speculumDocument ? (
+          <BottomPaneSash documentId={speculumDocument.id} shown={Boolean(bottomPane)} onOpen={openSpeculum} />
+        ) : null}
         {bottomPane ? <div aria-hidden data-bottom-pane-cap="" /> : null}
         {bottomPane ? (
           <SpeculumSourceContext.Provider value={speculumSource}>
@@ -6933,6 +6968,8 @@ function ChartArea({
           minWidth={rightPanePolicy.minContentWidth}
           onResizeStart={rightPaneTrack.stopTransition}
           onCollapse={closeRightPane}
+          full={rightPaneFull}
+          onFullChange={activeRightPane === "transit-search" ? setSearchPaneFull : undefined}
         />
       ) : null}
       {touchPresentation === "minimized" ? (
@@ -6942,6 +6979,8 @@ function ChartArea({
         aria-hidden={!rightPaneOpen || touchPresentation === "minimized"}
         data-right-pane-module={activeRightPane ?? undefined}
         data-right-pane-role={rightPaneOpen ? rightPanePolicy.role : undefined}
+        data-right-pane-full={rightPaneFull ? "" : undefined}
+        data-sidebar-band={sidebarBand}
         data-touch-pane={touchPresentation ?? undefined}
         inert={touchPresentation === "minimized" || undefined}
         className={cn(
@@ -6965,6 +7004,8 @@ function ChartArea({
           } as React.CSSProperties
         }
       >
+        {rightPaneOpen && !mobile ? <SidebarListCorner /> : null}
+        {mobile ? null : <SidebarBandTunerHost />}
         {touchPresentation === "fullscreen" || touchPresentation === "minimized" ? (
           <>
             <TouchPaneBackRow token={touchPane.token} />
@@ -7044,16 +7085,24 @@ function useCoherentRightPaneTrack(open: boolean, width: number) {
   };
 }
 
+/** The right pane's sash. Pulled below the collapse threshold the pane
+ * closes. A pane that can fill the chart frame (Search) does so when pulled
+ * past its widest by the same distance, as the bottom pane's sash does; in
+ * full screen the sash lies on the frame's left edge and a pull back docks it. */
 function RightPaneSash({
   width,
   minWidth,
   onResizeStart,
   onCollapse,
+  full = false,
+  onFullChange,
 }: {
   width: number;
   minWidth: number;
   onResizeStart?: () => void;
   onCollapse: () => void;
+  full?: boolean;
+  onFullChange?: (full: boolean) => void;
 }) {
   const t = useT();
   const setRightPaneWidth = useFrameLayoutStore((s) => s.setRightPaneWidth);
@@ -7065,6 +7114,7 @@ function RightPaneSash({
   const splitRef = useRef<HTMLElement | null>(null);
   const containerRightRef = useRef(0);
   const maxWidthRef = useRef(Number.POSITIVE_INFINITY);
+  const fullRef = useRef(full);
   const lastWidthRef = useRef(width);
   const dragStartWidthRef = useRef(width);
   const windowMoveHandlerRef = useRef<((event: PointerEvent) => void) | null>(null);
@@ -7072,6 +7122,8 @@ function RightPaneSash({
 
   const setLiveRightPaneWidth = React.useCallback((nextWidth: number) => {
     splitRef.current?.style.setProperty("--right-pane-width", `${nextWidth}px`);
+    // The title over the chart field follows the track in the same frame.
+    publishTitlebarRightTrack(rightTrackWidth(true, nextWidth));
   }, []);
 
   const removeWindowDragListeners = React.useCallback(() => {
@@ -7118,6 +7170,14 @@ function RightPaneSash({
         finishCollapse();
         return;
       }
+      if (onFullChange) {
+        const nextFull = raw > maxWidthRef.current + RIGHT_PANE_COLLAPSE_THRESHOLD;
+        if (nextFull !== fullRef.current) {
+          fullRef.current = nextFull;
+          onFullChange(nextFull);
+        }
+        if (nextFull) return;
+      }
       const clamped = Math.min(
         maxWidthRef.current,
         clampRightPaneWidth(raw, { minContentWidth: minWidth }),
@@ -7125,7 +7185,7 @@ function RightPaneSash({
       lastWidthRef.current = clamped;
       setLiveRightPaneWidth(clamped);
     },
-    [finishCollapse, minWidth, setLiveRightPaneWidth],
+    [finishCollapse, minWidth, onFullChange, setLiveRightPaneWidth],
   );
 
   const endDrag = React.useCallback(
@@ -7162,6 +7222,7 @@ function RightPaneSash({
       splitRef.current = split;
       containerRightRef.current = rect.right;
       maxWidthRef.current = maxWidth;
+      fullRef.current = full;
       lastWidthRef.current = visibleWidth;
       dragStartWidthRef.current = visibleWidth;
       activeRef.current = true;
@@ -7190,7 +7251,7 @@ function RightPaneSash({
         /* synthetic events may lack a real pointer to capture */
       }
     },
-    [endDrag, onResizeStart, setRightPaneDragging, updateDragWidth, width],
+    [endDrag, full, onResizeStart, setRightPaneDragging, updateDragWidth, width],
   );
 
   useEffect(() => {
@@ -7211,11 +7272,13 @@ function RightPaneSash({
       onPointerDown={onPointerDown}
       onDoubleClick={resetRightPaneWidth}
       className={cn(
-        "absolute inset-y-0 z-50 w-3 -translate-x-1/2 cursor-col-resize touch-none select-none outline-none pointer-coarse:w-8",
-        "after:absolute after:inset-y-0 after:left-1/2 after:w-[var(--aries-sash-rule-size)] after:-translate-x-1/2 after:bg-[color:var(--aries-sash-idle-color)] after:content-['']",
+        "absolute inset-y-0 z-50 w-3 cursor-col-resize touch-none select-none outline-none pointer-coarse:w-8",
+        "after:absolute after:inset-y-0 after:w-[var(--aries-sash-rule-size)] after:bg-[color:var(--aries-sash-idle-color)] after:content-['']",
+        // In full screen, inside the frame's left edge (clear of the sidebar's sash).
+        full ? "after:left-0" : "-translate-x-1/2 after:left-1/2 after:-translate-x-1/2",
         dragging && "after:bg-[color:var(--aries-sash-active-color)]",
       )}
-      style={{ left: "calc(100% - min(var(--right-pane-width), 50vw))" }}
+      style={{ left: full ? 0 : "calc(100% - min(var(--right-pane-width), 50vw))" }}
     />
   );
 }
@@ -7601,7 +7664,7 @@ function RightPaneStack({
   const inspectorOpen = useFrameLayoutStore((s) => s.inspectorOpen);
   const notesOpen = useFrameLayoutStore((s) => s.notesPaneOpen);
   const styleEditorOpen = useFrameLayoutStore((s) => s.styleEditorOpen);
-  const setStyleEditorOpen = useFrameLayoutStore((s) => s.setStyleEditorOpen);
+  const closeChartStyleLab = useWorkspaceStore((s) => s.closeChartStyleLab);
   const transitSearchPane = useWorkspaceStore((s) => s.transitSearchPane);
   const closeTransitSearchPane = useWorkspaceStore((s) => s.closeTransitSearchPane);
   const transitListPane = useWorkspaceStore((s) => s.transitListPane);
@@ -8061,7 +8124,7 @@ function RightPaneStack({
   if (styleEditorOpen) {
     return (
       <RightInspectorPaneFrame kind="chart-style">
-        <ChartStylePanel onClose={() => setStyleEditorOpen(false)} />
+        <ChartStylePanel onClose={closeChartStyleLab} />
       </RightInspectorPaneFrame>
     );
   }
@@ -8077,23 +8140,18 @@ function RightPaneStack({
 
   if (inspectorOpen && showNotes) {
     return (
-      <ResizablePanelGroup autoSaveId="aries.inspector-vs-notes" direction="vertical" className="h-full">
-        <ResizablePanel defaultSize={55} minSize={20} className="min-h-0">
-          <InspectorPanel chart={chart} />
-        </ResizablePanel>
-        <ResizableHandle />
-        <ResizablePanel defaultSize={45} minSize={20} className="min-h-0">
-          <NotesPanel
-            sourceName={notesSourceName}
-            chart={chart}
-            documentId={notesDocumentId}
-            scratch={notesScratch}
-            eventId={eventNote?.eventId}
-            recordId={eventNote?.recordId}
-            focusChart={focusChart}
-          />
-        </ResizablePanel>
-      </ResizablePanelGroup>
+      <InspectorNotesSplit inspector={<InspectorPanel chart={chart} />}>
+        <NotesPanel
+          sourceName={notesSourceName}
+          chart={chart}
+          documentId={notesDocumentId}
+          scratch={notesScratch}
+          eventId={eventNote?.eventId}
+          recordId={eventNote?.recordId}
+          focusChart={focusChart}
+          ownClose
+        />
+      </InspectorNotesSplit>
     );
   }
 
@@ -8112,6 +8170,36 @@ function RightPaneStack({
         />
       ) : null}
     </div>
+  );
+}
+
+const NOTES_SPLIT_DEFAULT_SIZE = 45;
+
+/**
+ * The Inspector over Notes. Dragging the sash to the bottom closes Notes, as
+ * its X does. The stored split never keeps the collapsed size: the next open
+ * starts from the default share.
+ */
+function InspectorNotesSplit({ inspector, children }: { inspector: React.ReactNode; children: React.ReactNode }) {
+  const notesPanel = React.useRef<ImperativePanelHandle>(null);
+  React.useEffect(() => {
+    if (notesPanel.current?.isCollapsed()) notesPanel.current.resize(NOTES_SPLIT_DEFAULT_SIZE);
+  }, []);
+  const closeFromSash = React.useCallback(() => {
+    notesPanel.current?.resize(NOTES_SPLIT_DEFAULT_SIZE);
+    requestCloseSidebarNotes();
+  }, []);
+  return (
+    <ResizablePanelGroup autoSaveId="aries.inspector-vs-notes" direction="vertical" className="h-full">
+      <ResizablePanel defaultSize={100 - NOTES_SPLIT_DEFAULT_SIZE} minSize={20} className="min-h-0">
+        {inspector}
+      </ResizablePanel>
+      <ResizableHandle />
+      <ResizablePanel ref={notesPanel} defaultSize={NOTES_SPLIT_DEFAULT_SIZE} minSize={20} collapsible collapsedSize={0}
+        onCollapse={closeFromSash} className="min-h-0">
+        {children}
+      </ResizablePanel>
+    </ResizablePanelGroup>
   );
 }
 

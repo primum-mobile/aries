@@ -12,7 +12,6 @@ import {
   workspaceClose,
   workspaceNavigate,
   workspaceOpen,
-  workspaceOpenAscensionalTransits,
   workspaceOpenAstrocart,
   workspaceOpenAstrologSphere,
   workspaceOpenAstrolabe,
@@ -216,28 +215,6 @@ function buildDocumentFromSummary(summary: DaemonDocumentSummary): WorkspaceDocu
       title: daemonTitle || "Table",
       titleKey: summary.titleKey ?? null,
       tableId: summary.tableId,
-      dirty: summary.dirty,
-      fpath: summary.fpath,
-      saveName: summary.saveName,
-      enabledActions: summary.enabledActions,
-    };
-  }
-  // Ascensional Transits — a chart visual mode; its AT list lives in the Inspector.
-  if (summary.launcherKind === "ascensional_transits") {
-    return {
-      id: summary.documentId,
-      parentDocumentId: summary.parentDocumentId,
-      kind: "ascensional-transits",
-      chartVisualMode: summary.chartVisualMode,
-      chartPresentation: summary.chartPresentation,
-      titleKey: summary.titleKey ?? null,
-      sourceName,
-      displayDatetime: summary.displayDatetime ?? undefined,
-      tabSuffix: summary.tabSuffix ?? undefined,
-      title: daemonTitle || "Asc. Transits",
-      ascensionalEventJd: summary.ascensionalEventJd ?? null,
-      ascensionalEventPlace: summary.ascensionalEventPlace ?? null,
-      ascensionalApplyPrecession: summary.ascensionalApplyPrecession ?? true,
       dirty: summary.dirty,
       fpath: summary.fpath,
       saveName: summary.saveName,
@@ -482,8 +459,8 @@ export function useDaemonWorkspaceActions() {
          * /api/workspace/open `when` and on to the adapter's source_datetime. */
         when?: string | null;
       },
-    ) => {
-      if (kind === "synastry") return; // synastry opens via the dedicated route
+    ): Promise<WorkspaceOpenResult | null> => {
+      if (kind === "synastry") return Promise.resolve(null); // synastry opens via the dedicated route
       const planetType = typeof options === "number" ? options : options?.planetType;
       const binding = typeof options === "object" ? options.binding : undefined;
       const when = typeof options === "object" ? options.when : undefined;
@@ -492,7 +469,8 @@ export function useDaemonWorkspaceActions() {
       // explicit source overrides, and launcher singleton reuse). A client-side
       // "same kind under same parent" shortcut can activate a stale child
       // without the daemon's parent/session checks.
-      void runImmediateWorkspaceCommand(
+      // Resolves with the opened chart: a list launched with it takes it as cursor.
+      return runImmediateWorkspaceCommand(
         workspaceOpen({
           parentDocumentId: parentDaemonId,
           featureKind: kind,
@@ -502,7 +480,10 @@ export function useDaemonWorkspaceActions() {
           reuseExisting: true,
         }),
       )
-        .catch((e) => console.error("[ws-open-child]", e));
+        .catch((e) => {
+          console.error("[ws-open-child]", e);
+          return null;
+        });
     },
     [],
   );
@@ -592,7 +573,6 @@ export type ChartLaunchers = {
     binding?: Record<string, unknown> | null,
   ) => void;
   /** Open or recall Ascensional Transits under `parentRadixId`. */
-  openAscensionalTransitsChild: (parentRadixId: string, sourceDocumentId?: string | null) => void;
 };
 
 export function useChartLaunchers(): ChartLaunchers {
@@ -675,13 +655,6 @@ export function useChartLaunchers(): ChartLaunchers {
       .catch((err) => console.error("[ws-open-table]", err));
   }, []);
 
-  const openAscensionalTransitsChild = useCallback((parentRadixId: string, sourceDocumentId?: string | null) => {
-    // The AT document's event, contacts and two-transit cue live in the
-    // normal Inspector; opening it needs no dedicated pane.
-    void runImmediateWorkspaceCommand(workspaceOpenAscensionalTransits(parentRadixId, sourceDocumentId))
-      .catch((err) => console.error("[ws-open-ascensional]", err));
-  }, []);
-
   return {
     openHereNow,
     openLensHereNow,
@@ -693,6 +666,5 @@ export function useChartLaunchers(): ChartLaunchers {
     openEphemerisChild,
     openTransitSearchChild,
     openTableChild,
-    openAscensionalTransitsChild,
   };
 }

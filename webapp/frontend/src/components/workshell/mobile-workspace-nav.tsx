@@ -30,7 +30,7 @@ import { minimizeTouchPane, touchPaneOpenedByCurrentAction } from "@/stores/touc
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { setMobileNavSlot } from "./mobile-nav-slot";
 import { currentTouchPaneToken } from "./touch-pane-chrome";
-import { closeWorkspaceTransientPanes } from "./workspace-ui-commands";
+import { hideWorkspaceSidebar } from "./workspace-ui-commands";
 
 type Props = {
   manifest: WorkspaceManifest | null;
@@ -72,12 +72,11 @@ export function MobileWorkspaceNav({
     setOpenMobile(false);
     const token = currentTouchPaneToken();
     if (token === null) {
-      closeWorkspaceTransientPanes();
+      hideWorkspaceSidebar();
       return;
     }
     if (touchPaneOpenedByCurrentAction(token)) return;
-    const frame = useFrameLayoutStore.getState();
-    if (frame.inspectorOpen) frame.setInspectorOpen(false);
+    if (useFrameLayoutStore.getState().inspectorOpen) useWorkspaceStore.getState().closeInspector();
     minimizeTouchPane(token);
   }, [activeDocumentId, setOpenMobile]);
 
@@ -90,13 +89,12 @@ export function MobileWorkspaceNav({
   const showInspector = React.useCallback(() => {
     setOpenMobile(false);
     setMenuOpen(false);
-    const frame = useFrameLayoutStore.getState();
-    if (frame.inspectorOpen) {
-      frame.setInspectorOpen(false);
+    const workspace = useWorkspaceStore.getState();
+    if (useFrameLayoutStore.getState().inspectorOpen) {
+      workspace.closeInspector();
       return;
     }
-    useWorkspaceStore.getState().closeAllRightPanes();
-    useFrameLayoutStore.setState({ inspectorOpen: true, styleEditorOpen: false });
+    workspace.openInspector();
   }, [setOpenMobile]);
   const showMenu = React.useCallback(() => {
     setOpenMobile(false);

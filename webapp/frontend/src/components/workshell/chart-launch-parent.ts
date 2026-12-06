@@ -75,21 +75,18 @@ export function findRadixSiblingLaunchParent(
 
 /** Whether the bottom pane shows `tableId` for `doc`: any chart tab (radix,
  * Here & Now, subchart), the tab whose chart steps. A PDs-in-Chart chart's
- * Speculum is its directed speculum, which keeps its right pane. */
+ * Speculum is its directed speculum: the daemon builds it for `positions`. */
 export function bottomPaneShows(
   doc: WorkspaceDocument | null | undefined,
   tableId: string | null | undefined,
 ): doc is WorkspaceDocument {
-  return Boolean(
-    tableId && doc && isChartLaunchParent(doc) &&
-    !(tableId === "positions" && doc.launcherKind === "pd_in_chart"),
-  );
+  return Boolean(tableId && doc && isChartLaunchParent(doc));
 }
 
 /** The table heading the bottom pane's document for `doc`: the Speculum,
- * else (a chart whose Speculum is directed and lives in the right pane) the
- * first open tile the chart offers (not in its `bottomPaneUnavailable`); null
- * when there is none, or while the open list is not yet known (`tiles` null). */
+ * else the first open tile the chart offers (not in its
+ * `bottomPaneUnavailable`); null when there is none, or while the open list
+ * is not yet known (`tiles` null). */
 export function bottomPaneDocumentHead(
   doc: WorkspaceDocument | null | undefined,
   tiles: readonly string[] | null,

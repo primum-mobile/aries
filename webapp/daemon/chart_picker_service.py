@@ -13,7 +13,7 @@ from typing import Any
 
 import astrology
 import asteroids
-import arabicparts
+import lots
 import chartcollectionsearchbackend
 import chartcollectionsearchquery
 import chartfile
@@ -831,10 +831,9 @@ class ChartPickerService:
             for number in asteroids.normalize_asteroid_numbers(getattr(opts, "asteroids", None))
             if asteroids.asteroid_body_id(number) != astrology.SE_CHIRON
         }
-        active_parts = [part for part in getattr(opts, "arabicparts", ()) or ()
-                        if arabicparts.ArabicParts.is_active_item(part)]
+        active_parts = [lot.name for lot in lots.catalog(opts) if lot.active]
         part_choices = {chartcollectionsearchbackend.OBJECT_FAMILY_PART: part_family} if active_parts else {}
-        part_choices.update({"part:%03d" % index: part[0] for index, part in enumerate(active_parts)})
+        part_choices.update({"part:%03d" % index: name for index, name in enumerate(active_parts)})
         for obj in objects or ():
             if obj.id.startswith("asteroid:"):
                 if obj.id in asteroid_choices:

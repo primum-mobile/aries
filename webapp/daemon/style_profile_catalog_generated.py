@@ -1941,6 +1941,28 @@ _CATALOG = json.loads(r'''{
       ],
       "variantApplicability": null
     },
+    "app.inspector.layout.speculumLeading": {
+      "cssVar": "--aries-inspector-speculum-leading",
+      "scope": "app",
+      "type": "number",
+      "unit": "",
+      "default": "1.55",
+      "bounds": {
+        "min": 1,
+        "max": 2,
+        "step": 0.05
+      },
+      "label": "Inspector speculum line height",
+      "description": "Line height of the inspector Speculum rows, independent of the typeface leading.",
+      "tier": "component",
+      "affectedSurfaces": [
+        "inspector speculum rows"
+      ],
+      "safetyNotes": [
+        "Verify the Speculum in Hershey Simplex and the system face after changing this role."
+      ],
+      "variantApplicability": null
+    },
     "app.inspector.ownGlyphOpacity": {
       "cssVar": "--aries-inspector-own-glyph-opacity",
       "scope": "app",
@@ -4362,6 +4384,28 @@ _CATALOG = json.loads(r'''{
       ],
       "variantApplicability": null
     },
+    "app.shell.titlebarGroupGap": {
+      "cssVar": "--aries-titlebar-group-gap",
+      "scope": "app",
+      "type": "number",
+      "unit": "px",
+      "default": "14px",
+      "bounds": {
+        "min": 4,
+        "max": 32,
+        "step": 1
+      },
+      "label": "Titlebar group gap",
+      "description": "Spacing that sets Settings and the Inspector glyph apart from the trailing titlebar's chart and sidebar glyphs, which share one pitch.",
+      "tier": "component",
+      "affectedSurfaces": [
+        "workspace titlebar actions"
+      ],
+      "safetyNotes": [
+        "Keep it wider than the action gap so the groups read apart, while preserving room for the centered title."
+      ],
+      "variantApplicability": null
+    },
     "app.shell.titlebarPaddingInline": {
       "cssVar": "--aries-titlebar-padding-x",
       "scope": "app",
@@ -5855,6 +5899,28 @@ _CATALOG = json.loads(r'''{
       ],
       "safetyNotes": [
         "Keep this role at least as tall as reading text and verify long localized confirmation copy."
+      ],
+      "variantApplicability": null
+    },
+    "app.type.lineHeightSplash": {
+      "cssVar": "--aries-font-line-height-splash",
+      "scope": "app",
+      "type": "number",
+      "unit": "",
+      "default": "1.55",
+      "bounds": {
+        "min": 1,
+        "max": 2,
+        "step": 0.05
+      },
+      "label": "Splash line height",
+      "description": "Line height of the empty-workspace splash text, independent of the typeface leading.",
+      "tier": "component",
+      "affectedSurfaces": [
+        "empty workspace splash"
+      ],
+      "safetyNotes": [
+        "Verify the splash in Hershey Simplex and the system face after changing this role."
       ],
       "variantApplicability": null
     },
@@ -8014,6 +8080,24 @@ _CATALOG = json.loads(r'''{
       ],
       "variantApplicability": null
     },
+    "renderer.astrocart.color.mapEclipseGraticuleColor": {
+      "cssVar": "--aries-astrocart-map-eclipse-graticule-color",
+      "scope": "chart",
+      "type": "color",
+      "unit": "",
+      "default": "#59616a",
+      "bounds": null,
+      "label": "Astrocartography map eclipse graticule color",
+      "description": "Astrocartography map eclipse graticule color color resolved once for the complete renderer paint.",
+      "tier": "renderer-palette",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "safetyNotes": [
+        "Review Astrocartography foreground/background contrast after changing this role."
+      ],
+      "variantApplicability": null
+    },
     "renderer.astrocart.color.mapEclipseHaloColor": {
       "cssVar": "--aries-astrocart-map-eclipse-halo-color",
       "scope": "chart",
@@ -8023,6 +8107,24 @@ _CATALOG = json.loads(r'''{
       "bounds": null,
       "label": "Astrocartography map eclipse halo color",
       "description": "Astrocartography map eclipse halo color color resolved once for the complete renderer paint.",
+      "tier": "renderer-palette",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "safetyNotes": [
+        "Review Astrocartography foreground/background contrast after changing this role."
+      ],
+      "variantApplicability": null
+    },
+    "renderer.astrocart.color.mapEclipseMagnitudeColor": {
+      "cssVar": "--aries-astrocart-map-eclipse-magnitude-color",
+      "scope": "chart",
+      "type": "color",
+      "unit": "",
+      "default": "#4f8cff",
+      "bounds": null,
+      "label": "Astrocartography map eclipse magnitude color",
+      "description": "Astrocartography map eclipse magnitude color color resolved once for the complete renderer paint.",
       "tier": "renderer-palette",
       "affectedSurfaces": [
         "Astrocartography"
@@ -8050,6 +8152,24 @@ _CATALOG = json.loads(r'''{
       ],
       "variantApplicability": null
     },
+    "renderer.astrocart.color.mapEclipseRiseSetColor": {
+      "cssVar": "--aries-astrocart-map-eclipse-rise-set-color",
+      "scope": "chart",
+      "type": "color",
+      "unit": "",
+      "default": "#c9a7ff",
+      "bounds": null,
+      "label": "Astrocartography map eclipse rise set color",
+      "description": "Astrocartography map eclipse rise set color color resolved once for the complete renderer paint.",
+      "tier": "renderer-palette",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "safetyNotes": [
+        "Review Astrocartography foreground/background contrast after changing this role."
+      ],
+      "variantApplicability": null
+    },
     "renderer.astrocart.color.mapEclipseShadowColor": {
       "cssVar": "--aries-astrocart-map-eclipse-shadow-color",
       "scope": "chart",
@@ -8059,6 +8179,24 @@ _CATALOG = json.loads(r'''{
       "bounds": null,
       "label": "Astrocartography map eclipse shadow color",
       "description": "Astrocartography map eclipse shadow color color resolved once for the complete renderer paint.",
+      "tier": "renderer-palette",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "safetyNotes": [
+        "Review Astrocartography foreground/background contrast after changing this role."
+      ],
+      "variantApplicability": null
+    },
+    "renderer.astrocart.color.mapEclipseTimeColor": {
+      "cssVar": "--aries-astrocart-map-eclipse-time-color",
+      "scope": "chart",
+      "type": "color",
+      "unit": "",
+      "default": "#2ecc71",
+      "bounds": null,
+      "label": "Astrocartography map eclipse time color",
+      "description": "Astrocartography map eclipse time color color resolved once for the complete renderer paint.",
       "tier": "renderer-palette",
       "affectedSurfaces": [
         "Astrocartography"
@@ -9796,6 +9934,72 @@ _CATALOG = json.loads(r'''{
       ],
       "variantApplicability": null
     },
+    "renderer.astrocart.metric.mapEclipseContactRadius": {
+      "cssVar": "--aries-astrocart-map-eclipse-contact-radius",
+      "scope": "chart",
+      "type": "number",
+      "unit": "px",
+      "default": "2.5px",
+      "bounds": {
+        "min": 1,
+        "max": 16,
+        "step": 0.5
+      },
+      "label": "Astrocartography map eclipse contact radius",
+      "description": "Astrocartography map eclipse contact radius design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrocartography renderer parity tests."
+      ],
+      "variantApplicability": null
+    },
+    "renderer.astrocart.metric.mapEclipseCurveOpacity": {
+      "cssVar": "--aries-astrocart-map-eclipse-curve-opacity",
+      "scope": "chart",
+      "type": "number",
+      "unit": "",
+      "default": "0.9",
+      "bounds": {
+        "min": 0,
+        "max": 1,
+        "step": 0.01
+      },
+      "label": "Astrocartography map eclipse curve opacity",
+      "description": "Astrocartography map eclipse curve opacity design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrocartography renderer parity tests."
+      ],
+      "variantApplicability": null
+    },
+    "renderer.astrocart.metric.mapEclipseCurveWidth": {
+      "cssVar": "--aries-astrocart-map-eclipse-curve-width",
+      "scope": "chart",
+      "type": "number",
+      "unit": "px",
+      "default": "0.8px",
+      "bounds": {
+        "min": 0.25,
+        "max": 8,
+        "step": 0.25
+      },
+      "label": "Astrocartography map eclipse curve width",
+      "description": "Astrocartography map eclipse curve width design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrocartography renderer parity tests."
+      ],
+      "variantApplicability": null
+    },
     "renderer.astrocart.metric.mapEclipseFillOpacity": {
       "cssVar": "--aries-astrocart-map-eclipse-fill-opacity",
       "scope": "chart",
@@ -9809,6 +10013,50 @@ _CATALOG = json.loads(r'''{
       },
       "label": "Astrocartography map eclipse fill opacity",
       "description": "Astrocartography map eclipse fill opacity design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrocartography renderer parity tests."
+      ],
+      "variantApplicability": null
+    },
+    "renderer.astrocart.metric.mapEclipseGraticuleOpacity": {
+      "cssVar": "--aries-astrocart-map-eclipse-graticule-opacity",
+      "scope": "chart",
+      "type": "number",
+      "unit": "",
+      "default": "0.5",
+      "bounds": {
+        "min": 0,
+        "max": 1,
+        "step": 0.01
+      },
+      "label": "Astrocartography map eclipse graticule opacity",
+      "description": "Astrocartography map eclipse graticule opacity design metric shared by every dependent paint and geometry path.",
+      "tier": "renderer-metric",
+      "affectedSurfaces": [
+        "Astrocartography"
+      ],
+      "safetyNotes": [
+        "Keep the recorded safe bounds and run the Astrocartography renderer parity tests."
+      ],
+      "variantApplicability": null
+    },
+    "renderer.astrocart.metric.mapEclipseGraticuleWidth": {
+      "cssVar": "--aries-astrocart-map-eclipse-graticule-width",
+      "scope": "chart",
+      "type": "number",
+      "unit": "px",
+      "default": "0.4px",
+      "bounds": {
+        "min": 0.25,
+        "max": 8,
+        "step": 0.25
+      },
+      "label": "Astrocartography map eclipse graticule width",
+      "description": "Astrocartography map eclipse graticule width design metric shared by every dependent paint and geometry path.",
       "tier": "renderer-metric",
       "affectedSurfaces": [
         "Astrocartography"

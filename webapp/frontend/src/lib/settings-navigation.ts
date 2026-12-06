@@ -5,7 +5,7 @@ const SETTINGS_TAB_IDS = [
   "appearance", "interpretation", "astrocartography", "colors", "export",
   "location", "planets", "orbs", "dignities", "speculum", "fixstars", "asteroids",
   "almutens", "primarydirections", "revolutions", "supplementary", "harmonics",
-  "timelords", "relationship", "languages",
+  "timelords", "relationship", "search", "languages",
 ] as const;
 
 export type SettingsTabId = (typeof SETTINGS_TAB_IDS)[number];

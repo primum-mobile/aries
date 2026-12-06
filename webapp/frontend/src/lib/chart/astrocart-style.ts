@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Max Lange
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-export const ASTROCART_STYLE_SCHEMA_VERSION = 10 as const;
+export const ASTROCART_STYLE_SCHEMA_VERSION = 11 as const;
 export const ASTROCART_TITLEBAR_SAFE_TOP = 34;
 export const ASTROCART_TITLEBAR_SAFE_TOP_BOUNDS = Object.freeze([0, 256] as const);
 export const ASTROCART_POINT_LINE_WIDTH_SCALE_BOUNDS = Object.freeze([0.25, 3] as const);
@@ -67,6 +67,10 @@ export type AstrocartRendererStyle = Readonly<{
   eclipseOutlineColor: string;
   eclipseCenterColor: string;
   eclipseHaloColor: string;
+  eclipseMagnitudeColor: string;
+  eclipseTimeColor: string;
+  eclipseRiseSetColor: string;
+  eclipseGraticuleColor: string;
   asterismHighlightColor: string;
   asterismShadowColor: string;
   referenceEclipticColor: string;
@@ -199,6 +203,11 @@ export type AstrocartRendererStyle = Readonly<{
   eclipseLabelSpacing: number;
   eclipseLabelHaloWidth: number;
   eclipseLabelOpacity: number;
+  eclipseCurveWidth: number;
+  eclipseCurveOpacity: number;
+  eclipseGraticuleWidth: number;
+  eclipseGraticuleOpacity: number;
+  eclipseContactRadius: number;
   asterismLineWidth: number;
   asterismLineOpacity: number;
   asterismStarRadiusMin: number;
@@ -239,6 +248,8 @@ export type AstrocartStyle = Readonly<{
     showMcCircle: boolean;
     showHouseLines: boolean;
     showZodiacLines: boolean;
+    /** Eclipse time curves, loops, contacts, sub-solar point, umbral outlines, graticule. */
+    showEclipseDetails: boolean;
     /** Line labels show Morinus planet glyphs instead of planet names. */
     lineLabelGlyphs: boolean;
     /** Local Space line labels show the bearing in degrees. */
@@ -296,6 +307,10 @@ export const ASTROCART_RENDERER_STRING_FIELDS = Object.freeze([
   "eclipseOutlineColor",
   "eclipseCenterColor",
   "eclipseHaloColor",
+  "eclipseMagnitudeColor",
+  "eclipseTimeColor",
+  "eclipseRiseSetColor",
+  "eclipseGraticuleColor",
   "asterismHighlightColor",
   "asterismShadowColor",
   "referenceEclipticColor",
@@ -425,6 +440,11 @@ export const ASTROCART_RENDERER_NUMBER_FIELDS = Object.freeze([
   "eclipseLabelSpacing",
   "eclipseLabelHaloWidth",
   "eclipseLabelOpacity",
+  "eclipseCurveWidth",
+  "eclipseCurveOpacity",
+  "eclipseGraticuleWidth",
+  "eclipseGraticuleOpacity",
+  "eclipseContactRadius",
   "asterismLineWidth",
   "asterismLineOpacity",
   "asterismStarRadiusMin",
@@ -557,6 +577,11 @@ export const ASTROCART_RENDERER_NUMBER_BOUNDS = freezeNumberBounds({
   eclipseLabelSpacing: [0, 0.5],
   eclipseLabelHaloWidth: [0, 8],
   eclipseLabelOpacity: [0, 1],
+  eclipseCurveWidth: [0.25, 8],
+  eclipseCurveOpacity: [0, 1],
+  eclipseGraticuleWidth: [0.25, 8],
+  eclipseGraticuleOpacity: [0, 1],
+  eclipseContactRadius: [1, 16],
   asterismLineWidth: [0.25, 6],
   asterismLineOpacity: [0, 1],
   asterismStarRadiusMin: [0.5, 4],
@@ -665,6 +690,10 @@ export const ASTROCART_RENDER_PALETTE_SPECS = freezeProfileSpecs({
   mapEclipseOutlineColor: ["--aries-astrocart-map-eclipse-outline-color", "#c8c2b5"],
   mapEclipseCenterColor: ["--aries-astrocart-map-eclipse-center-color", "var(--aries-signal)"],
   mapEclipseHaloColor: ["--aries-astrocart-map-eclipse-halo-color", "rgba(8,11,15,0.92)"],
+  mapEclipseMagnitudeColor: ["--aries-astrocart-map-eclipse-magnitude-color", "#4f8cff"],
+  mapEclipseTimeColor: ["--aries-astrocart-map-eclipse-time-color", "#2ecc71"],
+  mapEclipseRiseSetColor: ["--aries-astrocart-map-eclipse-rise-set-color", "#c9a7ff"],
+  mapEclipseGraticuleColor: ["--aries-astrocart-map-eclipse-graticule-color", "#59616a"],
   mapAsterismHighlightColor: ["--aries-astrocart-map-asterism-highlight-color", "#c9a7ff"],
   mapAsterismShadowColor: ["--aries-astrocart-map-asterism-shadow-color", "#4f8cff"],
   mapReferenceEclipticColor: ["--aries-astrocart-map-reference-ecliptic-color", "#d7d7d9"],
@@ -789,6 +818,11 @@ export const ASTROCART_RENDER_TOKEN_SPECS = freezeProfileSpecs({
   mapEclipseLabelSpacing: ["--aries-astrocart-map-eclipse-label-spacing", 0],
   mapEclipseLabelHaloWidth: ["--aries-astrocart-map-eclipse-label-halo-width", 1.3],
   mapEclipseLabelOpacity: ["--aries-astrocart-map-eclipse-label-opacity", 1],
+  mapEclipseCurveWidth: ["--aries-astrocart-map-eclipse-curve-width", 0.8],
+  mapEclipseCurveOpacity: ["--aries-astrocart-map-eclipse-curve-opacity", 0.9],
+  mapEclipseGraticuleWidth: ["--aries-astrocart-map-eclipse-graticule-width", 0.4],
+  mapEclipseGraticuleOpacity: ["--aries-astrocart-map-eclipse-graticule-opacity", 0.5],
+  mapEclipseContactRadius: ["--aries-astrocart-map-eclipse-contact-radius", 2.5],
   mapAsterismLineWidth: ["--aries-astrocart-map-asterism-line-width", 0.7],
   mapAsterismLineOpacity: ["--aries-astrocart-map-asterism-line-opacity", 0.52],
   mapAsterismStarRadiusMin: ["--aries-astrocart-map-asterism-star-radius-min", 0.85],
@@ -1001,6 +1035,7 @@ export function parseAstrocartStyle(value: unknown): AstrocartStyle {
     "showMcCircle",
     "showHouseLines",
     "showZodiacLines",
+    "showEclipseDetails",
     "lineLabelGlyphs",
     "localSpaceBearings",
   ] as const;
@@ -1026,6 +1061,7 @@ export function parseAstrocartStyle(value: unknown): AstrocartStyle {
       showMcCircle: behavior.showMcCircle as boolean,
       showHouseLines: behavior.showHouseLines as boolean,
       showZodiacLines: behavior.showZodiacLines as boolean,
+      showEclipseDetails: behavior.showEclipseDetails as boolean,
       lineLabelGlyphs: behavior.lineLabelGlyphs as boolean,
       localSpaceBearings: behavior.localSpaceBearings as boolean,
     }),

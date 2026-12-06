@@ -479,18 +479,14 @@ async function prepareCoordinateScenario(page, rootId) {
       featureKind: coordinateScenario === "at" ? "transits" : "secondary-progression",
       when: "2026-06-16T12:00:00",
     });
+    // Transits in mundo is the Ascensional Transits technique.
     docId = opened.documentId;
-    if (coordinateScenario === "at") {
-      docId = (await daemonCommand(page, "/api/workspace/open-ascensional-transits", {
-        parentRadixId: rootId, sourceDocumentId: docId,
-      })).documentId;
-    }
   }
   if (coordinateScenario === "split") {
-    docId = (await command("workspace.open_ascensional_view", {documentId: rootId})).documentId;
+    // One chart on both sides; the focused right pane switches to in mundo.
     await command("workspace.set_side_by_side", {enabled: true});
     await command("workspace.set_side_by_side", {side: "left", documentId: rootId});
-    await command("workspace.set_side_by_side", {side: "right", documentId: docId});
+    await command("workspace.set_side_by_side", {side: "right", documentId: rootId});
   }
   if (coordinateScenario === "multiwheel") {
     for (const featureKind of ["transits", "secondary-progression", "solar-arc"]) {

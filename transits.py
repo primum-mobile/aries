@@ -14,7 +14,6 @@ import fortune
 import mtexts
 import planets
 import util
-import arabicparts
 import untimed_chart
 
 class Transit:

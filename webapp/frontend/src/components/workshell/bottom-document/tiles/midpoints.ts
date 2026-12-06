@@ -7,7 +7,10 @@
 // as many per line as fit, then wrapped. The pair is written in the usual
 // midpoint notation (Ebertin's ☉/☽) on every row, by the kit's pair atom
 // (each glyph centred in its own column, so they align down a column); the
-// pair's own words stay its hover.
+// pair's own words stay its hover. Pair and longitude only, as in Ebertin's
+// tables: no house column and no heading row (the values speak for
+// themselves). The slash and the sign glyph are set smaller (globals.css,
+// data-doc-tile="midpoints").
 import type { GenericTableCell, GenericTableColumn, GenericTableRow } from "@/lib/daemon/client";
 
 import { grid, type TileDef } from "../kit";
@@ -30,7 +33,7 @@ const tile: TileDef = {
       cells: row.cells.map((cell, i) => (i === pair ? pairCell(cell) : cell)) as GenericTableCell[],
       meta: { ...row.meta, group: section.id },
     })));
-    return [grid({ columns, rows }, { pair: "pair", lon: "position", house: "house" }, { groupBy: true })];
+    return [grid({ columns, rows }, { pair: "pair", lon: "position" }, { groupBy: true, headless: true })];
   },
 };
 

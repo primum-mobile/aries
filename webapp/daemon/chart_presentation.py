@@ -76,8 +76,6 @@ def presentation_for_session(session: dict, options=None) -> dict:
 def _stored_or_default(session: dict, options=None) -> dict:
     stored = session.get('chart_presentation')
     legacy = session.get('chart_visual_mode')
-    if legacy is None and session.get('launcher_kind') == 'ascensional_transits':
-        legacy = 'ascensional_transits'
     # Parallel Transit draws a second chart in the outer ring.
     default_square = getattr(options, 'single_charts_open_square', False) and not session.get('parallel_transits_enabled')
     base = {

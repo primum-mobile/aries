@@ -967,6 +967,11 @@ const WHEEL_SEMANTIC_CLASS_INPUTS = {
     primitive: "text", capabilities: C.text,
     applicability: applicability("classic.single.outer.parallelTransit", { requiredFeatures: ["outerRing.parallelTransit"] }), fontRole: "symbols", colorTarget: "palette-role",
   }),
+  "secondaryRing.parallelTransit.text": define({
+    labelKey: "styleLab.class.parallelTransitText", groupId: "secondaryRing", layer: "outer-label",
+    primitive: "text", capabilities: C.text,
+    applicability: applicability("classic.single.outer.parallelTransit", { requiredFeatures: ["outerRing.parallelTransit"] }), fontRole: "text", colorTarget: "palette-role",
+  }),
   "secondaryRing.parallelTransit.motion": define({
     labelKey: "styleLab.class.parallelTransitMotion", groupId: "secondaryRing", layer: "outer-label",
     primitive: "text", capabilities: C.text,

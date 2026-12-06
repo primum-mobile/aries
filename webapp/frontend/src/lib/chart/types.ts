@@ -335,6 +335,9 @@ export interface OuterRingItem extends DrawingPoint {
   listLabel?: string;
   /** Optional localized display alias; label remains the full semantic name. */
   shortLabel?: string;
+  /** Daemon short label (asteroids: first three letters and a period) that
+   * the Classic and Hamburg bi-wheels paint; other wheels paint the label. */
+  wheelLabel?: string;
   id: string;
   family: string;
   longitude: number;

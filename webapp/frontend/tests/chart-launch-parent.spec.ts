@@ -93,7 +93,7 @@ test("title bar Search and Events target the chart behind a derived tab", () => 
 });
 
 test("right panes open beside charts, the Astrolabe and the Graphic Ephemeris", () => {
-  for (const kind of ["radix", "here-now", "supplementary", "astrolabe", "ephemeris", "ascensional-transits"] as const) {
+  for (const kind of ["radix", "here-now", "supplementary", "astrolabe", "ephemeris"] as const) {
     expect(hostsRightPanes(workspaceDoc(kind, { kind })), kind).toBe(true);
   }
   for (const kind of ["astrocart", "directions", "astrolog-sphere", "transit-search", "table"] as const) {

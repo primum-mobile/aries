@@ -21,6 +21,8 @@ export const RIGHT_PANE_COLLAPSE_THRESHOLD = SIDEBAR_COLLAPSE_THRESHOLD;
 export const BOTTOM_PANE_MIN_HEIGHT = 120;
 /** Dragged below this, the pane closes (its height stays as it was). */
 export const BOTTOM_PANE_COLLAPSE_THRESHOLD = 60;
+/** A sash drag above this share of the chart area takes the pane full screen. */
+export const BOTTOM_PANE_FULL_THRESHOLD = 0.5;
 
 export function clampBottomPaneHeight(height: number): number {
   return Math.max(BOTTOM_PANE_MIN_HEIGHT, Math.round(height));
@@ -229,11 +231,18 @@ type FrameLayoutState = {
   bottomPaneDragging: boolean;
   /** The document fills the chart frame (not persisted; closing the pane ends it). */
   bottomPaneFull: boolean;
+  /** Right sidebar open (window state, persisted). The sidebar model in
+   * workspace-store owns it and the three flags below; nothing else writes them. */
+  rightSidebarOpen: boolean;
   inspectorOpen: boolean;
   notesPaneOpen: boolean;
   notesFocusRequest: NotesFocusRequest | null;
   styleEditorOpen: boolean;
   searchFiltersDock: SearchFiltersDock;
+  /** Search fills the chart frame (not persisted; closing Search ends it). */
+  searchPaneFull: boolean;
+  /** Where the filters sit while Search fills the chart frame. */
+  searchFullFiltersDock: SearchFiltersDock;
   primaryDirectionsSettingsDock: PrimaryDirectionsSettingsDock;
   /** Local chart presentation; null adopts the daemon's initial view. */
   dashboardView: boolean | null;
@@ -260,12 +269,9 @@ type FrameLayoutState = {
   resetBottomPaneHeight: () => void;
   setBottomPaneDragging: (dragging: boolean) => void;
   setBottomPaneFull: (full: boolean) => void;
-  setInspectorOpen: (open: boolean) => void;
-  toggleInspector: () => void;
-  setNotesPaneOpen: (open: boolean) => void;
-  setStyleEditorOpen: (open: boolean) => void;
-  toggleStyleEditor: () => void;
   setSearchFiltersDock: (dock: SearchFiltersDock) => void;
+  setSearchPaneFull: (full: boolean) => void;
+  setSearchFullFiltersDock: (dock: SearchFiltersDock) => void;
   setPrimaryDirectionsSettingsDock: (dock: PrimaryDirectionsSettingsDock) => void;
 };
 
@@ -300,11 +306,14 @@ export const useFrameLayoutStore = create<FrameLayoutState>()(
       bottomPaneHeight: null,
       bottomPaneDragging: false,
       bottomPaneFull: false,
+      rightSidebarOpen: false,
       inspectorOpen: false,
       notesPaneOpen: false,
       notesFocusRequest: null,
       styleEditorOpen: false,
       searchFiltersDock: "bottom",
+      searchPaneFull: false,
+      searchFullFiltersDock: "right",
       primaryDirectionsSettingsDock: "bottom",
       dashboardView: null,
       pairDashboardView: null,
@@ -332,17 +341,9 @@ export const useFrameLayoutStore = create<FrameLayoutState>()(
       setBottomPaneHeight: (height) => set({ bottomPaneHeight: clampBottomPaneHeight(height) }),
       resetBottomPaneHeight: () => set({ bottomPaneHeight: null }),
       setBottomPaneDragging: (dragging) => set({ bottomPaneDragging: dragging }),
-      setInspectorOpen: (open) => set({ inspectorOpen: open }),
-      toggleInspector: () =>
-        set((state) => {
-          const open = !state.inspectorOpen;
-          return { inspectorOpen: open };
-        }),
-      setNotesPaneOpen: (open) => set({ notesPaneOpen: open, notesFocusRequest: null }),
-      setStyleEditorOpen: (open) => set({ styleEditorOpen: open }),
-      toggleStyleEditor: () =>
-        set((state) => ({ styleEditorOpen: !state.styleEditorOpen })),
       setSearchFiltersDock: (dock) => set({ searchFiltersDock: dock }),
+      setSearchPaneFull: (full) => set({ searchPaneFull: full }),
+      setSearchFullFiltersDock: (dock) => set({ searchFullFiltersDock: dock }),
       setPrimaryDirectionsSettingsDock: (dock) => set({ primaryDirectionsSettingsDock: dock }),
     }),
     {
@@ -356,9 +357,11 @@ export const useFrameLayoutStore = create<FrameLayoutState>()(
         bottomPaneSection: state.bottomPaneSection,
         // A new key: heights stored before the 30% default are not restored.
         bottomPaneCap: state.bottomPaneHeight,
+        rightSidebarOpen: state.rightSidebarOpen,
         inspectorOpen: state.inspectorOpen,
         notesPaneOpen: state.notesPaneOpen,
         searchFiltersDock: state.searchFiltersDock,
+        searchFullFiltersDock: state.searchFullFiltersDock,
         primaryDirectionsSettingsDock: state.primaryDirectionsSettingsDock,
         dashboardView: state.dashboardView,
         pairDashboardView: state.pairDashboardView,
@@ -386,9 +389,18 @@ export const useFrameLayoutStore = create<FrameLayoutState>()(
             : null,
           inspectorOpen: persistedBool(saved.inspectorOpen, current.inspectorOpen),
           notesPaneOpen: persistedBool(saved.notesPaneOpen, current.notesPaneOpen),
+          // Before the sidebar model, an open Inspector or Notes stood for an open sidebar.
+          rightSidebarOpen: persistedBool(
+            saved.rightSidebarOpen,
+            persistedBool(saved.inspectorOpen, false) || persistedBool(saved.notesPaneOpen, false),
+          ),
           searchFiltersDock: persistedPaneDock(
             saved.searchFiltersDock,
             current.searchFiltersDock,
+          ),
+          searchFullFiltersDock: persistedPaneDock(
+            saved.searchFullFiltersDock,
+            current.searchFullFiltersDock,
           ),
           primaryDirectionsSettingsDock: persistedPaneDock(
             saved.primaryDirectionsSettingsDock,

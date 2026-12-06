@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 
@@ -39,7 +40,6 @@ import houses
 import hours
 import interchartaspects
 import lordofyear
-import node_mirror
 import mtexts
 import options
 import planets
@@ -47,7 +47,6 @@ import radixsignals
 import symbolic_time
 import untimed_chart
 import util
-import arabicparts
 from aries.ui import tokens as _tokens
 
 
@@ -263,6 +262,13 @@ OUTER_RING_MODE_MAP = {
     options.Options.CANTIS: "contra_antiscia",
     options.Options.ARABICPARTS: "arabic_parts",
 }
+
+# Outer-ring families that belong to the comparison chart in a bi- or
+# multi-wheel: its own Lots, asteroids and projections of its own points.
+# Fixed stars, midpoints and hybrid hits stay with the radix.
+COMPARISON_RING_MODES = frozenset((
+    "arabic_parts", "asteroids", "antiscia", "contra_antiscia", "dodecatemoria",
+))
 
 
 def init_environment():
@@ -681,16 +687,31 @@ def _house_number(chrt, lon):
         return None
 
 
-def export_planets(chrt, *, point_options=None):
-    from webapp.daemon import inspector_service
-    from webapp.daemon.display_palette import minor_dignity_display_facts
-
-    planet_ids = (
+def wheel_planet_ids(chrt, point_options=None):
+    """The bodies the wheel draws for *chrt*: the one visibility decision."""
+    return (
         chrt.get_visible_aspect_planet_ids(include_chiron=True)
         if point_options is None else common.get_visible_chart_planet_ids(
             chrt, point_options, include_descnode=True, include_chiron=True
         )
     )
+
+
+def wheel_shows_fortune(chrt):
+    """Whether the wheel draws the Lot of Fortune for *chrt*."""
+    return bool(
+        getattr(chrt.options, "showlof", True)
+        and getattr(chrt, "fortune", None) is not None
+        and _point_supported(chrt, "fortune")
+    )
+
+
+def export_planets(chrt, *, point_options=None, planet_ids=None):
+    from webapp.daemon import inspector_service
+    from webapp.daemon.display_palette import minor_dignity_display_facts
+
+    if planet_ids is None:
+        planet_ids = wheel_planet_ids(chrt, point_options)
     houses_supported = _point_supported(chrt, "house")
     data = []
     for pid in planet_ids:
@@ -963,31 +984,6 @@ def should_draw_angle_aspects(chrt, angle_key):
     return field is not None and bool(getattr(chrt.options, field, True))
 
 
-_NODE_ID_BY_KEY = {"nnode": astrology.SE_MEAN_NODE, "snode": astrology.SE_TRUE_NODE}
-
-
-def drop_mirrored_node_aspects(aspects, *, side_keys=("p1", "p2")):
-    """List one aspect per body for the mirrored lunar-node pair (node_mirror).
-
-    ``aspects`` are payload dicts naming their endpoints under ``side_keys``
-    (in a biwheel the node's side tells radix from outer nodes)."""
-    left_key, right_key = side_keys
-
-    def contacts():
-        for index, item in enumerate(aspects):
-            left, right = item.get(left_key), item.get(right_key)
-            if left in _NODE_ID_BY_KEY and right not in _NODE_ID_BY_KEY:
-                node, partner, node_side = left, right, left_key
-            elif right in _NODE_ID_BY_KEY and left not in _NODE_ID_BY_KEY:
-                node, partner, node_side = right, left, right_key
-            else:
-                continue
-            yield index, (partner, node_side), _NODE_ID_BY_KEY[node], item.get("type")
-
-    drop = node_mirror.redundant_keys(contacts())
-    return [item for index, item in enumerate(aspects) if index not in drop]
-
-
 def export_aspects(chrt):
     if not getattr(chrt.options, "aspects", True):
         return []
@@ -1046,7 +1042,7 @@ def export_aspects(chrt):
                     aspect_payload(PLANET_ID_MAP[pid], "fortune", asp)
                 )
 
-    return drop_mirrored_node_aspects(aspects)
+    return aspects
 
 
 def export_varga_drishti(chrt, display_options=None):
@@ -1493,18 +1489,6 @@ def export_body_aspects(chrt, click_point_items=None):
             shows = _click_filter_pass(chrt, asp.typ, lon, point_lon)
             by_body.setdefault(point_key, []).append(_asp_entry(k, asp, shows))
 
-    # A body's mirrored aspects to both lunar nodes reveal one line (node_mirror);
-    # a selected node still lists all of its own contacts.
-    for key, entries in by_body.items():
-        if key in _NODE_ID_BY_KEY:
-            continue
-        drop = node_mirror.redundant_keys(
-            (index, None, _NODE_ID_BY_KEY[entry["other"]], entry["type"])
-            for index, entry in enumerate(entries)
-            if entry.get("other") in _NODE_ID_BY_KEY
-        )
-        if drop:
-            by_body[key] = [entry for index, entry in enumerate(entries) if index not in drop]
     return by_body
 
 
@@ -2143,11 +2127,7 @@ def export_chart(
     if corner_lines is not None:
         payload["meta"]["cornerLines"] = corner_lines
 
-    if (
-        getattr(chrt.options, "showlof", True)
-        and getattr(chrt, "fortune", None) is not None
-        and _point_supported(chrt, "fortune")
-    ):
+    if wheel_shows_fortune(chrt):
         lof_lon = phase("fortune_lon", lambda: float(chrt.fortune.fortune[fortune.Fortune.LON]))
         payload["fortune"] = {
             "longitude": lof_lon,
@@ -2245,25 +2225,23 @@ def ensure_midpoints(chrt):
     return getattr(getattr(chrt, "midpoints", None), "mids", None) or []
 
 
-def ensure_arabic_parts(chrt):
+def ensure_lots(chrt):
     # Lots are unsupported for an untimed chart: never computed or exported.
     if not _point_supported(chrt, "lot"):
-        return []
-    parts = getattr(getattr(chrt, "parts", None), "parts", None)
-    if parts:
-        return parts
-    try:
-        chrt.calcArabicParts()
-    except Exception:
-        return []
-    return getattr(getattr(chrt, "parts", None), "parts", None) or []
+        return ()
+    if getattr(chrt, "lots", None) is None:
+        try:
+            chrt.calcLots()
+        except Exception:
+            return ()
+    return chrt.lots or ()
 
 
 def collect_hybrid_ring_items(chrt, *, filter_hits=True, display_options=None):
     # Hybrid Hits combines lots, fixed stars, and the always-present asteroid
     # set. A Tauri step chart deliberately skips Chart(full=True), so populate
     # only the two optional families this selected ring actually consumes.
-    ensure_arabic_parts(chrt)
+    ensure_lots(chrt)
     ensure_fixstars(chrt)
     opts = display_options if display_options is not None else chrt.options
     return common.collect_hybrid_ring_items(chrt, opts, filter_hits=filter_hits)
@@ -2303,6 +2281,10 @@ def export_ring_item(
         short_name = lot_label_short_name(label)
         if short_name:
             payload["shortLabel"] = short_name
+    if family == "asteroid":
+        wheel_label = asteroid_wheel_label(label)
+        if wheel_label is not None:
+            payload["wheelLabel"] = wheel_label
     if segments:
         payload["segments"] = segments
     if fit_policy:
@@ -2314,6 +2296,45 @@ def export_ring_item(
     if motion_ref:
         payload["motionRef"] = motion_ref
     return payload
+
+
+def _graphemes(text):
+    """User-perceived characters of a proper name: a base character with its
+    combining marks, variation selectors, emoji modifiers and ZWJ joins (the
+    parts of Unicode text segmentation that occur in names)."""
+    clusters = []
+    for char in text:
+        code = ord(char)
+        joins = clusters and (
+            unicodedata.combining(char)
+            or unicodedata.category(char) in ("Mn", "Mc", "Me")
+            or char == "‍"
+            or clusters[-1].endswith("‍")
+            or 0xFE00 <= code <= 0xFE0F
+            or 0xE0100 <= code <= 0xE01EF
+            or 0x1F3FB <= code <= 0x1F3FF
+        )
+        if joins:
+            clusters[-1] += char
+        else:
+            clusters.append(char)
+    return clusters
+
+
+def asteroid_wheel_label(name):
+    """The short asteroid label the Classic and Hamburg bi-wheels paint
+    (item field ``wheelLabel``; every other wheel paints the full name): the
+    name's first three letters and a period ("Maximiliandu" -> "Max."); a name
+    of three letters or fewer stays whole. Shared prefixes are accepted; the
+    full name stays in hover, the inspector, tables and lists. A numbered or provisional designation
+    (a name starting with a digit) keeps today's label: returns None."""
+    text = unicodedata.normalize("NFC", str(name or "")).strip()
+    if not text or text[0].isdigit():
+        return None
+    letters = _graphemes(text)
+    if len(letters) <= 3:
+        return text
+    return "".join(letters[:3]).rstrip() + "."
 
 
 def _semantic_identity(*parts):
@@ -2529,28 +2550,9 @@ def lot_label_short_name(label):
 
 def export_arabic_part_items(chrt, role="primary"):
     items = []
-    ensure_arabic_parts(chrt)
-    parts_obj = getattr(chrt, "parts", None)
-    parts_list = (
-        list(getattr(parts_obj, "parts", None) or [])
-        if _point_supported(chrt, "lot")
-        else []
-    )
-    active_config_indices = []
-    for config_index, configured_part in enumerate(getattr(chrt.options, "arabicparts", ()) or ()):
-        try:
-            if not arabicparts.ArabicParts.is_active_item(configured_part):
-                continue
-        except Exception:
-            pass
-        active_config_indices.append(config_index)
     part_entries = [
-        (
-            part,
-            "part:%03d" % idx,
-            active_config_indices[idx] if idx < len(active_config_indices) else idx,
-        )
-        for idx, part in enumerate(parts_list)
+        (lot.lon, lot.name, "part:%03d" % idx, lot.index)
+        for idx, lot in enumerate(ensure_lots(chrt))
     ]
     if (
         getattr(chrt, "fortune", None) is not None
@@ -2559,23 +2561,18 @@ def export_arabic_part_items(chrt, role="primary"):
         and _point_supported(chrt, "fortune")
     ):
         try:
-            part_entries.append(
-                ({
-                    arabicparts.ArabicParts.LONG: float(chrt.fortune.fortune[fortune.Fortune.LON]),
-                    arabicparts.ArabicParts.NAME: mtexts.txts.get("LotOfFortune", "Fortuna"),
-                }, "point:lof", None)
-            )
+            part_entries.append((
+                float(chrt.fortune.fortune[fortune.Fortune.LON]),
+                mtexts.txts.get("LotOfFortune", "Fortuna"),
+                "point:lof",
+                None,
+            ))
         except Exception:
             pass
     # Arabic Parts mode mirrors graphchart.drawChart's ARABICPARTS branch:
     # `apshow = range(len(parts_ap))`, so every computed part is drawn. The
     # direct-hit/conjunction filter belongs only to Hybrid Hits.
-    for idx, (part, search_object_id, config_index) in enumerate(part_entries):
-        try:
-            lon = float(part[arabicparts.ArabicParts.LONG])
-            label = str(part[arabicparts.ArabicParts.NAME])
-        except Exception:
-            continue
+    for idx, (lon, label, search_object_id, config_index) in enumerate(part_entries):
         items.append(
             export_ring_item(
                 f"arabic-part-{role}-{idx}",
@@ -2598,11 +2595,61 @@ def export_arabic_part_items(chrt, role="primary"):
     return items
 
 
-def export_parallel_transit_items(chrt):
+# Parallel Transit ring point-family matrix. The ring draws the transiting
+# counterpart of every point the inner (radix) wheel draws, and nothing else.
+# Membership comes from the inner wheel's own decisions (wheel_planet_ids,
+# wheel_shows_fortune, export_vertex), so the two cannot drift.
+#   supported: the inner wheel's bodies (planets, nodes, Chiron, apogee per
+#     their Show switches), Asc and MC (as text), Vertex (as text, with Show
+#     Vertex), Fortune (with Show Lot of Fortune).
+#   asteroids: when the Asteroids outer-ring family is selected, the ring
+#     also carries the transit chart's asteroids, exactly as a transit
+#     biwheel's outer asteroid ring shows them: the same export_asteroid_items
+#     call on the outer chart with the live display options (its contact
+#     filter or "All active asteroids"). A biwheel draws them on their own
+#     ring outside the outer bodies; this view has one ring, so they join it.
+#   unsupported(reason):
+#     Lots: the inner wheel draws them only in the outer-ring slot, which this
+#       ring takes, so it draws none while the ring is on. The biwheel path
+#       (export_arabic_part_items on the outer chart) would work the same way
+#       as asteroids; it is left off because only asteroids were asked for.
+#     Dsc, IC: the far ends of the Asc and MC axes the ring already marks.
+#     house cusps: a house frame of the transit place, not transiting points.
+#     prenatal syzygy, prenatal eclipse: birth-moment constructions; the
+#       transit chart's own "prenatal" lunation is a different point.
+#     fixed stars, midpoints, antiscia, contra-antiscia, dodecatemoria,
+#       hybrid hits: outer-ring families, displaced by this ring like the
+#       asteroids and Lots.
+
+
+def _parallel_transit_text_item(item_id, lon, label, *, color=None):
+    segment = {"text": label, "kind": "text"}
+    if color:
+        segment["color"] = color
+    return export_ring_item(
+        f"parallel-transit-{item_id}",
+        "parallel_transits",
+        lon,
+        label,
+        role="outer",
+        segments=[segment],
+        fit_policy="none",
+    )
+
+
+def export_parallel_transit_items(chrt, inner=None, point_options=None, asteroid_options=None):
+    """The Parallel Transit ring: transiting points of transit chart *chrt*
+    for exactly the points the inner wheel draws for chart *inner* (with the
+    inner wheel's own *point_options*). Angles are written as text.
+
+    *asteroid_options* (the live display options, passed only when the
+    Asteroids family is selected) adds the transit chart's asteroids as a
+    transit biwheel's outer ring would show them."""
     items = []
     if chrt is None:
         return items
-    for planet in export_planets(chrt):
+    inner = inner if inner is not None else chrt
+    for planet in export_planets(chrt, planet_ids=wheel_planet_ids(inner, point_options)):
         try:
             se_id = int(planet["seId"])
             lon = float(planet["longitude"])
@@ -2628,11 +2675,25 @@ def export_parallel_transit_items(chrt):
         if planet.get("motion"):
             items[-1]["motion"] = planet.get("motion")
 
-    if (
-        getattr(chrt.options, "showlof", True)
-        and getattr(chrt, "fortune", None) is not None
-        and _point_supported(chrt, "fortune")
-    ):
+    if _angle_longitudes(inner):
+        angle_labels = {"asc": ("Asc", "Asc"), "mc": ("MC", "MC")}
+        for key, lon in _angle_longitudes(chrt):
+            if key in angle_labels:
+                text_key, fallback = angle_labels[key]
+                items.append(_parallel_transit_text_item(key, lon, mtexts.txts.get(text_key, fallback)))
+
+    if export_vertex(inner, point_options=point_options) is not None and _point_supported(chrt, "vertex"):
+        try:
+            vertex_lon = float(chrt.houses.ascmc[houses.Houses.VERTEX])
+        except Exception:
+            vertex_lon = None
+        if vertex_lon is not None:
+            items.append(_parallel_transit_text_item(
+                "vertex", vertex_lon, mtexts.txts.get("Vertex", "Vertex"),
+                color=css_rgb(chrt.options.clrperegrin),
+            ))
+
+    if wheel_shows_fortune(inner) and getattr(chrt, "fortune", None) is not None:
         try:
             lof_lon = float(chrt.fortune.fortune[fortune.Fortune.LON])
         except Exception:
@@ -2654,23 +2715,13 @@ def export_parallel_transit_items(chrt):
                 )
             )
 
-    vertex = export_vertex(chrt)
-    if vertex is not None:
-        items.append(
-            export_ring_item(
-                "parallel-transit-vertex",
-                "parallel_transits",
-                float(vertex["longitude"]),
-                mtexts.txts.get("Vertex", "Vertex"),
-                role="outer",
-                segments=[{
-                    "text": vertex.get("glyph", common.common.get_planet_glyph(common.CHART_OBJECT_VERTEX)),
-                    "kind": "glyph",
-                    "color": vertex.get("color"),
-                }],
-                fit_policy="none",
-            )
-        )
+    if asteroid_options is not None:
+        for asteroid in export_asteroid_items(chrt, role="outer", display_options=asteroid_options):
+            item = _parallel_transit_text_item(asteroid["id"], asteroid["longitude"], asteroid["label"])
+            for key in ("semanticId", "motionRef", "speed", "motion"):
+                if key in asteroid:
+                    item[key] = asteroid[key]
+            items.append(item)
 
     return items
 
@@ -3609,7 +3660,10 @@ def export_interchart_aspect_data(primary, comparison):
             add_row(outer, inner, asp, field)
 
     add_rows(
-        interchartaspects.calc_planetary_interchart_aspects(primary, comparison, primary.options),
+        interchartaspects.calc_planetary_interchart_aspects(
+            primary, comparison, primary.options,
+            include_descnode=bool(getattr(primary.options, "aspectstonodes", False)),
+        ),
         "showsNormally",
     )
     click_enabled_aspects = _interchart_click_enabled_aspects(primary.options)
@@ -3649,15 +3703,8 @@ def export_interchart_aspect_data(primary, comparison):
                 "showsOnClick",
                 selection_keys=selection_keys,
             )
-    kept = drop_mirrored_node_aspects(list(rows.values()), side_keys=("outer", "inner"))
-    kept_ids = {id(row) for row in kept}
-    by_selector = {
-        key: value if _is_node_aspect_key(key.removeprefix("outer:"))
-        else [row for row in value if id(row) in kept_ids]
-        for key, value in by_selector.items()
-    }
     aspects = sorted(
-        kept,
+        rows.values(),
         key=lambda row: (str(row["inner"]), str(row["outer"]), int(row["type"])),
     )
     return {
@@ -3778,7 +3825,10 @@ def export_snapshot(
     parallel_transit_items = _timed_export(
         perf,
         "outer.parallel_transits",
-        lambda: export_parallel_transit_items(parallel_transit),
+        lambda: export_parallel_transit_items(
+            parallel_transit, primary, primary_point_options,
+            asteroid_options=export_options if option_outer_mode == "asteroids" else None,
+        ),
     )
     active_outer_mode = "parallel_transits" if parallel_transit_items else option_outer_mode
     # A step frame can only draw the currently selected outer-ring family. The
@@ -3793,7 +3843,11 @@ def export_snapshot(
             outer_ring_items[mode] = _timed_export(perf, f"outer.{mode}", builder)
 
     include_outer("fixstars", lambda: export_fixstar_items(primary, export_options))
-    include_outer("asteroids", lambda: export_asteroid_items(primary, display_options=export_options))
+    include_outer("asteroids", lambda: (
+            export_asteroid_items(comparison, role="outer", display_options=export_options)
+            if comparison is not None
+            else export_asteroid_items(primary, display_options=export_options)
+        ))
     include_outer("midpoints", lambda: export_midpoint_ring_items(primary, display_options=export_options))
     include_outer("hybrid_hits", lambda: export_hybrid_items(primary, display_options=export_options))
     include_outer("antiscia", lambda: export_overlay_family_items(

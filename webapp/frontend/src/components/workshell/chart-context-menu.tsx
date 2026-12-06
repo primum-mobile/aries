@@ -38,7 +38,6 @@ import { runImmediateWorkspaceCommand, useDaemonWorkspaceView } from "@/stores/d
 import { useDaemonWorkspaceStore } from "@/stores/daemon-workspace-store";
 import { runWorkspaceDocumentSnapshotCommand } from "@/stores/workspace-command-snapshot-gate";
 import { useWorkspaceStore, type HoverRegion, type WorkspaceDocument } from "@/stores/workspace-store";
-import { useFrameLayoutStore } from "@/stores/frame-layout-store";
 import { useSurveilStore } from "@/stores/surveil-store";
 import { useT, useTFallback } from "@/lib/i18n/i18n";
 import { DashboardAppearanceMenu } from "./dashboard-appearance-menu";
@@ -64,8 +63,6 @@ export function ChartContextMenu({ chart, children, dashboardAtPoint, regionAtPo
   const setShowRadix = useWorkspaceStore((s) => s.setTimedChartShowRadix);
   const pushSteppedSnapshot = useDaemonWorkspaceStore((s) => s.pushSteppedSnapshot);
   const pushCommandSnapshot = useDaemonWorkspaceStore((s) => s.pushCommandSnapshot);
-  const setInspectorOpen = useFrameLayoutStore((s) => s.setInspectorOpen);
-  const setNotesPaneOpen = useFrameLayoutStore((s) => s.setNotesPaneOpen);
   const openSurveilStudies = useSurveilStore((s) => s.openStudiesDialog);
   const [items, setItems] = useState<WorkspaceContextMenuNode[] | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -182,8 +179,6 @@ export function ChartContextMenu({ chart, children, dashboardAtPoint, regionAtPo
           label: typeof payload?.label === "string" ? payload.label : undefined,
           glyph: typeof payload?.glyph === "string" ? payload.glyph : undefined,
         });
-        setInspectorOpen(false);
-        setNotesPaneOpen(false);
         return;
       }
       try {
@@ -195,7 +190,7 @@ export function ChartContextMenu({ chart, children, dashboardAtPoint, regionAtPo
           await refresh();
           return;
         }
-        if (actionId === "workspace.open_supplementary" || actionId === "workspace.open_ascensional_view") {
+        if (actionId === "workspace.open_supplementary") {
           // Hold activation events until the returned child snapshot is cached.
           // Otherwise a reused child's old split layout can remount the canvas
           // before the authoritative open response replaces it.
@@ -230,8 +225,6 @@ export function ChartContextMenu({ chart, children, dashboardAtPoint, regionAtPo
             initialTab: "primary",
             customSignificator,
           });
-          setInspectorOpen(false);
-          setNotesPaneOpen(false);
           return;
         }
         if (actionId === "workspace.toggle_synastry_composite") {
@@ -304,8 +297,6 @@ export function ChartContextMenu({ chart, children, dashboardAtPoint, regionAtPo
       pushSteppedSnapshot,
       menuRefresh,
       refresh,
-      setInspectorOpen,
-      setNotesPaneOpen,
     ],
   );
 

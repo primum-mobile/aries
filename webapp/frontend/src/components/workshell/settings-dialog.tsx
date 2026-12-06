@@ -21,10 +21,21 @@ import {
 import { Glyph, ObjectLabel } from "./object-glyph-label";
 import * as React from "react";
 
-import { ArrowDown, ArrowLeftRight, ArrowUp, Download, Ellipsis, RotateCcw, Search, ToggleLeft, ToggleRight, Trash2, Upload, X } from "lucide-react";
+import { ArrowDown, ArrowLeftRight, ArrowUp, ChevronDown, Download, Ellipsis, RotateCcw, Search, ToggleLeft, ToggleRight, Trash2, Upload, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, FloatingDialogContent, NativeDialogContent } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { createAstrocartStyleMessage } from "@/lib/chart/astrocart-style";
@@ -51,7 +62,9 @@ import {
   upsertCustomCorpusSemanticProfile,
   type ArabicPartMeta,
   type ArabicPartSpec,
-  type ArabicRefSlot,
+  type LotTerm,
+  type LotTerms,
+  type ArabicPartTermGroup,
   type AsteroidCatalogRow,
   type ColorFieldMeta,
   type CorpusDiscipline,
@@ -67,6 +80,7 @@ import {
   type OptionsPatch,
   type OptionsTimeLords,
   type OptionsPlanetsPoints,
+  type OptionsSearch,
   type OptionsQuickCharts,
   type OptionsRevolutions,
   type OptionsSymbols,
@@ -87,6 +101,7 @@ import { useFrameLayoutStore } from "@/stores/frame-layout-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { useSyncLocale, useT } from "@/lib/i18n/i18n";
 import { isSettingsTabId, readLastSettingsTab, rememberSettingsTab, type SettingsTabId } from "@/lib/settings-navigation";
+import { SEARCH_CALENDAR_CONTENTS } from "@/lib/transit-calendar";
 import { arabicPartSearchAnchor, buildSettingsSearchIndex, searchSettings, type SettingsSearchResult } from "@/lib/settings-search";
 import {
   filterArabicParts,
@@ -596,6 +611,9 @@ function SettingsBody({
             </TabsContent>
             <TabsContent value="timelords" className="m-0 p-[var(--aries-dialog-padding)]">
               <TimeLordsTab opts={opts} sendPatch={sendPatch} />
+            </TabsContent>
+            <TabsContent value="search" className="m-0 p-[var(--aries-dialog-padding)]">
+              <SearchTab opts={opts} sendPatch={sendPatch} />
             </TabsContent>
             <TabsContent value="primarydirections" className="m-0 p-[var(--aries-dialog-padding)]">
               <PrimaryDirectionsTab opts={opts} sendPatch={sendPatch} searchTarget={searchTarget} />
@@ -4309,6 +4327,56 @@ function HarmonicChartsTab({ opts, sendPatch }: TabProps) {
 // Tab 11 — Step Alerts (stepalertsdlg.StepAlertsDlg)
 // ---------------------------------------------------------------------------
 
+/** Search defaults, shared with the Search pane's settings menu. */
+function SearchTab({ opts, sendPatch }: TabProps) {
+  const t = useT();
+  const search = opts.search;
+  const set = <K extends keyof OptionsSearch>(field: K, value: OptionsSearch[K]) => {
+    sendPatch(
+      { search: { [field]: value } },
+      { ...opts, search: { ...search, [field]: value } },
+    );
+  };
+  return (
+    <>
+      <SectionLabel searchAnchor="search.transitCalendar">{t("search.transitCalendar")}</SectionLabel>
+      {SEARCH_CALENDAR_CONTENTS.map(({ field, labelKey }) => (
+        <Row key={field} searchAnchor={labelKey} label={t(labelKey)}>
+          <Toggle checked={search[field]} onChange={(value) => set(field, value)} />
+        </Row>
+      ))}
+      <SectionLabel searchAnchor="search.defaultDateRange">{t("search.defaultDateRange")}</SectionLabel>
+      <Row searchAnchor="search.offsetMonths" label={t("search.offsetMonths")}>
+        <NumberField
+          ariaLabel={t("search.offsetMonths")}
+          value={search.search_default_offset_months}
+          min={-120}
+          max={120}
+          onCommit={(value) => set("search_default_offset_months", value)}
+        />
+      </Row>
+      <Row searchAnchor="search.rangeMonths" label={t("search.rangeMonths")}>
+        <NumberField
+          ariaLabel={t("search.rangeMonths")}
+          value={search.search_default_range_months}
+          min={1}
+          max={120}
+          onCommit={(value) => set("search_default_range_months", value)}
+        />
+      </Row>
+      <Row searchAnchor="search.lifetimeRangeYears" label={t("search.lifetimeRangeYears")}>
+        <NumberField
+          ariaLabel={t("search.lifetimeRangeYears")}
+          value={search.search_lifetime_years}
+          min={1}
+          max={500}
+          onCommit={(value) => set("search_lifetime_years", value)}
+        />
+      </Row>
+    </>
+  );
+}
+
 function StepAlertsTab({ opts, sendPatch }: TabProps) {
   const t = useT();
   const s = opts.stepAlerts;
@@ -4476,7 +4544,7 @@ function PlanetsPointsTab({ opts, sendPatch, searchTarget }: TabProps & { search
   };
 
   // Add/Edit lot-formula calculator (wx OnAdd/OnModify; all formula semantics
-  // live in the Python brain — this editor only collects raw codes/refdeg).
+  // live in the daemon; this editor collects the terms).
   const [editor, setEditor] = React.useState<
     | { mode: "add" }
     | { mode: "edit"; index: number }
@@ -4665,12 +4733,12 @@ function PlanetsPointsTab({ opts, sendPatch, searchTarget }: TabProps & { search
               </button>
               <span className="min-w-0 flex-1 truncate text-foreground/45">
                 {part.formula}
-                {part.hasNocturnalFormula ? (
+                {part.nightTerms ? (
                   <span className="ml-1 text-foreground/45">{t("settings.badgeDayNight")}</span>
-                ) : part.diurnal ? (
+                ) : part.reverseAtNight ? (
                   <span className="ml-1 text-foreground/45">*</span>
                 ) : null}
-                {part.gendered || part.hasFemaleFormula ? (
+                {part.reverseForFemale || part.femaleTerms ? (
                   <span className="ml-1 text-foreground/45">{t("settings.badgeMaleFemale")}</span>
                 ) : null}
               </span>
@@ -4793,71 +4861,138 @@ function SettingsConfirmDialog({
 }
 
 // ---------------------------------------------------------------------------
-// Lot-formula calculator editor — webapp twin of the wx Add/Modify surface
-// (arabicpartsdlg.py ArabicPartsDlg editor block + FormulaEditorDlg). The skin
-// collects raw term codes and refdeg slots; ALL formula semantics (parsing,
-// formatting, validation, serialization) stay in the Python brain via
-// previewArabicPart + the addPart/updatePart patch intents.
+// Lot editor. A lot is A + B − C over three terms: a point id, the ruler of a
+// term, a fixed degree or another lot. The daemon validates and formats
+// (previewArabicPart and the addPart/updatePart intents).
 // ---------------------------------------------------------------------------
 
-type TermMeta = { value: number; label: string; kind: "" | "RE" | "DE" };
+type TermMeta = { value: LotTerm; label: string; group: ArabicPartTermGroup };
 
-function normalizeArabicFormulaCode(value: unknown): number {
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.trunc(n) : 0;
+const RULER_PREFIX = "ruler:";
+const DEGREE_PREFIX = "degree:";
+const LOT_PREFIX = "lot:";
+// The menu entry that picks a degree; the degree itself is set beside it.
+const DEGREE_KEY = "degree";
+
+// Submenus after the planets, in reading order.
+const ARABIC_TERM_SUBMENUS: readonly { group: ArabicPartTermGroup; labelKey: string }[] = [
+  { group: "asteroids", labelKey: "settings.lotTermAsteroids" },
+  { group: "cusps", labelKey: "settings.lotTermCusps" },
+  { group: "points", labelKey: "settings.lotTermLots" },
+  { group: "fixstars", labelKey: "settings.lotTermFixedStars" },
+];
+
+function splitRuler(term: LotTerm): { ruler: boolean; base: LotTerm } {
+  return term.startsWith(RULER_PREFIX)
+    ? { ruler: true, base: term.slice(RULER_PREFIX.length) }
+    : { ruler: false, base: term };
 }
 
-function normalizeArabicRefTriplet(value: unknown): unknown[] {
-  const source = Array.isArray(value) ? value : [0, 0, 0];
-  return [0, 1, 2].map((idx) => normalizeArabicRefSlot(source[idx]));
+function degreeOf(term: LotTerm): number {
+  const n = Math.trunc(Number(term.slice(DEGREE_PREFIX.length)));
+  return Number.isFinite(n) ? ((n % 360) + 360) % 360 : 0;
 }
 
-function normalizeArabicRefSlot(value: unknown): ArabicRefSlot {
-  if (Array.isArray(value)) {
-    return [
-      normalizeArabicFormulaCode(value[0]),
-      normalizeArabicFormulaCode(value[1]),
-      normalizeArabicFormulaCode(value[2]),
-      normalizeArabicRefTriplet(value[3]),
-    ];
+/** Menu key of a term: a degree term is one entry whatever its degree. */
+function termKey(term: LotTerm): string {
+  const { ruler, base } = splitRuler(term);
+  const key = base.startsWith(DEGREE_PREFIX) ? DEGREE_KEY : base;
+  return ruler ? RULER_PREFIX + key : key;
+}
+
+function termLabel(term: LotTerm, terms: TermMeta[], signs: string[]): string {
+  const { ruler, base } = splitRuler(term);
+  let label: string;
+  if (base.startsWith(DEGREE_PREFIX)) {
+    const degree = degreeOf(base);
+    label = `${degree % 30}° ${signs[Math.floor(degree / 30)] ?? ""}`;
+  } else if (base.startsWith(LOT_PREFIX)) {
+    label = base.slice(LOT_PREFIX.length);
+  } else {
+    label = terms.find((entry) => entry.value === base)?.label ?? base;
   }
-  if (typeof value === "string") return value;
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.trunc(n) : 0;
+  return ruler ? `${label}!` : label;
 }
 
-function arabicRefKey(value: unknown): string {
-  return JSON.stringify(normalizeArabicRefSlot(value));
+/** The lot-formula term picker: planets at the top, the other families and
+ * the rulers as submenus. */
+function ArabicTermPicker({
+  value,
+  terms,
+  signs,
+  otherLots,
+  onChange,
+}: {
+  value: LotTerm;
+  terms: TermMeta[];
+  signs: string[];
+  otherLots: string[];
+  onChange: (term: LotTerm) => void;
+}) {
+  const t = useT();
+  const choose = (key: string) => {
+    if (key === termKey(value)) return;
+    const { ruler, base } = splitRuler(key);
+    const next = base === DEGREE_KEY ? DEGREE_PREFIX + "0" : base;
+    onChange(ruler ? RULER_PREFIX + next : next);
+  };
+  const inGroup = (group: ArabicPartTermGroup) => terms.filter((term) => term.group === group);
+  const item = (key: string, label: string) => (
+    <DropdownMenuRadioItem key={key} value={key}>{label}</DropdownMenuRadioItem>
+  );
+  // One family tree; the Rulers submenu repeats it with the ruler prefix.
+  const tree = (prefix: string) => (
+    <>
+      {inGroup("planets").map((term) => item(prefix + term.value, term.label))}
+      <DropdownMenuSeparator />
+      {ARABIC_TERM_SUBMENUS.map(({ group, labelKey }) => {
+        const members = inGroup(group);
+        const lots = group === "points" ? otherLots : [];
+        if (members.length === 0 && group !== "points") return null;
+        return (
+          <DropdownMenuSub key={group}>
+            <DropdownMenuSubTrigger>{t(labelKey)}</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              {members.map((term) => item(prefix + term.value, term.label))}
+              {group === "points" ? item(prefix + DEGREE_KEY, t("settings.lotTermDegree")) : null}
+              {lots.length > 0 ? <DropdownMenuSeparator /> : null}
+              {lots.map((name) => item(prefix + LOT_PREFIX + name, name))}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        );
+      })}
+    </>
+  );
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <button
+            type="button"
+            data-aries-control-appearance="local"
+            style={{ width: 110 }}
+            className="flex h-[var(--aries-control-height-compact)] items-center justify-between gap-[var(--aries-control-gap-compact)] rounded-[var(--aries-radius-control-compact)] border border-border/60 bg-transparent px-[var(--aries-control-gap)] text-left text-[length:var(--aries-font-size-base)] outline-none focus:border-border data-popup-open:border-border"
+          />
+        }
+      >
+        <span className="min-w-0 truncate">{termLabel(value, terms, signs)}</span>
+        <ChevronDown className="size-[var(--aries-control-icon-size)] shrink-0 text-foreground/55" aria-hidden="true" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent className="w-auto">
+        <DropdownMenuRadioGroup value={termKey(value)} onValueChange={choose}>
+          {tree("")}
+          <DropdownMenuSeparator />
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>{t("settings.lotTermRulers")}</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>{tree(RULER_PREFIX)}</DropdownMenuSubContent>
+          </DropdownMenuSub>
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 }
 
-/** Match a stored RE slot back to its picker choice — the headless twin of
- * ArabicPartsDlg._sync_inline_from_pending (arabicpartsdlg.py:1542-1588):
- * embedded tuples match a lot's embed pack, name strings match by name, legacy
- * numeric refs are dialog row indices (0 = LoF). */
-function reChoiceIndexFor(
-  ref: ArabicRefSlot,
-  others: ArabicPartMeta[],
-  allParts: ArabicPartMeta[],
-): number {
-  if (Array.isArray(ref)) {
-    const key = arabicRefKey(ref);
-    const idx = others.findIndex((o) => arabicRefKey(o.embed) === key);
-    return idx >= 0 ? idx + 1 : 0;
-  }
-  if (typeof ref === "string") {
-    const idx = others.findIndex((o) => o.name === ref);
-    return idx >= 0 ? idx + 1 : 0;
-  }
-  const n = Number(ref);
-  if (Number.isInteger(n) && n > 0) {
-    // Legacy numeric refs are dialog row indices (row 0 = LoF); map row n to
-    // options.arabicparts[n-1] by NAME so the self-excluded list lines up.
-    const name = allParts[n - 1]?.name;
-    const idx = name ? others.findIndex((o) => o.name === name) : -1;
-    return idx >= 0 ? idx + 1 : 0;
-  }
-  return 0;
-}
+const NEW_LOT_TERMS: LotTerms = ["angle:asc", "planet:sun", "planet:moon"];
 
 function ArabicPartEditor({
   mode,
@@ -4882,26 +5017,13 @@ function ArabicPartEditor({
 }) {
   const t = useT();
   const [name, setName] = React.useState(part?.name ?? "");
-  const [codes, setCodes] = React.useState<number[]>(part?.codes ?? [0, 0, 0]);
-  const [refdeg, setRefdeg] = React.useState<ArabicRefSlot[]>(part?.refdeg ?? [0, 0, 0]);
-  const [diurnal, setDiurnal] = React.useState(
-    part?.hasNocturnalFormula ? false : (part?.diurnal ?? false),
-  );
-  const [gendered, setGendered] = React.useState(part?.gendered ?? false);
-  const [femaleOn, setFemaleOn] = React.useState(part?.hasFemaleFormula ?? false);
-  const [nocturnalOn, setNocturnalOn] = React.useState(part?.hasNocturnalFormula ?? false);
-  const [femaleCodes, setFemaleCodes] = React.useState<number[]>(
-    part?.femaleCodes ?? part?.codes ?? [0, 0, 0],
-  );
-  const [femaleRefdeg, setFemaleRefdeg] = React.useState<ArabicRefSlot[]>(
-    part?.femaleRefdeg ?? part?.refdeg ?? [0, 0, 0],
-  );
-  const [nocturnalCodes, setNocturnalCodes] = React.useState<number[]>(
-    part?.nocturnalCodes ?? part?.codes ?? [0, 0, 0],
-  );
-  const [nocturnalRefdeg, setNocturnalRefdeg] = React.useState<ArabicRefSlot[]>(
-    part?.nocturnalRefdeg ?? part?.refdeg ?? [0, 0, 0],
-  );
+  const [formula, setFormula] = React.useState<LotTerms>(part?.terms ?? NEW_LOT_TERMS);
+  const [reverseAtNight, setReverseAtNight] = React.useState(part?.reverseAtNight ?? false);
+  const [reverseForFemale, setReverseForFemale] = React.useState(part?.reverseForFemale ?? false);
+  const [nightOn, setNightOn] = React.useState(part?.nightTerms != null);
+  const [femaleOn, setFemaleOn] = React.useState(part?.femaleTerms != null);
+  const [night, setNight] = React.useState<LotTerms>(part?.nightTerms ?? part?.terms ?? NEW_LOT_TERMS);
+  const [female, setFemale] = React.useState<LotTerms>(part?.femaleTerms ?? part?.terms ?? NEW_LOT_TERMS);
   const [preview, setPreview] = React.useState<{
     formulaText: string;
     femaleFormulaText: string | null;
@@ -4909,30 +5031,33 @@ function ArabicPartEditor({
   } | null>(null);
   const [previewError, setPreviewError] = React.useState<string | null>(null);
 
-  // Other lots this row may RE-reference (no self-reference —
-  // _rebuild_re_choices excludes the current row, arabicpartsdlg.py:1432-1447).
+  // Other lots this lot may name (never itself).
   const editPartIndex = mode === "edit" ? (part?.index ?? null) : null;
-  const others = React.useMemo(
-    () => parts.filter((o) => editPartIndex === null || o.index !== editPartIndex),
+  const otherLots = React.useMemo(
+    () => parts.filter((o) => editPartIndex === null || o.index !== editPartIndex).map((o) => o.name),
     [editPartIndex, parts],
   );
 
-  // Live preview from the Python brain (the wx Formula column).
+  const trimmed = name.trim();
+  const duplicate = trimmed === lofName || otherLots.includes(trimmed);
+  const canSave = trimmed.length > 0 && !duplicate;
+  const spec = React.useMemo<ArabicPartSpec>(() => ({
+    name: trimmed,
+    terms: formula,
+    nightTerms: nightOn ? night : null,
+    femaleTerms: femaleOn ? female : null,
+    reverseAtNight: !nightOn && reverseAtNight,
+    reverseForFemale: !femaleOn && reverseForFemale,
+    active: mode === "edit" ? (part?.active ?? true) : true,
+  }), [trimmed, formula, nightOn, night, femaleOn, female, reverseAtNight, reverseForFemale, mode, part?.active]);
+  const specKey = React.useMemo(() => JSON.stringify(spec), [spec]);
+  const formulaKey = React.useMemo(() => JSON.stringify({ ...spec, name: "" }), [spec]);
+  const lastAutoSavedKeyRef = React.useRef(specKey);
+
+  // Live formula text from the daemon.
   React.useEffect(() => {
     const controller = new AbortController();
-    previewArabicPart(
-      {
-        codes,
-        refdeg,
-        diurnal,
-        gendered,
-        femaleCodes: femaleOn ? femaleCodes : null,
-        femaleRefdeg: femaleOn ? femaleRefdeg : null,
-        nocturnalCodes: nocturnalOn ? nocturnalCodes : null,
-        nocturnalRefdeg: nocturnalOn ? nocturnalRefdeg : null,
-      },
-      controller.signal,
-    )
+    previewArabicPart(JSON.parse(formulaKey) as ArabicPartSpec, controller.signal)
       .then((res) => {
         setPreview(res);
         setPreviewError(null);
@@ -4942,53 +5067,7 @@ function ArabicPartEditor({
         setPreviewError(String(err));
       });
     return () => controller.abort();
-  }, [
-    codes,
-    refdeg,
-    diurnal,
-    gendered,
-    femaleOn,
-    femaleCodes,
-    femaleRefdeg,
-    nocturnalOn,
-    nocturnalCodes,
-    nocturnalRefdeg,
-  ]);
-
-  // Name guards mirror the daemon's checkName + empty-name gate, preventing
-  // invalid add saves and invalid edit autosaves before the 400 would happen.
-  const trimmed = name.trim();
-  const duplicate =
-    trimmed === lofName || others.some((o) => o.name === trimmed);
-  const canSave = trimmed.length > 0 && !duplicate;
-  const spec = React.useMemo<ArabicPartSpec>(() => ({
-    name: trimmed,
-    codes,
-    refdeg,
-    diurnal: nocturnalOn ? false : diurnal,
-    gendered,
-    femaleCodes: femaleOn ? femaleCodes : null,
-    femaleRefdeg: femaleOn ? femaleRefdeg : null,
-    nocturnalCodes: nocturnalOn ? nocturnalCodes : null,
-    nocturnalRefdeg: nocturnalOn ? nocturnalRefdeg : null,
-    active: mode === "edit" ? (part?.active ?? true) : true,
-  }), [
-    trimmed,
-    codes,
-    refdeg,
-    nocturnalOn,
-    diurnal,
-    gendered,
-    femaleOn,
-    femaleCodes,
-    femaleRefdeg,
-    nocturnalCodes,
-    nocturnalRefdeg,
-    mode,
-    part?.active,
-  ]);
-  const specKey = React.useMemo(() => JSON.stringify(spec), [spec]);
-  const lastAutoSavedKeyRef = React.useRef(specKey);
+  }, [formulaKey]);
 
   React.useEffect(() => {
     if (mode !== "edit" || !onAutoSave || !canSave) return;
@@ -5000,6 +5079,10 @@ function ArabicPartEditor({
     return () => window.clearTimeout(timer);
   }, [canSave, mode, onAutoSave, spec, specKey]);
 
+  const slots = (value: LotTerms, onChange: (next: LotTerms) => void) => (
+    <FormulaSlots value={value} terms={terms} signs={signs} otherLots={otherLots} onChange={onChange} />
+  );
+
   return (
     <div
       className={
@@ -5008,8 +5091,10 @@ function ArabicPartEditor({
           : "mt-[var(--aries-form-field-gap)] flex flex-col gap-[var(--aries-form-field-gap)] rounded-[var(--aries-radius-control-compact)] border border-border/60 p-[var(--aries-form-field-gap)]"
       }
       onKeyDown={(e) => {
-        // Escape closes the editor, not the whole settings window.
+        // Escape closes the editor, not the whole settings window. Escape in
+        // an open term menu (portalled, bubbling through React) closes the menu only.
         if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
+        if ((e.target as Element | null)?.closest?.('[data-aries-surface="popover"]')) return;
         e.preventDefault();
         e.stopPropagation();
         onCancel();
@@ -5037,79 +5122,32 @@ function ArabicPartEditor({
           <span className="text-[length:var(--aries-font-size-small)] text-[color:var(--aries-validation-error)]">{t("settings.alreadyExists")}</span>
         ) : null}
       </div>
-      <FormulaSlots
-        codes={codes}
-        refdeg={refdeg}
-        terms={terms}
-        signs={signs}
-        lofName={lofName}
-        others={others}
-        allParts={parts}
-        onChange={(nextCodes, nextRefdeg) => {
-          setCodes(nextCodes);
-          setRefdeg(nextRefdeg);
-        }}
-      />
+      {slots(formula, setFormula)}
       <label className="flex items-center gap-[var(--aries-form-field-gap)] text-[length:var(--aries-font-size-base)] text-foreground/80">
-        <Toggle checked={!nocturnalOn && diurnal} onChange={setDiurnal} disabled={nocturnalOn} />
+        <Toggle checked={!nightOn && reverseAtNight} onChange={setReverseAtNight} disabled={nightOn} />
         {t("settings.diurnalSwapBc")}
       </label>
       <label className="flex items-center gap-[var(--aries-form-field-gap)] text-[length:var(--aries-font-size-base)] text-foreground/80">
-        <Toggle
-          checked={nocturnalOn}
-          onChange={setNocturnalOn}
-        />
+        <Toggle checked={nightOn} onChange={setNightOn} />
         {t("settings.separateNocturnalFormula")}
       </label>
-      {nocturnalOn ? (
-        <FormulaSlots
-          codes={nocturnalCodes}
-          refdeg={nocturnalRefdeg}
-          terms={terms}
-          signs={signs}
-          lofName={lofName}
-          others={others}
-          allParts={parts}
-          onChange={(nextCodes, nextRefdeg) => {
-            setNocturnalCodes(nextCodes);
-            setNocturnalRefdeg(nextRefdeg);
-          }}
-        />
-      ) : null}
+      {nightOn ? slots(night, setNight) : null}
       <label className="flex items-center gap-[var(--aries-form-field-gap)] text-[length:var(--aries-font-size-base)] text-foreground/80">
-        <Toggle checked={gendered} onChange={setGendered} />
+        <Toggle checked={!femaleOn && reverseForFemale} onChange={setReverseForFemale} disabled={femaleOn} />
         {t("settings.switchForFemale")}
       </label>
       <label className="flex items-center gap-[var(--aries-form-field-gap)] text-[length:var(--aries-font-size-base)] text-foreground/80">
         <Toggle checked={femaleOn} onChange={setFemaleOn} />
         {t("settings.separateFemaleFormula")}
       </label>
-      {femaleOn ? (
-        <FormulaSlots
-          codes={femaleCodes}
-          refdeg={femaleRefdeg}
-          terms={terms}
-          signs={signs}
-          lofName={lofName}
-          others={others}
-          allParts={parts}
-          onChange={(nextCodes, nextRefdeg) => {
-            setFemaleCodes(nextCodes);
-            setFemaleRefdeg(nextRefdeg);
-          }}
-        />
-      ) : null}
+      {femaleOn ? slots(female, setFemale) : null}
       <div className="text-[length:var(--aries-font-size-small)] text-foreground/55">
         {previewError
           ? `${t("settings.previewFailed")}: ${previewError}`
           : preview
             ? `${t("settings.formula")}: ${preview.formulaText}` +
-              (nocturnalOn && preview.nocturnalFormulaText
-                ? ` — ${t("settings.night")}: ${preview.nocturnalFormulaText}`
-                : "") +
-              (femaleOn && preview.femaleFormulaText
-                ? ` — ${t("settings.female")}: ${preview.femaleFormulaText}`
-                : "")
+              (preview.nocturnalFormulaText ? ` — ${t("settings.night")}: ${preview.nocturnalFormulaText}` : "") +
+              (preview.femaleFormulaText ? ` — ${t("settings.female")}: ${preview.femaleFormulaText}` : "")
             : "…"}
       </div>
       <div className="flex items-center gap-[var(--aries-control-gap)]">
@@ -5133,103 +5171,60 @@ function ArabicPartEditor({
   );
 }
 
-/** One formula row: A + ( B - C ), each slot a term picker with RE/DE
- * sub-controls (the wx inline RE/DE rows, arabicpartsdlg.py:1064-1158, in the
- * simple native per-slot form). */
+/** One formula row: A + ( B − C ). A degree term sets its sign and degree
+ * beside the picker. */
 function FormulaSlots({
-  codes,
-  refdeg,
+  value,
   terms,
   signs,
-  lofName,
-  others,
-  allParts,
+  otherLots,
   onChange,
 }: {
-  codes: number[];
-  refdeg: ArabicRefSlot[];
+  value: LotTerms;
   terms: TermMeta[];
   signs: string[];
-  lofName: string;
-  others: ArabicPartMeta[];
-  allParts: ArabicPartMeta[];
-  onChange: (codes: number[], refdeg: ArabicRefSlot[]) => void;
+  otherLots: string[];
+  onChange: (next: LotTerms) => void;
 }) {
   const ops = ["", "+ (", "−"];
-  const setSlot = (i: number, code: number, ref: ArabicRefSlot) => {
-    const nextCodes = codes.slice();
-    const nextRef = refdeg.slice();
-    nextCodes[i] = code;
-    nextRef[i] = ref;
-    onChange(nextCodes, nextRef);
+  const setSlot = (i: number, term: LotTerm) => {
+    const next = value.slice() as LotTerms;
+    next[i] = term;
+    onChange(next);
   };
   return (
     <div className="flex flex-wrap items-start gap-[var(--aries-control-gap)]">
       {[0, 1, 2].map((i) => {
-        const term = terms.find((t) => t.value === codes[i]);
-        const kind = term?.kind ?? "";
-        const ref = refdeg[i];
-        const deAbs =
-          kind === "DE" && typeof ref === "number" ? ((ref % 360) + 360) % 360 : 0;
+        const { ruler, base } = splitRuler(value[i]);
+        const degree = base.startsWith(DEGREE_PREFIX) ? degreeOf(base) : null;
+        const setDegree = (next: number) => setSlot(i, (ruler ? RULER_PREFIX : "") + DEGREE_PREFIX + next);
         return (
           <React.Fragment key={i}>
             {ops[i] ? (
               <span className="pt-[var(--aries-control-padding-y)] text-[length:var(--aries-font-size-base)] text-foreground/60">{ops[i]}</span>
             ) : null}
             <span className="flex flex-col gap-[var(--aries-control-gap-compact)]">
-              <Select
-                value={codes[i]}
-                width={110}
-                onChange={(v) => {
-                  // Every token change resets its refdeg slot; RE/DE slots
-                  // then start at LoF / 0 Aries like the wx inline controls
-                  // (_handle_token_click, arabicpartsdlg.py:1694-1695).
-                  setSlot(i, Number(v), 0);
-                }}
-              >
-                {terms.map((t) => (
-                  <option key={t.value} value={t.value}>{t.label}</option>
-                ))}
-              </Select>
-              {kind === "DE" ? (
+              <ArabicTermPicker
+                value={value[i]}
+                terms={terms}
+                signs={signs}
+                otherLots={otherLots}
+                onChange={(term) => setSlot(i, term)}
+              />
+              {degree !== null ? (
                 <span className="flex items-center gap-[var(--aries-control-gap-compact)]">
-                  <Select
-                    value={Math.floor(deAbs / 30)}
-                    width={90}
-                    onChange={(v) => setSlot(i, codes[i], Number(v) * 30 + (deAbs % 30))}
-                  >
+                  <Select value={Math.floor(degree / 30)} width={90} onChange={(v) => setDegree(Number(v) * 30 + (degree % 30))}>
                     {signs.map((s, si) => (
                       <option key={s} value={si}>{s}</option>
                     ))}
                   </Select>
                   <NumberField
-                    value={deAbs % 30}
+                    value={degree % 30}
                     min={0}
                     max={29}
-                    onCommit={(n) => setSlot(i, codes[i], Math.floor(deAbs / 30) * 30 + n)}
+                    onCommit={(n) => setDegree(Math.floor(degree / 30) * 30 + n)}
                   />
                 </span>
-              ) : null}
-              {kind === "RE" ? (
-                <Select
-                  value={reChoiceIndexFor(ref, others, allParts)}
-                  width={130}
-                  onChange={(v) => {
-                    const idx = Number(v);
-                    // Choice 0 = LoF (stored as legacy 0 — arabicpartsdlg.py
-                    // :1653-1655); others embed that lot's formula pack.
-                    setSlot(
-                      i,
-                      codes[i],
-                      idx === 0 ? 0 : normalizeArabicRefSlot(others[idx - 1].embed),
-                    );
-                  }}
-                >
-                  <option value={0}>{lofName}</option>
-                  {others.map((o, oi) => (
-                    <option key={o.index} value={oi + 1}>{o.name}</option>
-                  ))}
-                </Select>
               ) : null}
             </span>
           </React.Fragment>

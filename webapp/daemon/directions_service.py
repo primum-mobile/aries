@@ -40,7 +40,6 @@ if str(REPO_ROOT) not in sys.path:
 
 import astrology
 import chart_bodies
-import arabicparts
 import chart
 import common
 import circumambulation
@@ -2617,20 +2616,11 @@ def _radix_content_fingerprint(radix) -> str:
     houses_obj = getattr(radix, "houses", None)
     planets_obj = getattr(radix, "planets", None)
     fortune_obj = getattr(radix, "fortune", None)
-    parts_obj = getattr(radix, "parts", None)
     planet_rows = [
         _float_tuple(getattr(planet, "data", ()) or ())
         for planet in (getattr(planets_obj, "planets", None) or ())
     ]
-    part_rows = []
-    for part in (getattr(parts_obj, "parts", None) or ()):
-        try:
-            part_rows.append((
-                str(part[arabicparts.ArabicParts.NAME]),
-                float(part[arabicparts.ArabicParts.LONG]),
-            ))
-        except Exception:
-            part_rows.append(repr(part))
+    part_rows = [(lot.name, float(lot.lon)) for lot in getattr(radix, "lots", None) or ()]
     asteroid_rows = []
     for body in (getattr(getattr(radix, "asteroids", None), "asteroids", None) or ()):
         asteroid_rows.append((
@@ -3992,17 +3982,8 @@ class CircumambulationService:
         except Exception:
             pass
 
-        try:
-            parts = list(getattr(getattr(chrt, "parts", None), "parts", None) or [])
-        except Exception:
-            parts = []
-        for idx, part in enumerate(parts):
-            try:
-                label = str(part[arabicparts.ArabicParts.NAME])
-                lon = float(part[arabicparts.ArabicParts.LONG])
-            except Exception:
-                continue
-            add_spec(mtexts.txts.get("Lots", "Lots"), "custom:primary:secondary_ring:lot:%03d" % idx, label, lon)
+        for idx, lot in enumerate(getattr(chrt, "lots", None) or ()):
+            add_spec(mtexts.txts.get("Lots", "Lots"), "custom:primary:secondary_ring:lot:%03d" % idx, lot.name, lot.lon)
 
         return items
 

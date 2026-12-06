@@ -72,9 +72,13 @@ TABLE_CATALOG: dict[str, TableCatalogEntry] = {
     "fixed_stars_parallels": TableCatalogEntry("fixed_stars_parallels", "Fixed Star Parallels", "morin.py:16883-16884; fixstarsparallelswnd.py", surface="bottom_pane"),
     "asteroids": TableCatalogEntry("asteroids", "Asteroids", "morin.py:17188-17190; asteroidswnd.py", surface="bottom_pane"),
     "angle_at_birth": TableCatalogEntry("angle_at_birth", "Angle at Birth", "morin.py:16887-16898; angleatbirthwnd.py", surface="bottom_pane", step_live=False),
-    "phasis": TableCatalogEntry("phasis", "Phasis", "morin.py:15843-15850,17181-17183; phasiswnd.py", surface="bottom_pane", postponed=True),
+    # About 8 to 10 ms to build (a visibility scan of five planets over +/-7
+    # days), over the step's table budget: it swaps in the settled rows.
+    "phasis": TableCatalogEntry("phasis", "Phasis", "morin.py:15843-15850,17181-17183; phasiswnd.py", surface="bottom_pane", step_live=False),
     "paranatellonta": TableCatalogEntry("paranatellonta", "Paranatellonta", "morin.py:17184-17185; paranwnd.py", surface="bottom_pane", step_live=False),
     "dodecatemoria": TableCatalogEntry("dodecatemoria", "Dodecatemoria", "morin.py:14244,14632,17585-17599; dodecatemoriawnd.py; antiscia.py", surface="bottom_pane"),
+    "ascensional_times": TableCatalogEntry("ascensional_times", "Ascensional times", "tables_service.py:_ascensional_times; Almagest II.7-8", surface="bottom_pane"),
+    "planetary_years": TableCatalogEntry("planetary_years", "Planetary years", "tables_service.py:_planetary_years; Valens III.15, IV.30; Lilly CA I", surface="bottom_pane"),
     "user_speculum": TableCatalogEntry("user_speculum", "User Speculum", "morin.py:14289,14634,17537-17562; customerwnd.py; customerpd.py", surface="bottom_pane"),
     # This table is outside the bottom-pane document.
     "monthly_transits": TableCatalogEntry("monthly_transits", "Monthly Transits", "morin.py:14293,14622,16790-16793,17314-17332; transits.py; transitmwnd.py", surface="bottom_pane", step_live=False, postponed=True),
@@ -98,6 +102,7 @@ BOTTOM_PANE_DOCUMENT_DEFAULT: tuple[str, ...] = (
     "antiscia", "rise_set", "almuten_chart", "lunar_mansions", "dodecatemoria",
     "almuten_zodiacal", "speeds", "misc", "fixed_stars_parallels", "paranatellonta",
     "almuten_topical", "user_speculum", "angle_at_birth", "asteroids", "midpoints", "arabic_parts",
+    "phasis", "ascensional_times", "planetary_years",
 )
 
 
@@ -117,7 +122,9 @@ BOTTOM_PANE_MENU_COMMANDS: dict[str, str] = {
     "fixed_stars_parallels": "menu.table.fixed-star-parallels",
     "paranatellonta": "menu.table.paranatellonta", "angle_at_birth": "menu.table.angle-at-birth",
     "mundane_positions": "menu.table.mundane-positions", "dodecatemoria": "menu.table.dodecatemoria",
-    "user_speculum": "menu.table.user-speculum",
+    "user_speculum": "menu.table.user-speculum", "phasis": "menu.table.phasis",
+    "ascensional_times": "menu.table.ascensional-times",
+    "planetary_years": "menu.table.planetary-years",
 }
 
 

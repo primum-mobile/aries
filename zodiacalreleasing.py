@@ -320,16 +320,10 @@ def arabic_part_name_from_releaser(token):
 
 def iter_arabic_part_releasers(chart_obj):
     try:
-        import arabicparts as _arabicparts
-        parts = getattr(getattr(chart_obj, 'parts', None), 'parts', None) or []
         seen = set()
-        for part in parts:
-            try:
-                name = str(part[_arabicparts.ArabicParts.NAME])
-                if not name or name in seen:
-                    continue
-                lon = float(part[_arabicparts.ArabicParts.LONG]) % 360.0
-            except Exception:
+        for lot in getattr(chart_obj, 'lots', None) or ():
+            name, lon = lot.name, lot.lon % 360.0
+            if not name or name in seen:
                 continue
             seen.add(name)
             yield {

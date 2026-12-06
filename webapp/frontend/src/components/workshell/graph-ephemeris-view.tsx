@@ -365,7 +365,7 @@ function seededCamera(state: EphemerisViewState | undefined): EphemerisCamera {
   return normalizeEphemerisCamera(state?.camera) ?? defaultCameraAround(wallClockJd());
 }
 
-/** +/= zoom in, −/- zoom out, 0 resets the span (the astrolabe's zoom keys). */
+/** +/= zoom in, −/- zoom out, 0 resets the span. */
 function zoomKey(key: string): "in" | "out" | "reset" | null {
   if (key === "+" || key === "=") return "in";
   if (key === "-" || key === "_" || key === "−") return "out";
@@ -493,12 +493,12 @@ export function GraphEphemerisView({
   const curveCanvasRef = React.useRef<HTMLCanvasElement>(null);
   const curveLayerRef = React.useRef<EphemerisGlCurves | null>(null);
   const applyTimedChartOpenResult = useWorkspaceStore((s) => s.applyTimedChartOpenResult);
+  // The view controls are this tab's sidebar home: the button acts as I and
+  // lights only while they show.
   const controlsOpen = useWorkspaceStore((s) => s.ephemerisControlsPane?.documentId === documentId);
   const toggleViewControls = React.useCallback(() => {
-    const workspace = useWorkspaceStore.getState();
-    if (workspace.ephemerisControlsPane?.documentId === documentId) workspace.closeEphemerisControlsPane();
-    else workspace.openEphemerisControlsPane({ documentId });
-  }, [documentId]);
+    useWorkspaceStore.getState().toggleInspector();
+  }, []);
   const timedChartShowRadix = useWorkspaceStore((s) => s.timedChartShowRadix);
 
   const cachedState = ephemerisViewStateCache.get(documentId);
@@ -571,7 +571,7 @@ export function GraphEphemerisView({
   const [menuSaros, setMenuSaros] = React.useState<{
     selection: EclipseSarosSelection;
     launchParent: { id: string; sourceName: string };
-    /** A central solar eclipse's path request (the list row's path item). */
+    /** A solar eclipse's map request (the list row's path item). */
     path: { jdUt: number; retflag: number } | null;
   } | null>(null);
   /** The disc's Saros series' first eclipse, read when its menu opens (jd + list date label). */
@@ -2638,7 +2638,7 @@ export function GraphEphemerisView({
   }, [moveCamera, targetCamera]);
 
   /** The Eclipse list row's "Show eclipse path on map": the radix's
-   * astrocartography child with the eclipse's central path. */
+   * astrocartography child with the eclipse's shadow curves. */
   const showEclipsePath = React.useCallback((radixId: string, path: { jdUt: number; retflag: number }) => {
     const finishSnapshotCommand = beginWorkspaceSnapshotCommand();
     void workspaceOpenAstrocart(radixId, path)
@@ -3067,6 +3067,7 @@ export function GraphEphemerisView({
             <div
               ref={wrapRef}
               tabIndex={0}
+              data-aries-zoom-keys=""
               onKeyDown={onPlotKeyDown}
               onContextMenuCapture={onContextCapture}
               className="relative flex-1 min-h-0 overflow-hidden outline-none"

@@ -524,8 +524,6 @@ class MundaneChartService:
         visual_mode = str(session.get("chart_visual_mode") or "")
         if visual_mode in _MDO_VISUAL_MODES:
             return self._build_visual_mode(session, opts, visual_mode=visual_mode)
-        if session.get("launcher_kind") == "ascensional_transits":
-            return self._build_ascensional_transits(session, opts)
         cs = session.get("chart_session")
         chrt = getattr(cs, "chart", None) if cs is not None else None
         if chrt is not None:

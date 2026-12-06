@@ -122,17 +122,19 @@ export const LIST_ROLE_CLASSES = {
 
 export const LIST_PANE_CLASSES = {
   root: "relative flex h-full min-h-0 flex-col bg-background",
+  // aries-pane-header / -title-row / -title mark the shared header layer for
+  // the right sidebar band trial (globals.css, [data-sidebar-band]).
   standardHeader:
-    "flex flex-col gap-[var(--aries-pane-control-gap-y)] border-b border-border px-[var(--aries-pane-header-padding-x)] py-[var(--aries-pane-header-padding-y)]",
+    "aries-pane-header flex flex-col gap-[var(--aries-pane-control-gap-y)] border-b border-border px-[var(--aries-pane-header-padding-x)] py-[var(--aries-pane-header-padding-y)]",
   compactHeader:
-    "flex flex-wrap items-center justify-between gap-x-[var(--aries-pane-control-compact-gap-x)] gap-y-[var(--aries-pane-control-gap-y)] border-b border-border px-[var(--aries-pane-header-compact-padding-x)] py-[var(--aries-pane-header-compact-padding-y)]",
+    "aries-pane-header aries-pane-header--compact aries-pane-title-row flex flex-wrap items-center justify-between gap-x-[var(--aries-pane-control-compact-gap-x)] gap-y-[var(--aries-pane-control-gap-y)] border-b border-border px-[var(--aries-pane-header-compact-padding-x)] py-[var(--aries-pane-header-compact-padding-y)]",
   controlRow:
     "flex flex-wrap items-center gap-x-[var(--aries-pane-control-gap-x)] gap-y-[var(--aries-pane-control-gap-y)]",
   compactControlRow:
     "flex flex-wrap items-center gap-x-[var(--aries-pane-control-compact-gap-x)] gap-y-[var(--aries-pane-control-gap-y)]",
-  titleRow: "flex items-start justify-between gap-[var(--aries-pane-title-gap)]",
-  titleLeading: "flex min-w-0 items-center gap-[var(--aries-control-gap)]",
-  titleGroup: "flex items-baseline gap-[var(--aries-pane-title-gap)]",
+  titleRow: "aries-pane-title-row flex items-start justify-between gap-[var(--aries-pane-title-gap)]",
+  titleLeading: "aries-pane-title flex min-w-0 items-center gap-[var(--aries-control-gap)]",
+  titleGroup: "aries-pane-title flex items-baseline gap-[var(--aries-pane-title-gap)]",
   title: "text-sm font-semibold",
   metadata: "text-[length:var(--aries-font-size-small)] text-muted-foreground",
   scroller: "aries-list-scroller flex-1 min-h-0 overflow-auto",

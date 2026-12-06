@@ -8,6 +8,7 @@ from collections import OrderedDict
 import astrology
 import chart_bodies
 import eclipses
+import heliacal_events
 import phasiscalc
 
 
@@ -347,17 +348,25 @@ def _get_station_signals(radix, days_window, station_planets=None):
 
 
 def _get_phasis_signals(radix, days_window, phasis_mode):
-	vis = phasiscalc.visibility_flags_around(radix, days_window=days_window, mode=phasis_mode)
+	# Window view of the events the search reports for this mode. The offset
+	# is the event's local date minus the chart's local date. A planet with no
+	# finder event in the window gives no signal.
 	pref = {'MF': 0, 'ML': 1, 'EF': 2, 'EL': 3}
 	signals = []
+	observer = heliacal_events.ObserverContext.from_chart(radix)
+	center_jd = float(radix.time.jd)
 
 	for ipl in phasiscalc.PLANET_IDS:
-		data = vis.get(ipl, {})
+		try:
+			found = heliacal_events.window_events(
+				observer, heliacal_events.HeliacalBody.planet(ipl), center_jd, int(days_window), phasis_mode,
+			)
+		except Exception:
+			found = ()
 		events = []
-		for code in ('MF', 'ML', 'EF', 'EL'):
-			off = data.get(code)
-			if isinstance(off, int) and abs(off) <= days_window:
-				events.append((abs(off), pref[code], {'planet': ipl, 'code': code, 'offset': int(off)}))
+		for off, event in found:
+			if event.code in pref:
+				events.append((abs(int(off)), pref[event.code], {'planet': ipl, 'code': event.code, 'offset': int(off)}))
 		if events:
 			events.sort(key=lambda item: (item[0], item[1]))
 			signals.append(events[0][2])

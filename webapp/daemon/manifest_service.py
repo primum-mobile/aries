@@ -12,12 +12,10 @@ canonical wx-free structures the desktop sidebar/menus are built from:
 
   * ``workspace_model.DEFAULT_SECTIONS`` / ``DEFAULT_TOP_ACTIONS`` — the sidebar
     groups + actions (the same tuples ``workspace_shell`` renders).
-  * ``shortcut_registry`` — the single source of truth for shortcut keys
-    (``MAIN_QUICK_SHORTCUTS`` + ``WORKSPACE_SHORTCUT_OVERRIDES``).
+  * ``shortcut_registry`` — every keyboard shortcut, one table.
 
-Neither module needs wx to import: ``shortcut_registry`` defers its wx import
-(only the live ``AcceleratorTable`` builder touches wx), and ``workspace_model``
-is pure data. So this service obeys the daemon's wx-free wiring guard.
+Both modules are pure data, so this service obeys the daemon's wx-free wiring
+guard.
 
 Action-id contract (CRITICAL): the manifest emits the EXACT action ids the skin
 dispatches on today — ``new`` / ``open`` / ``now`` / ``synastry`` /
@@ -91,7 +89,6 @@ _DISPATCH_ID = {
     "astrocart": "astrocartography",
     "astrolabe": "astrolabe",
     "astrolog_sphere": "astrolog-sphere",
-    "ascensional_transits": "ascensional-transits",
     "circumambulation": "directions:circumambulation",
     # Graphic Ephemeris — a view-only daemon child (open-ephemeris), not a
     # tables_service row (it is a Canvas2D plot, not a table).
@@ -116,7 +113,6 @@ _HIDDEN_ACTION_IDS = {
     "exact_transits",
     "temporal_confluence",
 }
-_SUPPRESSED_ACTION_SHORTCUTS = {"minor_chart", "solar_arc_chart"}
 
 
 # The bodies the desktop's Revolutions menu offers for a planetary return, in
@@ -147,17 +143,6 @@ def _planetary_return_bodies() -> list[dict]:
     return bodies
 
 
-def _shortcut_for(action_id: str, baked_shortcut: str) -> str:
-    """Resolve a shortcut for an action.
-
-    Prefer the shortcut already baked into the workspace_model action (computed
-    from shortcut_registry at import). Fall back to the registry override map so
-    an action with no menu-key fallback still shows its quick key."""
-    if baked_shortcut:
-        return baked_shortcut
-    return shortcut_registry.WORKSPACE_SHORTCUT_OVERRIDES.get(action_id, "")
-
-
 def _action_payload(action) -> dict:
     """Translate one workspace_model.WorkspaceAction into a manifest action.
 
@@ -179,9 +164,8 @@ def _action_payload(action) -> dict:
         "label": "Average Returns" if action.action_id == "solar_average" else action.label,
         "enabled": enabled,
     }
-    shortcut = _shortcut_for(action.action_id, action.shortcut)
-    if shortcut and action.action_id not in _SUPPRESSED_ACTION_SHORTCUTS:
-        payload["shortcut"] = shortcut
+    if action.shortcut:
+        payload["shortcut"] = action.shortcut
     # The planetary-return launcher needs a body choice before it can open a
     # child (the desktop has Mercury/Venus/Mars/Jupiter/Saturn Return menu
     # items). Ship that list so the skin renders a body-picker instead of a
@@ -440,225 +424,67 @@ def _live_native_accelerator_rows(native_menu: dict) -> list[dict]:
     return rows
 
 
-# Action ids whose quick letter lives in MAIN_QUICK_SHORTCUTS and maps to the
-# CHART MODES help group. Rows with a handler also bind through the wx CHAR_HOOK;
-# handler-less rows such as the Tauri-only Synodic Cycles list bind only through
-# this manifest. H/toggle_houses is live on web via options_service even though
-# it is not a workspace_model launcher.
 def _shortcut_entries(native_menu: dict | None = None) -> list[dict]:
-    """Return the complete live Tauri shortcut table.
+    """Return the complete live shortcut table, built from ``shortcut_registry``.
 
-    The table combines the native menu accelerators, manifest-dispatched quick
-    keys, retained Tauri/frontend handlers, and live chart gestures. Legacy wx
-    reference rows that have no Tauri binding are deliberately omitted.
-
-    Each row is ``{keys, label, group, bound, commandId?, labelKey?, hidden?}``.
-    ``commandId`` appears only when the manifest dispatcher owns the binding;
-    retained native/frontend handlers stay documentation-only here so they are
-    not registered twice. ``labelKey`` is optional localization metadata.
+    Each row is ``{keys, label, group, bound, labelKey, commandId?, hidden?}``.
+    ``commandId`` appears only when the manifest dispatcher owns the binding.
+    A chord appears once per scope: global rows share one scope, and each view
+    group in ``shortcut_registry.VIEW_GROUPS`` has its own.
     """
     if native_menu is None:
         native_menu = _native_menu_manifest()
 
     entries: list[dict] = []
-    entry_by_keys: dict[str, dict] = {}
+    seen: dict[tuple[str, str], dict] = {}
     label_by_action = _canonical_labels()
-    loc = _overlay_localized()
 
-    def append_live(row: dict) -> None:
-        """Append once per chord, enriching an earlier canonical row."""
-        keys = str(row["keys"])
-        existing = entry_by_keys.get(keys)
+    def append(source: dict) -> None:
+        row = {key: value for key, value in source.items() if value not in (None, "")}
+        group = str(row.get("group") or "")
+        scope = (group if group in shortcut_registry.VIEW_GROUPS else "", str(row["keys"]))
+        existing = seen.get(scope)
         if existing is not None:
-            if row.get("labelKey"):
+            if row.get("labelKey") and not existing.get("labelKey"):
                 existing["labelKey"] = row["labelKey"]
             return
+        row.setdefault("label", "")
+        row.setdefault("group", "")
         row["bound"] = True
         entries.append(row)
-        entry_by_keys[keys] = row
+        seen[scope] = row
 
-    def registry_row(source: dict) -> dict:
-        raw_label = str(source.get("label") or "")
-        example = source.get("example")
-        label = loc.get(raw_label, raw_label)
-        if example:
-            detail = loc.get(str(example), str(example))
-            label = f"{label} ({detail})"
-        row = {
-            "keys": source["keys"],
-            "label": label,
-            "group": loc.get(source["group"], source["group"]),
-            "bound": True,
-        }
-        if source.get("labelKey"):
-            row["labelKey"] = source["labelKey"]
-        if source.get("commandId"):
-            row["commandId"] = source["commandId"]
-        return row
-
-    # Always-live workspace affordances and manifest-dispatched accelerators.
-    append_live({
-        "keys": "?",
-        "label": mtexts.txts.get("ToggleKeyboardShortcuts", "Toggle keyboard shortcuts"),
-        "labelKey": "help.shortcut.showKeyHints",
-        "group": "WORKSPACE",
-    })
-    append_live({
-        "keys": "I",
-        "label": mtexts.txts.get("Inspector", "Inspector"),
-        "group": "WORKSPACE",
-        "commandId": "toggle-inspector",
-    })
-    append_live({
-        "keys": "⌘ E",
-        "label": mtexts.txts.get("Data", "Data"),
-        "group": "WORKSPACE",
-        "commandId": "menu.data",
-    })
     for source in shortcut_registry.TAURI_MANIFEST_SHORTCUT_ROWS:
-        append_live(registry_row(source))
+        append(source)
     for source in shortcut_registry.TAURI_HIDDEN_SHORTCUT_ROWS:
-        append_live({
-            "keys": source["keys"],
-            "label": "",
-            "group": "",
-            "commandId": source["commandId"],
-            "hidden": True,
-        })
-    live_accelerator_commands = {
-        "⌘ W": "workspace.close-active",
-        "⌘ F": _DISPATCH_ID["search_module"],
-        "⌘ Y": _DISPATCH_ID["synastry"],
-        "⌘ ⌥ A": _DISPATCH_ID["ascensional_transits"],
-    }
-    for chord, label in shortcut_registry.ACCELERATOR_HELP_ROWS:
-        command_id = live_accelerator_commands.get(chord)
-        if command_id is None:
-            continue
-        append_live({
-            "keys": chord,
-            "label": loc.get(label, label),
-            "group": "WORKSPACE",
-            "commandId": command_id,
-        })
-
-    # Native menu chords are live bindings too. Existing manifest-dispatched
-    # rows win chord de-duplication so their commandId behavior is unchanged.
+        append({**source, "hidden": True})
+    for source in shortcut_registry.LIVE_ACCELERATOR_ROWS:
+        append(source)
+    # Native menu chords not listed above (Save, Walkthrough …).
     for row in _live_native_accelerator_rows(native_menu):
-        append_live(row)
-
-    # Hardcoded Tauri/frontend handlers stay listed without commandId; their
-    # retained listeners continue to own the behavior.
+        append(row)
     for source in shortcut_registry.TAURI_LIVE_SHORTCUT_ROWS:
         if source["group"] == "WORKSPACE":
-            append_live(registry_row(source))
-
-    # Bare-letter chart quick keys. Omit any future registry row until the web
-    # binding exists rather than publishing a grey/dead shortcut.
-    for key, action_id, _handler in shortcut_registry.MAIN_QUICK_SHORTCUTS:
-        bound = (
-            action_id in shortcut_registry.WEB_BOUND_QUICK_ACTIONS
-            or action_id in {"toggle_houses", "minor_chart", "solar_arc_chart"}
-        )
-        if not bound:
+            append(source)
+    for entry in shortcut_registry.CHART_KEYS:
+        if isinstance(entry, dict):
+            append(entry)
             continue
-        command_id = _DISPATCH_ID.get(action_id)
-        label = label_by_action.get(action_id, action_id.replace("_", " ").title())
-        if action_id == "solar_arc_chart":
-            label = "Aspects"
-            command_id = "toggle-aspects"
-        elif action_id == "minor_chart":
-            label = mtexts.txts.get("MinorAspects", "Minor aspects")
-            command_id = "toggle-minor-aspects"
-        elif action_id == "toggle_houses":
-            command_id = "toggle-houses"
-        row = {"keys": key, "label": label, "group": "CHART MODES"}
-        if command_id is not None:
-            row["commandId"] = command_id
-        append_live(row)
-
-    # Live stepping/view gestures shared with the desktop overlay. Esc and the
-    # double-Shift trigger are Tauri-live and therefore no longer reference-only.
-    live_reference_keys = {
-        "← / →", "↑ / ↓", "⇧ + ← / →", "⌥ + ← / →",
-        "⇧ + ↑ / ↓", "Tab", "⇧ Tab", "Esc", "⇧ ⇧",
-    }
-    live_reference_label_keys = {
-        "← / →": "help.shortcut.contextualStep",
-        "⇧ + ← / →": "help.shortcut.finerStep",
-        "⌥ + ← / →": "help.shortcut.finestStep",
-        "↑ / ↓": "help.shortcut.weekOrListStep",
-        "⇧ + ↑ / ↓": "help.shortcut.lunarQuarter",
-        "Tab": "help.shortcut.toggleComparisonOrDashboard",
-        "⇧ Tab": "help.shortcut.dashboardAnyChart",
-    }
-    for group in shortcut_registry.SHORTCUT_HELP_GROUPS:
-        raw_title = group.get("title", "")
-        if raw_title == "CHART MODES":
-            continue
-        title = loc.get(raw_title, raw_title)
-        for keys, action, example in group.get("items", ()):
-            if keys not in live_reference_keys:
-                continue
-            act = loc.get(action, action)
-            ex = loc.get(example, example) if example else None
-            row = {
-                "keys": keys,
-                "label": f"{act} ({ex})" if ex else act,
-                "group": title,
-            }
-            label_key = live_reference_label_keys.get(keys)
-            if label_key:
-                row["labelKey"] = label_key
-            append_live(row)
-        for source in shortcut_registry.TAURI_LIVE_SHORTCUT_ROWS:
-            if source["group"] == raw_title:
-                append_live(registry_row(source))
+        key, action_id = entry
+        command_id = _DISPATCH_ID[action_id]
+        append({
+            "keys": key,
+            "label": label_by_action.get(action_id, action_id),
+            "labelKey": f"sidebar.action.{command_id}",
+            "group": "CHART MODES",
+            "commandId": command_id,
+        })
+    for source in shortcut_registry.TAURI_LIVE_SHORTCUT_ROWS:
+        if source["group"] != "WORKSPACE":
+            append(source)
+    for source in shortcut_registry.VIEW_SHORTCUT_ROWS:
+        append(source)
     return entries
-
-
-def _overlay_localized() -> dict:
-    """English overlay source string -> localized text, resolved at SERVE time.
-
-    The keyboard-overlay rows live in ``shortcut_registry`` (the wx-free single
-    source of truth shared with the wx desktop help overlay); the English there
-    is the canonical key. Localize for the webapp payload HERE, at the serve
-    boundary, because ``mtexts.txts`` is rebound on a language switch — resolving
-    at import would freeze the first language. Keyboard glyphs (arrows, ⌘/⇧/⌥,
-    'Esc') and the CHART MODES rows (served from MAIN_QUICK_SHORTCUTS labels, not
-    these) are intentionally absent. Reuses existing keys where the English is
-    already one (Search/Misc/Synastry/ZodiacalReleasing)."""
-    return {
-        # ACCELERATOR_HELP_ROWS labels
-        "Close window": mtexts.txts.get("CloseWindow", "Close window"),
-        "Search": mtexts.txts.get("CalendarAndSearch", "Calendar & Search"),
-        "Angle at birth": mtexts.txts.get("AngleAtBirth", "Angle at birth"),
-        "Zodiacal releasing": mtexts.txts.get("ZodiacalReleasing", "Zodiacal releasing"),
-        "Fixed-star angle directions": mtexts.txts.get("FixedStarAngleDirections", "Fixed-star angle directions"),
-        "Misc": mtexts.txts.get("Misc", "Misc"),
-        "Eclipses": mtexts.txts.get("Eclipses", "Eclipses"),
-        "Fixed-star parallels": mtexts.txts.get("FixedStarParallels", "Fixed-star parallels"),
-        "Synastry": mtexts.txts.get("Synastry", "Synastry"),
-        "Dev panel": mtexts.txts.get("DevPanel", "Dev panel"),
-        "Ascensional transits": mtexts.txts.get("AscensionalTransits", "Ascensional transits"),
-        "Square": mtexts.txts.get("PMSquareChart", "Square"),
-        # SHORTCUT_HELP_GROUPS TIME STEP / VIEW titles + items
-        "TIME STEP": mtexts.txts.get("ShortcutGroupTimeStep", "TIME STEP"),
-        "VIEW": mtexts.txts.get("ShortcutGroupView", "VIEW"),
-        "day in transits / here-and-now charts": mtexts.txts.get("ShortcutStepDay", "day in transits / here-and-now charts"),
-        "step hour": mtexts.txts.get("ShortcutStepHour", "step hour"),
-        "step minute": mtexts.txts.get("ShortcutStepMinute", "step minute"),
-        "step a week": mtexts.txts.get("ShortcutStepWeek", "step a week"),
-        "step to next lunar phase quarter": mtexts.txts.get("ShortcutStepLunarQuarter", "step to next lunar phase quarter"),
-        "compare": mtexts.txts.get("ShortcutCompare", "compare"),
-        "derived charts only": mtexts.txts.get("ShortcutDerivedChartsOnly", "derived charts only"),
-        "compare or dashboard": mtexts.txts.get("ShortcutCompareOrDashboard", "compare or dashboard"),
-        "dashboard on single charts": mtexts.txts.get("ShortcutDashboardOnSingleCharts", "dashboard on single charts"),
-        "dashboard on any chart": mtexts.txts.get("ShortcutDashboardAnyChart", "dashboard on any chart"),
-        "close panel / overlay": mtexts.txts.get("ShortcutClosePanel", "close panel / overlay"),
-        "open spotlight": mtexts.txts.get("ShortcutOpenSpotlight", "open spotlight"),
-        "double-tap shift": mtexts.txts.get("ShortcutDoubleTapShift", "double-tap shift"),
-    }
 
 
 def _canonical_labels() -> dict:
@@ -1349,7 +1175,7 @@ _NATIVE_MENU_LABEL_KEYS = {
     "menu.file": "MHoroscope", "menu.tables": "MTable", "menu.charts": "MCharts",
     "menu.options": "MOptions", "menu.help": "MHelp",
     # File
-    "new": "HMNew", "menu.data": "HMData", "now": "HMHereAndNow", "open": "HMLoad",
+    "new": "HMNew", "now": "HMHereAndNow", "open": "HMLoad",
     "menu.save": "Save",
     "menu.save.current": "HMSave", "menu.export": "HMSaveAsBmp",
     "synastry": "HMSynastry",
@@ -1386,7 +1212,6 @@ _NATIVE_MENU_LABEL_KEYS = {
     "menu.other-revolutions": "PMRevolutions", "menu.transits": "PMTransits",
     "transits": "PMTransits",
     "solar-revolution": "Solar Return", "lunar-revolution": "Lunar Return",
-    "ascensional-transits": "AscensionalTransits",
     "menu.elections": "PMElections", "menu.horary": "Horary",
     # Options entries present in the JSON base (the runtime replaces these with
     # the generated quick-options tree, whose nodes carry optmenu.* labelKeys).
@@ -1415,6 +1240,7 @@ _NATIVE_MENU_LABEL_KEYS = {
 # JSON label. Every key in this map is required in every shipped locale by the
 # native-menu localization regression test.
 _NATIVE_MENU_FRONTEND_KEYS = {
+    "menu.data": "nativeMenu.editChartData",
     "menu.save.as": "nativeMenu.saveAs",
     "menu.copy-chart-png": "nativeMenu.copyChartAsPng",
     "menu.startup.set": "nativeMenu.useCurrentAsStartupChart",
@@ -1423,7 +1249,10 @@ _NATIVE_MENU_FRONTEND_KEYS = {
     "menu.recent-charts": "nativeMenu.recentCharts",
     "menu.recent-charts.empty": "nativeMenu.noRecentCharts",
     "menu.import.charts": "nativeMenu.importCharts",
+    "relocate": "nativeMenu.relocate",
     "menu.table.asteroids": "chartmenu.asteroids",
+    "menu.table.ascensional-times": "chartmenu.ascensionalTimes",
+    "menu.table.planetary-years": "chartmenu.planetaryYears",
     "menu.table.surveil-studies": "chartmenu.surveilStudies",
     "menu.help.help": "help.title",
     "menu.help.license": "license.menuItem",

@@ -89,6 +89,7 @@ TYPOGRAPHY_CLASSES = frozenset({
     "secondaryRing.dodecatemoria.text",
     "secondaryRing.arabicPart.label",
     "secondaryRing.parallelTransit.glyph",
+    "secondaryRing.parallelTransit.text",
     "secondaryRing.parallelTransit.motion",
     "surveil.marker.glyph",
     "surveil.marker.label",

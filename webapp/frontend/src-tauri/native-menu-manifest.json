@@ -8,7 +8,7 @@
       "label": "File",
       "children": [
         { "type": "item", "id": "new", "label": "New", "accelerator": "CmdOrCtrl+N", "enabled": true, "status": "live", "source": "morin.py:14198,14576" },
-        { "type": "item", "id": "menu.data", "label": "Data", "accelerator": "CmdOrCtrl+E", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14199,14577,14808-14872,21264; webapp chart-editor-dialog" },
+        { "type": "item", "id": "menu.data", "label": "Edit chart data", "accelerator": "CmdOrCtrl+E", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14199,14577,14808-14872,21264; webapp chart-editor-dialog" },
         { "type": "item", "id": "now", "label": "Here and Now", "accelerator": "CmdOrCtrl+R", "enabled": true, "status": "live", "source": "morin.py:14202,14586,21267" },
         { "type": "item", "id": "open", "label": "Open Horoscope...", "accelerator": "CmdOrCtrl+O", "enabled": true, "status": "live", "source": "morin.py:14204,14578,21261" },
         {
@@ -77,6 +77,8 @@
             { "type": "item", "id": "menu.table.positions", "label": "Speculum", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14242,14599" },
             { "type": "item", "id": "menu.table.antiscia", "label": "Antiscia", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14243,14605" },
             { "type": "item", "id": "menu.table.dodecatemoria", "label": "Dodecatemoria", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14244,14632" },
+            { "type": "item", "id": "menu.table.ascensional-times", "label": "Ascensional times", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "tables_service._ascensional_times; Almagest II.8 (2026-12-03)" },
+            { "type": "item", "id": "menu.table.planetary-years", "label": "Planetary years", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "tables_service._planetary_years; Valens III.15 (2026-12-04)" },
             { "type": "item", "id": "menu.table.strip", "label": "30 deg Strip", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14245,14620" },
             { "type": "item", "id": "menu.table.aspects", "label": "Aspects", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14246,14610" },
             { "type": "item", "id": "menu.table.zodiacal-parallels", "label": "Zodiacal Parallels", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14247,14618" },
@@ -163,7 +165,7 @@
       "id": "menu.charts",
       "label": "Charts",
       "children": [
-        { "type": "item", "id": "ascensional-transits", "label": "Ascensional Transits", "accelerator": "CmdOrCtrl+Alt+A", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14175,14724; shortcut_registry.py:172; accelerator-only in wx" },
+        { "type": "item", "id": "relocate", "label": "Relocate...", "accelerator": "CmdOrCtrl+Shift+R", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "runtimeActionId": "relocate", "source": "webapp relocate-dialog; spotlight_service.relocate" },
         { "type": "item", "id": "profections", "label": "Profections", "enabled": false, "status": "live", "runtimeEnablement": "active-chart", "source": "morin.py:14303,14660,21328" },
         {
           "type": "submenu",

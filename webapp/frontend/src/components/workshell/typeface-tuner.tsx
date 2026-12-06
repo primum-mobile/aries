@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { fetchOptions, patchOptions, type OptionsPayload } from "@/lib/daemon/client";
-import { TYPEFACE_TUNE_DEFAULT, tuneForFace, typefaceTunesCss, uiFaceFamily, type TypefaceTune } from "@/lib/typeface-text";
+import { shippedTuneForFace, tuneForFace, typefaceTunesCss, uiFaceFamily, type TypefaceTune } from "@/lib/typeface-text";
 import { useT } from "@/lib/i18n/i18n";
 import { useChartStyleEditorStore } from "@/stores/chart-style-editor-store";
 import { useDesignTunerStore } from "@/stores/design-tuner-store";
@@ -121,6 +121,8 @@ function TypefaceTunerBody() {
   const t = useT();
   const face = useTypefaceTuneStore((state) => state.face);
   const tune = useTypefaceTuneStore((state) => tuneForFace(state.tunes, state.face));
+  // Reset and a double-click return the face to its baked values.
+  const shipped = useTypefaceTuneStore((state) => shippedTuneForFace(state.face));
   const setTune = useTypefaceTuneStore((state) => state.set);
   const [tab, setTab] = useState<string>(TABS[0].id);
   const [exportFailed, setExportFailed] = useState(false);
@@ -166,14 +168,14 @@ function TypefaceTunerBody() {
                 step={row.step}
                 value={tune[row.key]}
                 onChange={(e) => setTune({ ...tune, [row.key]: Number(e.target.value) })}
-                onDoubleClick={() => setTune({ ...tune, [row.key]: TYPEFACE_TUNE_DEFAULT[row.key] })}
+                onDoubleClick={() => setTune({ ...tune, [row.key]: shipped[row.key] })}
               />
             </label>
           ))}
           <button
             type="button"
             className="rounded-[var(--aries-radius-control-compact)] ring-1 ring-foreground/20 hover:bg-accent"
-            onClick={() => setTune(TYPEFACE_TUNE_DEFAULT)}
+            onClick={() => setTune(shipped)}
           >
             {t("settings.typefaceTuner.reset")}
           </button>

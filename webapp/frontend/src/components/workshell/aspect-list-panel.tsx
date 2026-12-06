@@ -5,6 +5,7 @@
 
 import { TablePrecisionChoices, useTablePrecision } from "./table-precision-menu";
 import { formatTableDegrees } from "@/lib/table/angle-precision";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 import * as React from "react";
 import { Clipboard, RefreshCw, X } from "lucide-react";
 
@@ -793,6 +794,8 @@ export function AspectListPanel({
   onClose: () => void;
 }) {
   const t = useT();
+  // Desktop: the sidebar's corner X closes this view; the phone keeps its own.
+  const mobile = useMobileLayout();
   const preferences = useWorkspaceStore(
     (state) =>
       state.aspectListPreferencesByDocument[preferencesDocumentId] ??
@@ -1749,14 +1752,16 @@ export function AspectListPanel({
       <div className={LIST_PANE_CLASSES.standardHeader}>
         <div className={LIST_PANE_CLASSES.titleRow}>
           <div className={LIST_PANE_CLASSES.titleLeading}>
-            <Button
-              type="button"
-              {...LIST_BUTTON_PROPS.icon}
-              onClick={onClose}
-              aria-label={t("aspectList.close")}
-            >
-              <X className="size-3.5" />
-            </Button>
+            {mobile ? (
+              <Button
+                type="button"
+                {...LIST_BUTTON_PROPS.icon}
+                onClick={onClose}
+                aria-label={t("aspectList.close")}
+              >
+                <X className="size-3.5" />
+              </Button>
+            ) : null}
             <h2 className={LIST_PANE_CLASSES.title}>{t("aspectList.title")}</h2>
           </div>
           <span

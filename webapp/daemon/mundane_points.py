@@ -137,9 +137,7 @@ def outer_ring(primary, comparison, opts, *, event_frame=None, position_mode="md
     calculation candidates, never permission to draw them in a body ring.
     """
     mode = point_registry._active_outer_ring_mode(opts)
-    uses_comparison = comparison is not None and mode in (
-        "arabic_parts", "antiscia", "contra_antiscia", "dodecatemoria",
-    )
+    uses_comparison = comparison is not None and mode in export_chart_json.COMPARISON_RING_MODES
     chrt = comparison if uses_comparison else primary
     role = "outer" if uses_comparison else "primary"
     frame = event_frame if uses_comparison or comparison is None else None

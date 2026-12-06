@@ -19,11 +19,13 @@ import { useT, type TFunc } from "@/lib/i18n/i18n";
 import { LIST_BUTTON_PROPS, LIST_PANE_CLASSES } from "@/lib/list-tokens";
 import { chartScopeIsClear } from "@/shortcuts/manifest-shortcuts";
 import { useDaemonWorkspaceStore } from "@/stores/daemon-workspace-store";
+import { registerSidebarCloseHandler, useWorkspaceStore } from "@/stores/workspace-store";
 import { useFrameLayoutStore } from "@/stores/frame-layout-store";
 import { useThemeStore } from "@/stores/theme-store";
 import { useTypefaceTuneStore } from "@/stores/typeface-tune-store";
 import type { UiTextSpacing } from "@/lib/chart/canvas-typography";
 import { bindNotesEscape } from "./workspace-keyboard-focus";
+import { useMobileLayout } from "@/hooks/use-mobile-layout";
 
 type Props = {
   sourceName: string;
@@ -34,6 +36,8 @@ type Props = {
   recordId?: string;
   className?: string;
   focusChart: () => void;
+  /** Notes below the Inspector: its header carries its own X at the trailing end. */
+  ownClose?: boolean;
 };
 
 const NOTES_EDITOR_URL = `${process.env.NEXT_PUBLIC_ARIES_BASE_PATH ?? ""}/aries-notes/index.html?v=20261109-shell-escape`;
@@ -59,7 +63,7 @@ type NotesEditorBridge = {
  * Re-mounted per sourceName via React `key` in the parent so internal
  * fetch state starts fresh on radix switch (no stale notes flash).
  */
-export function NotesPanel({ sourceName, chart = null, documentId, scratch = false, eventId, recordId, className, focusChart }: Props) {
+export function NotesPanel({ sourceName, chart = null, documentId, scratch = false, eventId, recordId, className, focusChart, ownClose = false }: Props) {
   return (
     <NotesPanelInner
       key={eventId ? `${recordId}:${eventId}` : `${sourceName}:${documentId ?? ""}:${scratch ? "scratch" : "saved"}`}
@@ -71,14 +75,15 @@ export function NotesPanel({ sourceName, chart = null, documentId, scratch = fal
       recordId={recordId}
       className={className}
       focusChart={focusChart}
+      ownClose={ownClose}
     />
   );
 }
 
-function NotesPanelInner({ sourceName, chart = null, documentId, scratch = false, eventId, recordId, className, focusChart }: Props) {
+function NotesPanelInner({ sourceName, chart = null, documentId, scratch = false, eventId, recordId, className, focusChart, ownClose = false }: Props) {
   const t = useT();
+  const mobile = useMobileLayout();
   const theme = useThemeStore((s) => s.theme);
-  const setNotesPaneOpen = useFrameLayoutStore((s) => s.setNotesPaneOpen);
   const focusRequest = useFrameLayoutStore((s) => s.notesFocusRequest);
   const [notesStatus, setNotesStatus] = React.useState<"loading" | "loaded" | "failed">("loading");
   const notesLoading = notesStatus === "loading";
@@ -315,8 +320,8 @@ function NotesPanelInner({ sourceName, chart = null, documentId, scratch = false
 
   const closeNotesPane = React.useCallback(() => {
     returnFocusToChart();
-    setNotesPaneOpen(false);
-  }, [returnFocusToChart, setNotesPaneOpen]);
+    useWorkspaceStore.getState().closeNotes();
+  }, [returnFocusToChart]);
 
   const requestCloseNotes = React.useCallback(() => {
     const editor = getEditor();
@@ -326,6 +331,8 @@ function NotesPanelInner({ sourceName, chart = null, documentId, scratch = false
     }
     closeNotesPane();
   }, [closeNotesPane, getEditor]);
+  // The sidebar's corner X closes Notes the same way: the editor flushes first.
+  React.useEffect(() => registerSidebarCloseHandler("notes", requestCloseNotes), [requestCloseNotes]);
 
   const handleEditorMessage = React.useCallback(
     (event: MessageEvent<unknown>) => {
@@ -425,15 +432,18 @@ function NotesPanelInner({ sourceName, chart = null, documentId, scratch = false
       ref={paneRef}
       data-aries-surface="panel"
       className={cn(
-        "flex h-full w-full min-w-0 flex-col gap-[var(--aries-notes-gap)] bg-background/95 p-[var(--aries-notes-padding)] text-[length:var(--aries-font-size-base)]",
+        "aries-pane-header aries-pane-header--notes flex h-full w-full min-w-0 flex-col gap-[var(--aries-notes-gap)] bg-background/95 p-[var(--aries-notes-padding)] text-[length:var(--aries-font-size-base)]",
         className,
       )}
     >
-      <div className="flex min-w-0 items-center justify-between gap-[var(--aries-notes-header-gap)] px-[var(--aries-notes-gap)]">
+      <div className="aries-pane-title-row flex min-w-0 items-center justify-between gap-[var(--aries-notes-header-gap)] px-[var(--aries-notes-gap)]">
         <div className={LIST_PANE_CLASSES.titleLeading}>
-          <Button type="button" {...LIST_BUTTON_PROPS.icon} onClick={requestCloseNotes} aria-label={t("notes.close")}>
-            <X className="size-[var(--aries-control-icon-size)]" />
-          </Button>
+          {/* Desktop: the sidebar's corner X closes Notes; below the Inspector it also has its own. */}
+          {mobile ? (
+            <Button type="button" {...LIST_BUTTON_PROPS.icon} onClick={requestCloseNotes} aria-label={t("notes.close")}>
+              <X className="size-[var(--aries-control-icon-size)]" />
+            </Button>
+          ) : null}
           <span className="min-w-0 truncate text-[length:var(--aries-font-size-small)] font-medium text-foreground/70">
             {t("notes.title")} <span className="text-foreground/35">/</span> {sourceName}
           </span>
@@ -453,6 +463,13 @@ function NotesPanelInner({ sourceName, chart = null, documentId, scratch = false
         <span className="shrink-0 text-[length:var(--aries-font-size-section)] text-foreground/40">
           {error ? t("notes.statusError") : dirty ? t("notes.statusUnsaved") : savedAt ? t("notes.statusSaved", { time: timeSince(savedAt, t) }) : ""}
         </span>
+        {/* Below the Inspector the corner X is far away, so Notes has its own. */}
+        {ownClose && !mobile ? (
+          <Button type="button" {...LIST_BUTTON_PROPS.icon} onClick={requestCloseNotes} aria-label={t("notes.close")}
+            className="shrink-0 text-[color:var(--aries-sidebar-close-icon)] hover:text-foreground">
+            <X className="size-[var(--aries-sidebar-close-icon-size)]" />
+          </Button>
+        ) : null}
       </div>
       {error?.startsWith("NoteConflict:") && (
         <p role="alert" className="text-[length:var(--aries-font-size-small)] text-destructive">

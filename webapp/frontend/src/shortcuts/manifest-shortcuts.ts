@@ -45,7 +45,11 @@ function parseShortcut(row: ShortcutEntry): ParsedShortcut | null {
   if (/^[A-Za-z]$/.test(keys)) {
     return { key: keys.toLowerCase(), requireCommand: false };
   }
-  const commandMatch = keys.match(/^⌘\s+([A-Za-z])$/u);
+  const shiftMatch = keys.match(/^⇧\s+([A-Za-z])$/u);
+  if (shiftMatch) {
+    return { key: shiftMatch[1].toLowerCase(), requireCommand: false, requireShift: true };
+  }
+  const commandMatch = keys.match(/^⌘\s+([A-Za-z,])$/u);
   if (commandMatch) {
     return { key: commandMatch[1].toLowerCase(), requireCommand: true };
   }

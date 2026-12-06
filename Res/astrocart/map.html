@@ -557,7 +557,7 @@
 (function () {
   let DEV_SETTINGS = {};
   let ACTIVE_ASTROCART_STYLE = null;
-  const ASTROCART_STYLE_SCHEMA_VERSION = 10;
+  const ASTROCART_STYLE_SCHEMA_VERSION = 11;
   const ASTROCART_CHROME_CSS_FIELDS = Object.freeze({
     pageBg: '--page-bg',
     chromeBg: '--chrome-bg',
@@ -611,8 +611,9 @@
     'parkColor', 'parkOutlineColor', 'residentialColor',
     'fallbackMcColor', 'fallbackIcColor', 'fallbackAscColor', 'fallbackDscColor',
     'fallbackUnknownColor', 'eclipseShadowColor', 'eclipseOutlineColor',
-    'eclipseCenterColor', 'eclipseHaloColor', 'asterismHighlightColor',
-    'asterismShadowColor', 'referenceEclipticColor', 'referenceEquatorColor',
+    'eclipseCenterColor', 'eclipseHaloColor', 'eclipseMagnitudeColor',
+    'eclipseTimeColor', 'eclipseRiseSetColor', 'eclipseGraticuleColor',
+    'asterismHighlightColor', 'asterismShadowColor', 'referenceEclipticColor', 'referenceEquatorColor',
     'referenceAscColor', 'referenceMcColor', 'referenceHouseGridColor',
     'referenceZodiacGridColor',
   ]);
@@ -650,6 +651,8 @@
     'eclipseLimitDashOff', 'eclipseCenterWidth', 'eclipseCenterOpacity',
     'eclipseMaximumRadius', 'eclipseMaximumStrokeWidth', 'eclipseLabelSize',
     'eclipseLabelSpacing', 'eclipseLabelHaloWidth', 'eclipseLabelOpacity',
+    'eclipseCurveWidth', 'eclipseCurveOpacity', 'eclipseGraticuleWidth',
+    'eclipseGraticuleOpacity', 'eclipseContactRadius',
     'asterismLineWidth', 'asterismLineOpacity', 'asterismStarRadiusMin',
     'asterismStarRadiusMax', 'asterismStarOpacity', 'asterismShadowSpread',
     'asterismShadowOpacity', 'asterismShadowBlur',
@@ -756,6 +759,11 @@
     eclipseLabelSpacing: Object.freeze([0, 0.5]),
     eclipseLabelHaloWidth: Object.freeze([0, 8]),
     eclipseLabelOpacity: Object.freeze([0, 1]),
+    eclipseCurveWidth: Object.freeze([0.25, 8]),
+    eclipseCurveOpacity: Object.freeze([0, 1]),
+    eclipseGraticuleWidth: Object.freeze([0.25, 8]),
+    eclipseGraticuleOpacity: Object.freeze([0, 1]),
+    eclipseContactRadius: Object.freeze([1, 16]),
     asterismLineWidth: Object.freeze([0.25, 6]),
     asterismLineOpacity: Object.freeze([0, 1]),
     asterismStarRadiusMin: Object.freeze([0.5, 4]),
@@ -862,6 +870,7 @@
     const behaviorFields = [
       'showEcliptic', 'showEquator', 'showAscCircle', 'showMcCircle',
       'showHouseLines', 'showZodiacLines', 'lineLabelGlyphs', 'localSpaceBearings',
+      'showEclipseDetails',
     ];
     if (!hasExactFields(payload.behavior, behaviorFields)) return null;
     if (behaviorFields.some((field) => typeof payload.behavior[field] !== 'boolean')) return null;
@@ -880,6 +889,7 @@
         showMcCircle: payload.behavior.showMcCircle,
         showHouseLines: payload.behavior.showHouseLines,
         showZodiacLines: payload.behavior.showZodiacLines,
+        showEclipseDetails: payload.behavior.showEclipseDetails,
         lineLabelGlyphs: payload.behavior.lineLabelGlyphs,
         localSpaceBearings: payload.behavior.localSpaceBearings,
       }),
@@ -1376,6 +1386,7 @@
       ACG_LABEL_SOURCE_ID,
       ACG_CHIP_SOURCE_ID,
       ECLIPSE_SOURCE_ID,
+      ECLIPSE_CAPTION_SOURCE_ID,
       ASTERISM_SOURCE_ID,
     ].includes(String(layer.source || ''));
   }
@@ -1586,6 +1597,19 @@
     });
   }
 
+  // The 15 degree graticule shared by the print atlas and the live eclipse
+  // figure. Meridians stop at the map band so neither copy draws a pole fan.
+  function graticuleLineCoordinates() {
+    const coordinates = [];
+    for (let lon = -180; lon < 180; lon += 15) {
+      coordinates.push(Array.from({ length: 171 }, (_, i) => [lon, i - 85]));
+    }
+    for (let lat = -75; lat <= 75; lat += 15) {
+      coordinates.push(Array.from({ length: 361 }, (_, i) => [i - 180, lat]));
+    }
+    return coordinates;
+  }
+
   // A fixed paper palette keeps exports independent of the screen theme.
   // Only geography is restyled: astrology retains its semantic colours.
   function applyNauticalPrintBasemap(style) {
@@ -1642,15 +1666,9 @@
       }
       style.layers.splice(style.layers.indexOf(waterLayer) + 1, 0, coast);
     }
-    const coordinates = [];
-    for (let lon = -180; lon < 180; lon += 15) {
-      coordinates.push(Array.from({ length: 171 }, (_, i) => [lon, i - 85]));
-    }
-    for (let lat = -75; lat <= 75; lat += 15) {
-      coordinates.push(Array.from({ length: 361 }, (_, i) => [i - 180, lat]));
-    }
     style.sources['print-graticule'] = { type: 'geojson', data: {
-      type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates },
+      type: 'Feature', properties: {},
+      geometry: { type: 'MultiLineString', coordinates: graticuleLineCoordinates() },
     } };
     const overlayIndex = style.layers.findIndex((layer) => (
       layer.type === 'symbol' || isColoredAtlasOverlayLayer(layer)
@@ -1680,6 +1698,9 @@
     }
     if (style.sources[ECLIPSE_SOURCE_ID]) {
       style.sources[ECLIPSE_SOURCE_ID].data = scene.mapEclipseData;
+    }
+    if (style.sources[ECLIPSE_CAPTION_SOURCE_ID]) {
+      style.sources[ECLIPSE_CAPTION_SOURCE_ID].data = eclipseCaptionCollection(scene.mapEclipseData);
     }
     for (const layer of style.layers) {
       if (
@@ -2414,6 +2435,10 @@
       eclipseOutlineColor: isDark ? '#c8c2b5' : '#5e6872',
       eclipseCenterColor: isDark ? '#00bfff' : '#112bcd',
       eclipseHaloColor: isDark ? 'rgba(8, 11, 15, 0.92)' : 'rgba(255, 255, 255, 0.92)',
+      eclipseMagnitudeColor: isDark ? '#4f8cff' : '#376ec7',
+      eclipseTimeColor: '#2ecc71',
+      eclipseRiseSetColor: isDark ? '#c9a7ff' : '#6d3fb2',
+      eclipseGraticuleColor: isDark ? '#59616a' : '#8a929d',
       casingWidth: 3.0,
       casingOpacity: 0.9,
       solidWidth: 1.6,
@@ -2509,6 +2534,11 @@
       eclipseLabelSpacing: 0.0,
       eclipseLabelHaloWidth: 1.3,
       eclipseLabelOpacity: 1.0,
+      eclipseCurveWidth: 0.8,
+      eclipseCurveOpacity: 0.9,
+      eclipseGraticuleWidth: 0.4,
+      eclipseGraticuleOpacity: 0.5,
+      eclipseContactRadius: 2.5,
       asterismLineWidth: 0.7,
       asterismLineOpacity: 0.52,
       asterismStarRadiusMin: 0.85,
@@ -2627,6 +2657,7 @@
   function raiseAcgLayers() {
     if (!map) return;
     for (const id of [
+      'eclipse-graticule',
       'acg-reference-house-lines',
       'acg-reference-zodiac-lines',
       'acg-reference-ecliptic',
@@ -2643,10 +2674,21 @@
       'eclipse-path-shadow',
       'eclipse-path-fill',
       'eclipse-path-outline',
+      'eclipse-umbra-outlines',
+      'eclipse-penumbra-limits',
+      'eclipse-magnitude-curves',
+      'eclipse-rise-set-curves',
+      'eclipse-time-curves',
       'eclipse-path-limits',
       'eclipse-path-center',
+      'eclipse-subsolar',
+      'eclipse-contacts',
       'eclipse-path-max',
       'eclipse-path-label',
+      'eclipse-magnitude-labels',
+      'eclipse-time-labels',
+      'eclipse-contact-labels',
+      'eclipse-subsolar-label',
       'acg-casing',
       'acg-lines-solid',
       'acg-lines-dashed',
@@ -2706,23 +2748,61 @@
     return [west, east];
   }
 
+  // Web Mercator y in world units (0 north edge, 1 south edge), clamped to
+  // the latitudes MapLibre's flat map can show.
+  function mercatorWorldY(lat) {
+    const phi = Math.max(-85.0511, Math.min(85.0511, lat)) * Math.PI / 180;
+    return (1 - Math.log(Math.tan(Math.PI / 4 + phi / 2)) / Math.PI) / 2;
+  }
+
+  // Flat-map zoom that keeps the greatest-eclipse point centred and still
+  // shows every curve. `halfLongitude` is the widest longitude offset from
+  // the centre after unwrapping around it, so a dateline crossing costs
+  // nothing. A 512 px world tile is MapLibre's zoom-0 width.
+  function eclipseFlatZoom(focus, halfLongitude, minLat, maxLat, width, height) {
+    const padding = 48;
+    const usableWidth = Math.max(1, width - 2 * padding);
+    const usableHeight = Math.max(1, height - 2 * padding);
+    const focusY = mercatorWorldY(focus[1]);
+    const halfY = Math.max(
+      Math.abs(mercatorWorldY(minLat) - focusY),
+      Math.abs(mercatorWorldY(maxLat) - focusY),
+    );
+    const worldWidth = Math.max(1e-6, (2 * Math.min(180, halfLongitude)) / 360);
+    const worldHeight = Math.max(1e-6, 2 * halfY);
+    const scale = Math.min(usableWidth / worldWidth, usableHeight / worldHeight);
+    return Math.min(4.5, Math.log2(scale / 512));
+  }
+
+  // Eclipse framing is one camera move centred on greatest eclipse. The
+  // globe opens on the whole disc, which holds the penumbral region. The
+  // flat map zooms until every feature fits around that centre. A collection
+  // without a greatest-eclipse point keeps the plain bounds fit.
   function fitFeatureCollection(geojson) {
     if (!map || !geojson || !(geojson.features || []).length) return;
-    const longitudes = [];
-    let minLat = Infinity, maxLat = -Infinity;
     let focus = null;
     for (const feature of geojson.features || []) {
-      if (!feature.geometry) continue;
-      const properties = feature.properties || {};
+      const properties = feature && feature.properties || {};
+      const geometry = feature && feature.geometry;
       if (
-        properties.kind === 'ECLIPSE_MAX' &&
-        feature.geometry.type === 'Point' &&
-        Array.isArray(feature.geometry.coordinates)
+        properties.kind === 'ECLIPSE_MAX' && geometry &&
+        geometry.type === 'Point' && Array.isArray(geometry.coordinates)
       ) {
-        const lon = Number(feature.geometry.coordinates[0]);
-        const lat = Number(feature.geometry.coordinates[1]);
+        const lon = Number(geometry.coordinates[0]);
+        const lat = Number(geometry.coordinates[1]);
         if (Number.isFinite(lon) && Number.isFinite(lat)) focus = [lon, lat];
       }
+    }
+    const projection = typeof map.getProjection === 'function' ? map.getProjection() : null;
+    if (focus && projection && projection.type === 'globe') {
+      map.easeTo({ center: focus, zoom: globeZoomForViewport(), duration: 500 });
+      return;
+    }
+    const longitudes = [];
+    let minLat = Infinity, maxLat = -Infinity;
+    let halfLongitude = 0;
+    for (const feature of geojson.features || []) {
+      if (!feature || !feature.geometry) continue;
       forEachGeojsonCoord(feature.geometry.coordinates, (coord) => {
         const lon = Number(coord[0]);
         const lat = Number(coord[1]);
@@ -2730,33 +2810,41 @@
         longitudes.push(lon);
         minLat = Math.min(minLat, lat);
         maxLat = Math.max(maxLat, lat);
+        if (focus) {
+          const offset = ((((lon - focus[0]) % 360) + 540) % 360) - 180;
+          halfLongitude = Math.max(halfLongitude, Math.abs(offset));
+        }
       });
     }
+    if (!Number.isFinite(minLat)) return;
+    if (focus) {
+      const container = typeof map.getContainer === 'function' ? map.getContainer() : null;
+      const width = (container && container.clientWidth) || window.innerWidth || 800;
+      const height = (container && container.clientHeight) || window.innerHeight || 600;
+      map.easeTo({
+        center: focus,
+        zoom: eclipseFlatZoom(focus, halfLongitude, minLat, maxLat, width, height),
+        duration: 500,
+      });
+      return;
+    }
     const longitudeBounds = minimalWrappedLongitudeBounds(longitudes);
-    if (!longitudeBounds || !Number.isFinite(minLat)) return;
+    if (!longitudeBounds) return;
     const [minLon, maxLon] = longitudeBounds;
     if ((maxLon - minLon) > 300) {
       map.easeTo({
-        center: focus || [((minLon + maxLon + 540) % 360) - 180, (minLat + maxLat) / 2],
+        center: [((minLon + maxLon + 540) % 360) - 180, (minLat + maxLat) / 2],
         zoom: globeZoomForViewport(),
         duration: 400,
       });
       return;
     }
     try {
-      const bounds = [[minLon, minLat], [maxLon, maxLat]];
-      const fitOptions = {
+      map.fitBounds([[minLon, minLat], [maxLon, maxLat]], {
         padding: 72,
         maxZoom: 4.5,
-      };
-      const camera = typeof map.cameraForBounds === 'function'
-        ? map.cameraForBounds(bounds, fitOptions)
-        : null;
-      if (focus && camera && Number.isFinite(camera.zoom)) {
-        map.easeTo({ center: focus, zoom: camera.zoom, duration: 500 });
-      } else {
-        map.fitBounds(bounds, { ...fitOptions, duration: 500 });
-      }
+        duration: 500,
+      });
     } catch (_) {}
   }
 
@@ -2959,6 +3047,9 @@
   const ACG_SOURCE_ID = 'acg';
   const ACG_LABEL_SOURCE_ID = 'acg-labels-src';
   const ECLIPSE_SOURCE_ID = 'eclipse-path';
+  // The eclipse's name is one line label. Its source is a single world tile
+  // (maxzoom 0), because a tiled line gets one label for every tile it crosses.
+  const ECLIPSE_CAPTION_SOURCE_ID = 'eclipse-caption';
   const ASTERISM_SOURCE_ID = 'asterisms';
   const NATAL_ASC_POINT_ID = 'natal_asc';
   // MapLibre's GeoJSON pipeline still tiles through Web Mercator while the
@@ -2972,6 +3063,7 @@
     ACG_SOURCE_ID,
     ACG_LABEL_SOURCE_ID,
     ECLIPSE_SOURCE_ID,
+    ECLIPSE_CAPTION_SOURCE_ID,
     ASTERISM_SOURCE_ID,
   ]);
   const ONLINE_BASEMAP_SOURCE_IDS = new Set(['openmaptiles', 'ne2_shaded']);
@@ -3637,6 +3729,12 @@
     if (!map.getSource(ECLIPSE_SOURCE_ID)) {
       map.addSource(ECLIPSE_SOURCE_ID, { type: 'geojson', data: currentMapEclipseData });
     }
+    if (!map.getSource(ECLIPSE_CAPTION_SOURCE_ID)) {
+      map.addSource(ECLIPSE_CAPTION_SOURCE_ID, {
+        type: 'geojson', maxzoom: 0, tolerance: 0,
+        data: eclipseCaptionCollection(currentMapEclipseData),
+      });
+    }
     const s = currentDevSettings();
     if (!map.getLayer('eclipse-path-shadow')) {
       map.addLayer({
@@ -3734,25 +3832,510 @@
       map.addLayer({
         id: 'eclipse-path-label',
         type: 'symbol',
-        source: ECLIPSE_SOURCE_ID,
-        filter: ['==', ['get', 'kind'], 'ECLIPSE_MAX'],
+        source: ECLIPSE_CAPTION_SOURCE_ID,
+        filter: ['==', ['get', 'kind'], 'ECLIPSE_CAPTION'],
         layout: {
-          'text-field': ['get', 'label'],
+          'text-field': eclipseLabelFields()['eclipse-path-label'],
           'text-font': ['Noto Sans Regular'],
           'text-size': s.eclipseLabelSize,
           'text-letter-spacing': s.eclipseLabelSpacing,
-          'text-offset': [0, 1.2],
-          'text-anchor': 'top',
+          // The text follows the caption line and is not dropped where
+          // other labels crowd it.
+          'symbol-placement': 'line-center',
+          'text-allow-overlap': true,
+          // The caption line is smoothed here (fitEclipseCaptionLine), so
+          // MapLibre's own bend check is off. On the globe it cuts the single
+          // world tile's line every 0.7 degrees and rounds each cut to a tile
+          // unit, and that rounding alone exceeds the default 45 degrees.
+          'text-max-angle': 180,
         },
         paint: {
-          'text-color': s.eclipseCenterColor,
+          'text-color': s.eclipseMagnitudeColor,
           'text-halo-color': s.eclipseHaloColor,
           'text-halo-width': s.eclipseLabelHaloWidth,
           'text-opacity': s.eclipseLabelOpacity,
         },
       });
     }
+    const figurePaint = eclipseFigurePaint(s, currentThemeTokens());
+    const figureLayout = eclipseFigureLayout(s);
+    const labelFields = eclipseLabelFields();
+    const detailVisibility = eclipseDetailsShown() ? 'visible' : 'none';
+    for (const spec of eclipseFigureLayerSpecs()) {
+      if (map.getLayer(spec.id)) continue;
+      const layout = Object.assign({}, spec.layout, figureLayout[spec.id] || {});
+      if (labelFields[spec.id] !== undefined) layout['text-field'] = labelFields[spec.id];
+      if (ECLIPSE_DETAIL_LAYER_IDS.includes(spec.id)) layout.visibility = detailVisibility;
+      map.addLayer({
+        id: spec.id,
+        type: spec.type,
+        source: ECLIPSE_SOURCE_ID,
+        filter: spec.filter,
+        layout,
+        paint: figurePaint[spec.id],
+      });
+    }
     raiseAcgLayers();
+  }
+
+  // The NASA-style eclipse figure on the eclipse source: graticule, umbral
+  // outlines, penumbral limits, magnitude and time curves, sunrise/sunset
+  // loops, contacts and the sub-solar point. Maximum-at-sunrise/sunset
+  // curves are drawn with the time curves; the other four rise/set phases
+  // form the loops.
+  const ECLIPSE_MAX_RISE_SET_PHASES = ['max_at_sunrise', 'max_at_sunset'];
+  const ECLIPSE_LABEL_LAYER_IDS = [
+    'eclipse-path-label',
+    'eclipse-magnitude-labels',
+    'eclipse-time-labels',
+    'eclipse-contact-labels',
+    'eclipse-subsolar-label',
+  ];
+  // Eclipse detail lines (daemon option astrocart_show_eclipse_details, style
+  // behavior showEclipseDetails): a visibility switch on these layers and on
+  // the polar time and rise/set curves. The band, centre line, limits,
+  // greatest eclipse, magnitude curves and penumbral limits always show.
+  const ECLIPSE_DETAIL_LAYER_IDS = [
+    'eclipse-graticule',
+    'eclipse-umbra-outlines',
+    'eclipse-rise-set-curves',
+    'eclipse-time-curves',
+    'eclipse-time-labels',
+    'eclipse-contacts',
+    'eclipse-contact-labels',
+    'eclipse-subsolar',
+    'eclipse-subsolar-label',
+  ];
+
+  function eclipseDetailsShown(behavior = referenceBehavior()) {
+    return !behavior || behavior.showEclipseDetails !== false;
+  }
+
+  // Layout visibility only: the eclipse source, its data and the camera stay.
+  function syncEclipseDetailVisibility() {
+    if (!map) return;
+    const shown = eclipseDetailsShown();
+    for (const id of ECLIPSE_DETAIL_LAYER_IDS) setLayerVisibility(id, shown);
+    if (typeof map.triggerRepaint === 'function') map.triggerRepaint();
+  }
+
+  function eclipseFigureLayerSpecs() {
+    const kind = (value) => ['==', ['get', 'kind'], value];
+    const maxPhase = [
+      'match', ['coalesce', ['get', 'phase'], ''], ECLIPSE_MAX_RISE_SET_PHASES, true, false,
+    ];
+    const line = { 'line-cap': 'round', 'line-join': 'round' };
+    const lineLabel = { 'symbol-placement': 'line-center', 'text-font': ['Noto Sans Regular'] };
+    const pointLabel = {
+      'text-font': ['Noto Sans Regular'],
+      'text-offset': [0, 0.9],
+      'text-anchor': 'top',
+    };
+    return [
+      { id: 'eclipse-graticule', type: 'line', filter: kind('ECLIPSE_GRATICULE'), layout: line },
+      { id: 'eclipse-umbra-outlines', type: 'line', filter: kind('ECLIPSE_UMBRA_OUTLINE'), layout: line },
+      { id: 'eclipse-penumbra-limits', type: 'line', filter: kind('ECLIPSE_PENUMBRA_LIMIT'), layout: line },
+      { id: 'eclipse-magnitude-curves', type: 'line', filter: kind('ECLIPSE_MAGNITUDE_ISOLINE'), layout: line },
+      {
+        id: 'eclipse-rise-set-curves', type: 'line', layout: line,
+        filter: ['all', kind('ECLIPSE_RISE_SET'), ['!', maxPhase]],
+      },
+      {
+        id: 'eclipse-time-curves', type: 'line', layout: line,
+        filter: ['any', kind('ECLIPSE_ISOCHRONE'), ['all', kind('ECLIPSE_RISE_SET'), maxPhase]],
+      },
+      { id: 'eclipse-subsolar', type: 'circle', filter: kind('ECLIPSE_SUBSOLAR'), layout: {} },
+      {
+        id: 'eclipse-contacts', type: 'circle', layout: {},
+        filter: ['all', kind('ECLIPSE_CONTACT'), ['has', 'contact']],
+      },
+      {
+        id: 'eclipse-magnitude-labels', type: 'symbol', layout: lineLabel,
+        filter: ['all', kind('ECLIPSE_MAGNITUDE_ISOLINE'), ['has', 'magnitude']],
+      },
+      {
+        id: 'eclipse-time-labels', type: 'symbol', layout: lineLabel,
+        filter: ['all', kind('ECLIPSE_ISOCHRONE'), ['has', 'hour'], ['has', 'minute']],
+      },
+      {
+        id: 'eclipse-contact-labels', type: 'symbol', layout: pointLabel,
+        filter: ['all', kind('ECLIPSE_CONTACT'), ['has', 'contact']],
+      },
+      { id: 'eclipse-subsolar-label', type: 'symbol', filter: kind('ECLIPSE_SUBSOLAR'), layout: pointLabel },
+    ];
+  }
+
+  // One paint table for creation and live restyling. The totality path keeps
+  // the heavy strokes; every curve here is thin.
+  function eclipseFigurePaint(s, t) {
+    const curve = (color, width) => ({
+      'line-color': color,
+      'line-width': width,
+      'line-opacity': s.eclipseCurveOpacity,
+    });
+    const label = (color) => ({
+      'text-color': color,
+      'text-halo-color': s.eclipseHaloColor,
+      'text-halo-width': s.eclipseLabelHaloWidth,
+      'text-opacity': s.eclipseLabelOpacity,
+    });
+    return {
+      'eclipse-graticule': {
+        'line-color': s.eclipseGraticuleColor,
+        'line-width': s.eclipseGraticuleWidth,
+        'line-opacity': s.eclipseGraticuleOpacity,
+      },
+      'eclipse-umbra-outlines': curve(s.eclipseCenterColor, s.eclipseCurveWidth),
+      'eclipse-penumbra-limits': curve(s.eclipseMagnitudeColor, s.eclipseLimitWidth),
+      'eclipse-magnitude-curves': curve(s.eclipseMagnitudeColor, s.eclipseCurveWidth),
+      'eclipse-rise-set-curves': curve(s.eclipseRiseSetColor, s.eclipseCurveWidth),
+      'eclipse-time-curves': curve(s.eclipseTimeColor, s.eclipseCurveWidth),
+      'eclipse-subsolar': {
+        'circle-color': s.eclipseHaloColor,
+        'circle-radius': s.eclipseMaximumRadius,
+        'circle-stroke-color': t.labelColor,
+        'circle-stroke-width': s.eclipseMaximumStrokeWidth,
+      },
+      'eclipse-contacts': {
+        'circle-color': t.labelColor,
+        'circle-radius': s.eclipseContactRadius,
+        'circle-stroke-color': s.eclipseHaloColor,
+        'circle-stroke-width': s.eclipseCurveWidth,
+      },
+      'eclipse-magnitude-labels': label(s.eclipseMagnitudeColor),
+      'eclipse-time-labels': label(s.eclipseTimeColor),
+      'eclipse-contact-labels': label(t.labelColor),
+      'eclipse-subsolar-label': label(t.labelColor),
+    };
+  }
+
+  function eclipseFigureLayout(s) {
+    const text = {
+      'text-size': s.eclipseLabelSize,
+      'text-letter-spacing': s.eclipseLabelSpacing,
+    };
+    return {
+      'eclipse-magnitude-labels': text,
+      'eclipse-time-labels': text,
+      'eclipse-contact-labels': text,
+      'eclipse-subsolar-label': text,
+    };
+  }
+
+  // Localized label text from the host's setUiLabels. A missing label or a
+  // feature without the value gives an empty field, so nothing is drawn.
+  function eclipseLabelFields() {
+    const greatest = String(uiLabels.eclipseGreatest || '').trim();
+    const subsolar = String(uiLabels.eclipseSubsolar || '').trim();
+    const locale = String(uiLabels.numberLocale || '').trim();
+    const timeTemplate = String(uiLabels.eclipseTimeUt || '');
+    const timeSlot = timeTemplate.indexOf('{time}');
+    const twoDigits = (property) => [
+      'case',
+      ['<', ['to-number', ['get', property]], 10],
+      ['concat', '0', ['to-string', ['get', property]]],
+      ['to-string', ['get', property]],
+    ];
+    const contactLabels = uiLabels.eclipseContactLabels &&
+      typeof uiLabels.eclipseContactLabels === 'object'
+      ? uiLabels.eclipseContactLabels
+      : {};
+    const contact = ['match', ['coalesce', ['get', 'contact'], '']];
+    for (const [key, label] of Object.entries(contactLabels)) {
+      const text = String(label || '').trim();
+      if (key && text) contact.push(String(key), text);
+    }
+    contact.push('');
+    const magnitudeFormat = { 'min-fraction-digits': 2, 'max-fraction-digits': 2 };
+    if (locale) magnitudeFormat.locale = locale;
+    return {
+      'eclipse-path-label': eclipseCaptionText() || greatest || ['coalesce', ['get', 'label'], ''],
+      'eclipse-magnitude-labels': ['number-format', ['get', 'magnitude'], magnitudeFormat],
+      'eclipse-time-labels': timeSlot < 0 ? '' : [
+        'concat',
+        timeTemplate.slice(0, timeSlot),
+        twoDigits('hour'),
+        ':',
+        twoDigits('minute'),
+        timeTemplate.slice(timeSlot + '{time}'.length),
+      ],
+      'eclipse-contact-labels': contact.length > 3 ? contact : '',
+      'eclipse-subsolar-label': subsolar,
+    };
+  }
+
+  // The daemon's caption (collection properties.caption) names the eclipse.
+  // It is the text of the label at the greatest-eclipse point.
+  function eclipseCaptionText() {
+    const properties = currentEclipseData && currentEclipseData.properties;
+    return properties && typeof properties.caption === 'string'
+      ? properties.caption.trim()
+      : '';
+  }
+
+  // The eclipse's name runs along a line midway between the path's northern
+  // limit and the first magnitude curve north of it, centred level with
+  // greatest eclipse, so the text bends with the curves. A partial eclipse has
+  // no path and uses its two curves nearest greatest eclipse. An eclipse
+  // without two lines on the north side uses the south side; without two on
+  // either side the name runs level beside the greatest-eclipse point. The
+  // line has a source of its own and is never drawn itself.
+  const ECLIPSE_CAPTION_MIN_DEGREES = 4;
+  function eclipseCaptionFeature(data) {
+    const features = data && data.features || [];
+    const kindOf = (feature) => feature && feature.properties && feature.properties.kind;
+    const max = features.find((feature) => kindOf(feature) === 'ECLIPSE_MAX');
+    const at = max && max.geometry && max.geometry.coordinates;
+    if (!at) return null;
+    const wrap = (degrees) => ((degrees + 540) % 360) - 180;
+    const nearest = (lines, point) => {
+      let best = null;
+      for (const line of lines) {
+        for (let i = 0; i < line.length; i += 1) {
+          const distance = Math.hypot(wrap(line[i][0] - point[0]), line[i][1] - point[1]);
+          if (!best || distance < best.distance) best = { distance, line, i };
+        }
+      }
+      return best;
+    };
+    // The point of the lines closest to a point, on a segment, not only at a vertex.
+    const closest = (lines, point) => {
+      let best = null;
+      for (const line of lines) {
+        for (let i = 0; i + 1 < line.length; i += 1) {
+          const ax = wrap(line[i][0] - point[0]);
+          const ay = line[i][1] - point[1];
+          const dx = wrap(line[i + 1][0] - line[i][0]);
+          const dy = line[i + 1][1] - line[i][1];
+          const span = dx * dx + dy * dy;
+          const t = span ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / span)) : 0;
+          const x = ax + dx * t;
+          const y = ay + dy * t;
+          const distance = Math.hypot(x, y);
+          if (!best || distance < best.distance) best = { distance, at: [point[0] + x, point[1] + y] };
+        }
+        if (line.length === 1 && !best) best = { distance: 0, at: line[0] };
+      }
+      return best ? best.at : point;
+    };
+    const caption = (coordinates, between) => ({
+      type: 'Feature',
+      properties: { kind: 'ECLIPSE_CAPTION', between },
+      geometry: { type: 'LineString', coordinates },
+    });
+    for (const side of ['north', 'south']) {
+      const limit = features.find((feature) => kindOf(feature) === 'ECLIPSE_LIMIT' &&
+        feature.properties.edge === side);
+      const curves = (limit ? [limit] : []).concat(features
+        .filter((feature) => kindOf(feature) === 'ECLIPSE_MAGNITUDE_ISOLINE' &&
+          feature.properties.side === side)
+        .sort((a, b) => Number(b.properties.magnitude) - Number(a.properties.magnitude)));
+      if (curves.length < 2) continue;
+      // Nearest pair of curves first. A pair whose line is too short to
+      // carry the name (a stub near the horizon) gives way to the next pair.
+      for (let pair = 0; pair + 1 < curves.length; pair += 1) {
+        const inner = nearest(curves[pair].geometry && curves[pair].geometry.coordinates || [], at);
+        const outerLines = curves[pair + 1].geometry && curves[pair + 1].geometry.coordinates || [];
+        if (!inner || !outerLines.length || inner.line.length < 2) continue;
+        // The same reach on both sides of greatest eclipse keeps the name
+        // centred there. A curve that ends beside greatest eclipse is used whole.
+        const reach = Math.min(inner.i, inner.line.length - 1 - inner.i);
+        const first = reach >= 2 ? inner.i - reach : 0;
+        const last = reach >= 2 ? inner.i + reach : inner.line.length - 1;
+        const coordinates = [];
+        let length = 0;
+        let heading = null;
+        for (let i = first; i <= last; i += 1) {
+          const a = inner.line[i];
+          const b = closest(outerLines, a);
+          const mid = [a[0] + wrap(b[0] - a[0]) / 2, (a[1] + b[1]) / 2];
+          // Longitudes run on without a jump at the antimeridian.
+          const previous = coordinates[coordinates.length - 1];
+          if (previous) {
+            mid[0] = previous[0] + wrap(mid[0] - previous[0]);
+            const step = [mid[0] - previous[0], mid[1] - previous[1]];
+            const stepLength = Math.hypot(step[0], step[1]);
+            // A line label needs a smooth line: a point that barely moves or
+            // doubles back makes the map drop the whole label at low zoom.
+            if (stepLength < 0.5) continue;
+            if (heading && step[0] * heading[0] + step[1] * heading[1] <= 0) continue;
+            heading = [step[0] / stepLength, step[1] / stepLength];
+            length += stepLength;
+          }
+          coordinates.push(mid);
+        }
+        if (length >= ECLIPSE_CAPTION_MIN_DEGREES) {
+          return caption(fitEclipseCaptionLine(coordinates), true);
+        }
+      }
+    }
+    const lat = at[1] + (at[1] > 0 ? -3 : 3);
+    return caption(fitEclipseCaptionLine([[at[0] - 40, lat], [at[0], lat], [at[0] + 40, lat]]), false);
+  }
+
+  // MapLibre lays a line label out at the whole zoom below the camera, so the
+  // opening view of an eclipse (often just under zoom 1) places it at zoom 0,
+  // where the world is 512 px wide. It drops the label when the line is
+  // shorter than the text. Its bend check is off for this layer, so the line
+  // itself keeps the letters apart: it is rebuilt in Mercator from its
+  // heading, smoothed along its length over about thirty zoom-0 pixels, which
+  // keeps any turn under 45 degrees within a few pixels at every zoom. A line
+  // shorter than the text continues straight from both ends by the same
+  // amount, so the name stays centred.
+  const ECLIPSE_CAPTION_STEP = 1 / 512;
+  const ECLIPSE_CAPTION_SMOOTH_STEPS = 10;
+  const ECLIPSE_CAPTION_EM_WIDTH = 0.6;
+  function eclipseCaptionTextWidth() {
+    const s = currentDevSettings();
+    const text = eclipseCaptionText() || String(uiLabels.eclipseGreatest || '').trim();
+    const size = Number(s.eclipseLabelSize) || 11;
+    const spacing = Number(s.eclipseLabelSpacing) || 0;
+    return text.length * size * (ECLIPSE_CAPTION_EM_WIDTH + spacing) / 512;
+  }
+
+  function fitEclipseCaptionLine(coordinates) {
+    const points = coordinates.map(([lon, lat]) => [lon / 360, mercatorWorldY(lat)]);
+    // Even steps along the line: their positions, lengths and headings.
+    const positions = [points[0]];
+    let lengths = [];
+    let headings = [];
+    for (let i = 1; i < points.length; i += 1) {
+      const [ax, ay] = points[i - 1];
+      const dx = points[i][0] - ax;
+      const dy = points[i][1] - ay;
+      const steps = Math.round(Math.hypot(dx, dy) / ECLIPSE_CAPTION_STEP);
+      if (!steps) continue;
+      let heading = Math.atan2(dy, dx);
+      const previous = headings[headings.length - 1];
+      if (previous !== undefined) {
+        heading += 2 * Math.PI * Math.round((previous - heading) / (2 * Math.PI));
+      }
+      for (let k = 1; k <= steps; k += 1) {
+        positions.push([ax + dx * k / steps, ay + dy * k / steps]);
+        lengths.push(Math.hypot(dx, dy) / steps);
+        headings.push(heading);
+      }
+    }
+    if (!headings.length) return coordinates;
+    const anchor = positions[Math.floor(headings.length / 2)];
+    const needed = Math.ceil(eclipseCaptionTextWidth() * 1.1 / ECLIPSE_CAPTION_STEP) +
+      4 * ECLIPSE_CAPTION_SMOOTH_STEPS;
+    const extra = Math.max(0, Math.ceil((needed - headings.length) / 2));
+    const middle = Math.floor(headings.length / 2) + extra;
+    const pad = (value) => new Array(extra).fill(value);
+    headings = pad(headings[0]).concat(headings, pad(headings[headings.length - 1]));
+    lengths = pad(ECLIPSE_CAPTION_STEP).concat(lengths, pad(ECLIPSE_CAPTION_STEP));
+    // Three box passes approximate a Gaussian; the ends hold their heading.
+    const last = headings.length - 1;
+    for (let pass = 0; pass < 3; pass += 1) {
+      const sums = [0];
+      for (const heading of headings) sums.push(sums[sums.length - 1] + heading);
+      headings = headings.map((_, i) => {
+        const from = Math.max(0, i - ECLIPSE_CAPTION_SMOOTH_STEPS);
+        const to = Math.min(last, i + ECLIPSE_CAPTION_SMOOTH_STEPS);
+        const below = Math.max(0, ECLIPSE_CAPTION_SMOOTH_STEPS - i);
+        const above = Math.max(0, i + ECLIPSE_CAPTION_SMOOTH_STEPS - last);
+        const sum = sums[to + 1] - sums[from] + below * headings[0] + above * headings[last];
+        return sum / (2 * ECLIPSE_CAPTION_SMOOTH_STEPS + 1);
+      });
+    }
+    // Rebuilt outward from the middle of the original line.
+    const line = new Array(headings.length + 1);
+    line[middle] = anchor;
+    for (let i = middle; i < headings.length; i += 1) {
+      line[i + 1] = [
+        line[i][0] + Math.cos(headings[i]) * lengths[i],
+        line[i][1] + Math.sin(headings[i]) * lengths[i],
+      ];
+    }
+    for (let i = middle - 1; i >= 0; i -= 1) {
+      line[i] = [
+        line[i + 1][0] - Math.cos(headings[i]) * lengths[i],
+        line[i + 1][1] - Math.sin(headings[i]) * lengths[i],
+      ];
+    }
+    const top = mercatorWorldY(85);
+    const bottom = mercatorWorldY(-85);
+    return line.map(([x, y]) => {
+      const clamped = Math.max(top, Math.min(bottom, y));
+      return [x * 360, Math.atan(Math.sinh(Math.PI * (1 - 2 * clamped))) * 180 / Math.PI];
+    });
+  }
+
+  function eclipseCaptionCollection(data) {
+    const caption = eclipseCaptionFeature(data);
+    return { type: 'FeatureCollection', features: caption ? [caption] : [] };
+  }
+
+  // The caption line is rebuilt only when the map's eclipse data is replaced
+  // or the caption's width changes, since its length is fitted to the text.
+  let lastEclipseCaptionData = null;
+  let lastEclipseCaptionWidth = null;
+
+  // Runs when the eclipse data or the map style is applied, never per frame.
+  function syncEclipseCaption() {
+    if (!map || !map.getLayer('eclipse-path-label')) return;
+    const source = map.getSource(ECLIPSE_CAPTION_SOURCE_ID);
+    const width = eclipseCaptionTextWidth();
+    if (source && (lastEclipseCaptionData !== currentMapEclipseData ||
+      lastEclipseCaptionWidth !== width)) {
+      lastEclipseCaptionData = currentMapEclipseData;
+      lastEclipseCaptionWidth = width;
+      source.setData(eclipseCaptionCollection(currentMapEclipseData));
+    }
+    map.setLayoutProperty(
+      'eclipse-path-label', 'text-field', eclipseLabelFields()['eclipse-path-label']);
+    // TEMP-CAPTION-DIAG
+    const diag = (tag) => {
+      try {
+        const src = map.getSource(ECLIPSE_CAPTION_SOURCE_ID);
+        const coll = eclipseCaptionCollection(currentMapEclipseData);
+        const line = coll.features[0] && coll.features[0].geometry.coordinates;
+        console.error('[acg-caption-diag]', JSON.stringify({
+          tag, zoom: map.getZoom().toFixed(2), projection: selectedProjection,
+          mapFeatures: (currentMapEclipseData.features || []).length,
+          kinds: Array.from(new Set((currentMapEclipseData.features || []).map((f) => f.properties && f.properties.kind))),
+          linePoints: line ? line.length : 0, lineFirst: line && line[0], lineLast: line && line[line.length - 1],
+          between: coll.features[0] && coll.features[0].properties.between,
+          hasSource: !!src, sourceLoaded: map.isSourceLoaded(ECLIPSE_CAPTION_SOURCE_ID),
+          sourceFeatures: map.querySourceFeatures(ECLIPSE_CAPTION_SOURCE_ID).length,
+          rendered: map.queryRenderedFeatures({ layers: ['eclipse-path-label'] }).length,
+          renderedNumbers: map.queryRenderedFeatures({ layers: ['eclipse-magnitude-labels'] }).length,
+          text: map.getLayoutProperty('eclipse-path-label', 'text-field'),
+          visibility: map.getLayoutProperty('eclipse-path-label', 'visibility'),
+          layerSource: map.getLayer('eclipse-path-label').source,
+          opacity: map.getPaintProperty('eclipse-path-label', 'text-opacity'),
+          size: map.getLayoutProperty('eclipse-path-label', 'text-size'),
+        }));
+      } catch (error) { console.error('[acg-caption-diag] failed', String(error)); }
+    };
+    setTimeout(() => diag('2s'), 2000);
+    setTimeout(() => diag('6s'), 6000);
+  }
+
+  function applyEclipseLabelPresentation() {
+    if (!map) return;
+    const fields = eclipseLabelFields();
+    for (const id of ECLIPSE_LABEL_LAYER_IDS) {
+      if (map.getLayer(id)) map.setLayoutProperty(id, 'text-field', fields[id]);
+    }
+  }
+
+  // The live map draws the graticule only while an eclipse is shown. It
+  // rides on the eclipse source, so clearing the eclipse removes it and the
+  // print scene, built from the plain eclipse data, keeps its own graticule.
+  let eclipseGraticuleFeature = null;
+  function withEclipseGraticule(data) {
+    const features = data && data.features || [];
+    if (!features.length) return data;
+    if (!eclipseGraticuleFeature) {
+      eclipseGraticuleFeature = {
+        type: 'Feature',
+        properties: { kind: 'ECLIPSE_GRATICULE' },
+        geometry: { type: 'MultiLineString', coordinates: graticuleLineCoordinates() },
+      };
+    }
+    return Object.assign({}, data, { features: features.concat([eclipseGraticuleFeature]) });
   }
 
   function acgLineColorExpression(s) {
@@ -6013,6 +6596,7 @@
     if (next.eclipse) {
       const source = map && map.getSource && map.getSource(ECLIPSE_SOURCE_ID);
       if (source) source.setData(currentMapEclipseData);
+      syncEclipseCaption();
     }
 
     if (next.data) {
@@ -6125,6 +6709,7 @@
   }
 
   function applyDisplayStyle(payload, shouldPush = true) {
+    syncEclipseDetailVisibility();
     applyDisplayStyleToData(currentData, payload);
     if (runtimeOverlaySceneDeferred()) {
       deferRuntimeOverlayScene({ data: true });
@@ -6154,6 +6739,7 @@
       DEV_SETTINGS.pageBg ||
       URL_THEME.get('pageBg')
     );
+    syncEclipseCaption();
     if (!map) return;
     applyVectorBasemapStyle();
     for (const [id, color, width, opacity] of [
@@ -6334,10 +6920,19 @@
     if (map.getLayer('eclipse-path-label')) {
       map.setLayoutProperty('eclipse-path-label', 'text-size', s.eclipseLabelSize);
       map.setLayoutProperty('eclipse-path-label', 'text-letter-spacing', s.eclipseLabelSpacing);
-      map.setPaintProperty('eclipse-path-label', 'text-color', s.eclipseCenterColor);
+      map.setPaintProperty('eclipse-path-label', 'text-color', s.eclipseMagnitudeColor);
       map.setPaintProperty('eclipse-path-label', 'text-halo-color', s.eclipseHaloColor);
       map.setPaintProperty('eclipse-path-label', 'text-halo-width', s.eclipseLabelHaloWidth);
       map.setPaintProperty('eclipse-path-label', 'text-opacity', s.eclipseLabelOpacity);
+    }
+    const eclipseFigure = eclipseFigurePaint(s, t);
+    const eclipseFigureText = eclipseFigureLayout(s);
+    for (const [id, paint] of Object.entries(eclipseFigure)) {
+      if (!map.getLayer(id)) continue;
+      for (const [property, value] of Object.entries(paint)) map.setPaintProperty(id, property, value);
+      for (const [property, value] of Object.entries(eclipseFigureText[id] || {})) {
+        map.setLayoutProperty(id, property, value);
+      }
     }
     raiseAcgLayers();
   }
@@ -6827,7 +7422,7 @@
     polarOverlayPolygons = scene.polarPolygons;
     polarOverlayPoints = scene.polarPoints;
     currentMapAsterismData = scene.mapAsterismData;
-    currentMapEclipseData = scene.mapEclipseData;
+    currentMapEclipseData = withEclipseGraticule(scene.mapEclipseData);
     currentMapData = scene.mapData;
     if (ACG_PERF_MODE) {
       perfState.polarOverlayPathCount = scene.polarPaths.length;
@@ -7198,6 +7793,36 @@
       };
     }
     return null;
+  }
+
+  // Thin eclipse curves inside the globe's polar caps, in the MapLibre layer
+  // colours. Kept apart from polarEclipseStroke so the ruler, which picks
+  // through that function, still measures only the path, limits and centre.
+  function polarEclipseCurveStroke(path, settings, behavior) {
+    if (path.source !== 'eclipse') return null;
+    const properties = path.properties || {};
+    const kind = properties.kind;
+    if (
+      (kind === 'ECLIPSE_ISOCHRONE' || kind === 'ECLIPSE_RISE_SET') &&
+      !eclipseDetailsShown(behavior)
+    ) return null;
+    let color = null;
+    if (kind === 'ECLIPSE_MAGNITUDE_ISOLINE' || kind === 'ECLIPSE_PENUMBRA_LIMIT') {
+      color = settings.eclipseMagnitudeColor;
+    } else if (kind === 'ECLIPSE_ISOCHRONE') {
+      color = settings.eclipseTimeColor;
+    } else if (kind === 'ECLIPSE_RISE_SET') {
+      color = ECLIPSE_MAX_RISE_SET_PHASES.includes(properties.phase)
+        ? settings.eclipseTimeColor
+        : settings.eclipseRiseSetColor;
+    }
+    if (!color) return null;
+    return {
+      color,
+      width: kind === 'ECLIPSE_PENUMBRA_LIMIT' ? settings.eclipseLimitWidth : settings.eclipseCurveWidth,
+      opacity: settings.eclipseCurveOpacity,
+      lineCap: 'round',
+    };
   }
 
   function isPolarAcgPathVisible(path, visibility = viewOptions) {
@@ -7604,6 +8229,11 @@
       settings,
       targetMap,
       polygons,
+    );
+    strokePolarOverlayPaths(
+      prepared.context,
+      (path) => polarEclipseCurveStroke(path, settings, behavior),
+      projectedPaths,
     );
     strokePolarOverlayPaths(
       prepared.context,
@@ -9305,6 +9935,7 @@
       applyBirthplaceMarkerLabel();
       applyAsterismButtonLabel();
       applyAcgLabelPresentation();
+      applyEclipseLabelPresentation();
       updateLegend();
       if (map && typeof map.triggerRepaint === 'function') map.triggerRepaint();
     },
