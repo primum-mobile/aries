@@ -1506,8 +1506,9 @@ function commandTab(): string | null {
 function activeSurfaces(tab: string | null) {
   const documents = useDaemonWorkspaceStore.getState().documents;
   const active = documents.find((doc) => doc.documentId === tab);
-  const map = active?.kind === "astrocart" ? active : documents.find(
-    (doc) => doc.documentId === active?.parentDocumentId && doc.kind === "astrocart",
+  // A daemon summary names a map by its launch route; its kind is always "chart".
+  const map = active?.launcherKind === "astrocart" ? active : documents.find(
+    (doc) => doc.documentId === active?.parentDocumentId && doc.launcherKind === "astrocart",
   );
   return {
     activeAstrocartDocumentId: map?.documentId ?? null,
